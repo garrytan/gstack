@@ -19,17 +19,6 @@ describe('the short review page', () => {
     expect(createHash('sha256').update(REVIEW_BOUNDARIES).digest('hex')).toBe('55bf31530ec62ebc4df568c620dbc0e6fb9926ac2a219048920c6cce5b74f3a4');
   });
 
-  test.each(['review/SKILL.md', 'qm/sandbox/skills/gstack-review/SKILL.md'])('%s carries every boundary and criterion', rel => {
-    const text = read(rel);
-    expect(text).toContain(REVIEW_BOUNDARIES);
-    expect(text).toContain(REVIEW_CRITERIA);
-  });
-
-  test('where gstack code decides what ships, one sentence settles boundary 3; QM has no such code and no such sentence', () => {
-    expect(read('review/SKILL.md').split(BOUNDARY_PRECEDENCE)).toHaveLength(2);
-    expect(read('qm/sandbox/skills/gstack-review/SKILL.md')).not.toContain(BOUNDARY_PRECEDENCE);
-  });
-
   test('the placeholder takes exactly one known part', () => {
     expect(generateShortReview(ctx, ['criteria'])).toBe(REVIEW_CRITERIA);
     for (const args of [undefined, [], ['full'], ['toString'], ['criteria', 'boundaries']]) expect(() => generateShortReview(ctx, args)).toThrow(/SHORT_REVIEW/);
@@ -46,33 +35,47 @@ describe('/review', () => {
   const skill = read('review/SKILL.md');
   const at = (text: string) => { const i = skill.indexOf(text); expect(i, `missing: ${text}`).toBeGreaterThan(-1); return i; };
 
-  test('it takes a token before reading, and records before it reports', () => {
-    const order = ['gstack-review-log --start review', '## Step 3: Review it', '## Step 4: Two more readers, for harm that can\'t be undone or when asked', '## Step 5: Fix', "gstack-review-log '{\"skill\":\"review\"", 'Report: `Pre-Landing Review'].map(at);
+  test('it takes a token before reading, reads before it repairs, and records before it reports', () => {
+    const order = ['gstack-review-log --start review', '## 2. Independent readers', '## 4. Repair', '--finish <token>', 'Tell the person'].map(at);
     expect(order).toEqual([...order].sort((a, b) => a - b));
   });
 
-  test('a cross-cutting review and a second model start for harm a revert won\'t undo or when asked, and the Stop check waits for neither', () => {
-    at(`Write in one line what a revert won't undo, and for whom. ${LASTING_HARM}: start both a cross-cutting review and a second model (the outside voice). None: start neither.`);
-    expect(LASTING_HARM).not.toContain('unsure');
-    at('The person can ask for either or both, by any name; a "full" or "deep" review isn\'t asking.');
-    at('`completed`: you read the whole diff, each fix is proven, and every reader answered');
-    const contract = skill.slice(0, skill.indexOf('\n---\n', 4));
-    expect(contract).toContain('id: review-report');
-    expect(contract).not.toMatch(/agent_dispatch|outside_voice/);
+  test('a review-only request edits nothing, no review commits, and nothing runs from an outside pull request', () => {
+    at('Never commit, push, merge or open a pull request.');
+    at('If the person only asked for a review, change no file');
+    at('Run nothing from it: no tests, no install, no scripts.');
   });
 
-  test('a fix is proven and checked by itself; nothing sends the agent back to the whole diff, and nothing counts rounds', () => {
-    at('Prove each fix with a test or run that failed before and passes now.');
-    at('Read your patch once.');
-    at('Only if your patch touches what can do Step 4\'s harm, a fresh outside voice (a subagent if it can\'t run) reads just the open findings and your patch.');
-    for (const rel of ['review/SKILL.md', 'review/sections/review-army.md', 'review/sections/edge-case-audit.md']) expect(read(rel), rel).not.toMatch(/restart at|converged|new token|from pass 2|the rerun/i);
-    expect(skill).not.toMatch(/\b(?:at most|no more than|max(?:imum)?)\b[^.\n]*\b(?:rounds?|passes|times)\b/i);
-    at('never leave out or mark down an open one');
+  test('another company reads for harm a revert leaves behind, and a missing second model is said', () => {
+    at(LASTING_HARM);
+    at('Skip this without one installed');
+    at("or now with step 5's command if you may change no file");
   });
 
-  test('a review-only request edits nothing, and no review commits or pushes', () => {
-    at('A review-only request: run item 1 `--read-only`, skip to Step 5.8, edit nothing.');
-    at('Never commit, push or open a PR');
+  test('another company reads the finished repair, a fresh reader stands in without one, and later fixes are read again', () => {
+    const order = ['git stash create', '## 5. Check the repair', '--finish <token>'].map(at);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    const check = skill.slice(skill.indexOf('## 5. Check the repair'), skill.indexOf('## 6. '));
+    expect(check).toContain('`subagent_type: "general-purpose"`, never `fork`');
+    expect(check).toContain('gstack-outside-voice run --runner codex-cli --pass repair');
+    const prompt = read('review/sections/repair-check.md');
+    expect(prompt).toContain('git diff <before>');
+    expect(prompt).toContain('Run and change nothing');
+    expect(check).toContain('run the tests of all repairs once more');
+    expect(check).toContain('Write no new code now');
+    expect(check).toContain('If it declined a question, even in part (`SECURITY_QUESTION: not_answered`), a fresh reader answers just that one');
+    expect(prompt).toContain('`Left out: none`');
+    expect(skill.slice(skill.indexOf('Tell the person'))).toContain('Then do step 5 again');
+  });
+
+  test("fixed means proven everywhere it's known to happen, and a fix that couldn't be run is shown as unproven", () => {
+    at("It's `fixed` only when a test failed before and passes now for every input, caller and path you know has the bug; if one still fails or wasn't tried, it's `open`.");
+    at("A fix that you couldn't build or run is `unproven`, never fixed.");
+  });
+
+  test('each fix has a test that failed first, and nothing counts rounds or findings', () => {
+    at('see each one fail; then fix, and see them pass');
+    expect(skill).not.toMatch(/\b(?:at most|up to|max(?:imum)?) \d+ (?:rounds?|findings?|bugs?)/i);
   });
 });
 

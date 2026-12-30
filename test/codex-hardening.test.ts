@@ -1,4 +1,3 @@
-import { generateAdversarialStep } from '../scripts/resolvers/outside-voice-steps';
 import { classifyOutsideReview } from '../lib/outside-review-result';
 import { RESOLVERS } from '../scripts/resolvers';
 import { HOST_PATHS } from '../scripts/resolvers/types';
@@ -639,21 +638,14 @@ describe('codex timeout wrapper: /review diff pass', () => {
   const BASH_GATE_MS = 600000;
 
   // Standalone /review runs its outside voice through gstack-outside-voice, whose own --timeout-ms stops Codex first.
-  for (const relPath of ['scripts/resolvers/outside-voice-steps.ts', 'review/sections/edge-case-audit.md']) {
-    test(`${relPath} (/review): the Codex pass runs through gstack-outside-voice under the outer Bash gate`, () => {
-      const text = relPath === 'review/sections/edge-case-audit.md' ? fs.readFileSync(path.join(ROOT, relPath), 'utf8')
-        : generateAdversarialStep({ host: 'claude', paths: HOST_PATHS.claude, skillName: 'review', tmplPath: 'review/SKILL.md.tmpl' });
-      const budgets = [...text.matchAll(/gstack-outside-voice" run --runner codex-cli --pass (?:edge-case|adversarial|structured) .*--timeout-ms (\d+)/g)].map(m => Number(m[1]));
-      expect(budgets.length).toBe(1);
-      for (const ms of budgets) expect(ms).toBeLessThan(BASH_GATE_MS);
-      const fences = [...text.matchAll(/```bash\n([\s\S]*?)```/g)].map(m => m[1]!).filter(f => f.includes('gstack-outside-voice" run'));
-      expect(fences.length).toBe(1);
-      for (const fence of fences) expect(fence.indexOf('harness mismatch')).toBeGreaterThan(-1);
-      for (const fence of fences) expect(fence.indexOf('harness mismatch')).toBeLessThan(fence.indexOf('gstack-outside-voice" run'));
-      expect(text.match(new RegExp(`Use Bash \`timeout: ${BASH_GATE_MS}\``, 'g'))?.length).toBe(1);
-      expect(text).not.toMatch(/doesn't exist on macOS/);
-    });
-  }
+  test('/review: the Codex pass runs through gstack-outside-voice under the outer Bash gate', () => {
+    const text = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8');
+    const budgets = [...text.matchAll(/gstack-outside-voice run --runner codex-cli --pass repair .*--timeout-ms (\d+)/g)].map(m => Number(m[1]));
+    expect(budgets.length).toBe(1);
+    for (const ms of budgets) expect(ms).toBeLessThan(BASH_GATE_MS);
+    expect(text).toContain(`(${BASH_GATE_MS / 60000}-minute timeout)`);
+    expect(text).not.toMatch(/doesn't exist on macOS/);
+  });
 });
 
 // Regression guards for #2496 / #2524 / #2477 — three "guard reports success

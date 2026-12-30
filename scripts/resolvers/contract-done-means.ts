@@ -9,7 +9,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { TemplateContext } from './types';
-import { getHostConfig } from '../../hosts/index';
 import { outsideVoiceFor } from './outside-voice';
 
 const ROOT = path.resolve(import.meta.dir, '..', '..');
@@ -33,13 +32,6 @@ const KIND_FIELDS: Record<ContractItem['kind'], string[]> = {
   outside_voice: ['pass'],
 };
 const OPTIONAL_FIELDS: Partial<Record<ContractItem['kind'], string[]>> = { report_labels: ['precision_gate'], selected_specialists_dispatched: ['large_diff'], agent_dispatch: ['task_name', 'inline_default', 'inline_under'] };
-
-// The resolver and section that render the step each kind checks today. A host that suppresses the resolver, or a loadout that excludes the section, never shows that step, so its items are left out of the list there.
-export const BACKED_BY: Partial<Record<ContractItem['kind'], { resolver: string; section: string }>> = {
-  selected_specialists_dispatched: { resolver: 'REVIEW_ARMY', section: 'review-army' },
-  agent_dispatch: { resolver: 'REVIEW_ARMY', section: 'review-army' },
-  outside_voice: { resolver: 'ADVERSARIAL_STEP', section: 'edge-case-audit' },
-};
 
 const PLACEHOLDER = /^\[.*\]$|^<.*>$|^\.\.\.$|^(todo|tbd|n\/a)$/i;
 
@@ -188,11 +180,6 @@ export function renderDoneMeans(contract: SkillContract, binDir: string, checker
 export function generateContractDoneMeans(ctx: TemplateContext): string {
   const where = path.relative(ROOT, ctx.tmplPath).split(path.sep).join('/');
   const contract = contractFromTemplate(fs.readFileSync(ctx.tmplPath, 'utf-8'), where, { required: true })!;
-  const suppressed = new Set(getHostConfig(ctx.host).suppressedResolvers ?? []);
-  const shown = (item: ContractItem) => {
-    const backing = BACKED_BY[item.kind];
-    if (item.kind === 'outside_voice' && outsideVoiceFor(ctx).id !== 'codex') return false;
-    return !backing || (!suppressed.has(backing.resolver) && !ctx.modules?.excluded.has('section:' + ctx.skillName + '/' + backing.section));
-  };
+  const shown = (item: ContractItem) => item.kind !== 'outside_voice' || outsideVoiceFor(ctx).id === 'codex';
   return renderDoneMeans({ ...contract, items: contract.items.filter(shown) }, ctx.paths.binDir, CONTRACT_CHECKER_SHIPPED, ctx.host);
 }

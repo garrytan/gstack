@@ -51,9 +51,6 @@ const ADAPTER_ONLY: readonly string[] = [
   'plan-design-review-no-ui-scope',
   'plan-tune-inspect',
   'retro-base-branch',
-  'review-army-json-findings',
-  'review-army-migration-safety',
-  'review-army-quality-score',
   'review-base-branch',
   'review-enum-completeness',
   'review-sql-injection',
@@ -74,7 +71,7 @@ const ADAPTER_ONLY: readonly string[] = [
 const CLAUDE_ONLY: Readonly<Record<ClaudeOnlyReason, readonly string[]>> = {
   pty: ['office-hours-auto-mode', 'plan-design-with-ui-scope', 'plan-mode-no-op'],
   sdk: ['auq-format-gate'],
-  subagents: ['review-army-perf-n-plus-one'],
+  subagents: [],
   'skill-tool': ['skillify-approval-reject', 'skillify-happy-path', 'skillify-provenance-refusal'],
   hermetic: ['hermetic-canary', 'hermetic-sentinel'],
   'self-host': ['safety-codex-consult-embed'],

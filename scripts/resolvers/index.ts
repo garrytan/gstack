@@ -25,11 +25,11 @@ import { generateDesignHardRules, generateDesignOutsideVoices, generateDesignSke
 import { generateReviewDashboard, generatePlanFileReviewReport } from './review-dashboard';
 import { generateExitPlanModeGate } from './plan-gates';
 import { generateAntiShortcutClause, generateSpecReviewLoop } from './spec-review';
-import { generateCodexSecondOpinion, generateAdversarialStep } from './outside-voice-steps';
+import { generateCodexSecondOpinion } from './outside-voice-steps';
 import { generateImplementationModelHandoff } from './plan-review';
 import { generateSlugEval, generateSlugSetup, generateBaseBranchDetect, generateDeployBootstrap, generateCoAuthorTrailer, generateCodexWebSearchFlag, generateCodexModelConfigFlag, generateCodexReviewModelConfigFlag, generateClaudeModelFlag, generateSetupCommand } from './utility';
 import { generateLearningsSearch, generateLearningsLog } from './learnings';
-import { generateReviewArmy } from './review-army';
+import { generateRepairCheck, generateReviewReads } from './review-reads';
 import { generateGBrainContextLoad, generateGBrainSaveResults, generateBrainPreflight, generateBrainCacheRefresh } from './gbrain';
 import { generateTasksSectionEmit } from './tasks-section';
 import { SECTION, SECTION_INDEX } from './sections';
@@ -113,14 +113,14 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   DESIGN_SHOTGUN_GENERATION: generateDesignShotgunGeneration,
   DESIGN_SHOTGUN_LOOP: generateDesignShotgunLoop,
   CODEX_SECOND_OPINION: generateCodexSecondOpinion,
-  ADVERSARIAL_STEP: generateAdversarialStep,
   DEPLOY_BOOTSTRAP: generateDeployBootstrap,
   IMPLEMENTATION_MODEL_HANDOFF: generateImplementationModelHandoff,
   CO_AUTHOR_TRAILER: generateCoAuthorTrailer,
   SETUP_COMMAND: generateSetupCommand,
   LEARNINGS_SEARCH: generateLearningsSearch,
   LEARNINGS_LOG: generateLearningsLog,
-  REVIEW_ARMY: generateReviewArmy,
+  REVIEW_READS: generateReviewReads,
+  REPAIR_CHECK: generateRepairCheck,
   SHORT_REVIEW: generateShortReview,
   TASTE_PROFILE: generateTasteProfile,
   BIN_DIR: (ctx) => ctx.paths.binDir,

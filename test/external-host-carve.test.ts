@@ -126,8 +126,7 @@ describe('C4: office-hours and learn are carved on every external host', () => {
         expect(tasteText).toContain('GSTACK_ROOT=');
       }
       const reviewText = fs.readFileSync(path.join(skillDir(config, renders.all, 'review'), 'SKILL.md'), 'utf8');
-      expect(reviewText, `${config.name}: missing base-refresh helper`).toContain('gstack-review-precision base-refresh <base>');
-      expect(reviewText, `${config.name}: missing offline flag hint`).toContain('(offline: `GSTACK_OFFLINE=1`)');
+      expect(reviewText, `${config.name}: missing substitution-free base-refresh helper`).toContain('gstack-review-precision base-refresh <base>');
     }
   });
 

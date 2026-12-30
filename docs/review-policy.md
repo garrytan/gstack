@@ -5,10 +5,9 @@ should point here instead of restating it. What stops a merge is on one page: [t
 
 ## Who reviews code
 
-**`/review` has one reader for a change you can undo: the agent you asked.** It reads your diff
-against one page: five boundaries and a short list of what counts as a finding
-(`lib/short-review.ts`). Boundary 3 decides how a finding is marked; the land check
-decides whether an open one stops a merge.
+**`/review` starts four readers that don't see each other's findings,** or two for a small change. Then the agent you asked
+looks for what they missed, tests what they found and repairs the serious bugs in one pass. The land check decides whether
+one left open stops a merge.
 
 **`/gstack-ship` starts no reviewer.** Tests, CI and every check done in code still run. A change
 that a revert won't undo gets [the second look](../review/second-look.md) once its pull request is
@@ -16,13 +15,11 @@ open, and [the land check](ship-policy.md#land-check) asks for it before the mer
 page describes `/review`. Of the records an older gstack
 wrote (round counts, stages, receipts), only a hold someone typed still stops a merge.
 
-**A change that a revert won't undo gets two more readers in `/review`:** the **Red Team** (`/review`
-calls it the cross-cutting review) and the **outside voice** (a model from another family). You can
-also ask `/review` for either or both on any change. If the agent can't name what a revert wouldn't undo, neither starts.
+**Another company's model reads once, at the end:** the change and its repair, whenever something was repaired, a revert
+wouldn't undo the harm, or you ask for it. When none is installed, a fresh reader reads the repair and the report says so.
 
-**A fix is checked by itself.** The agent proves it with a test or a run that failed before and passes now, and reads its
-own patch once. Only if the patch touches the part that can do the named harm does a fresh outside voice read the open
-findings and the patch. Nobody reads the whole diff again.
+**A fix is proven by a test** that failed before and passes now. What the last reading finds isn't repaired in the same
+run, because nobody would read that code: a repair that broke something is taken back, and the rest is named as open.
 
 An open serious finding on the pull request and a hold block a merge, whoever raised them.
 
@@ -52,7 +49,7 @@ is a real bug a caller will hit inside the intended case; a **nit** is the rest 
 the diff past what the request needs, cut that growth first.
 
 Before a merged finding counts, the parent applies lead judgment
-(`review/sections/review-army.md`, stage 4 of the merge): a reviewer whose whole return is nits found nothing; a defect names
+(step 4 of `review/SKILL.md`): a reviewer whose whole return is nits found nothing; a defect names
 the call site or input that reaches it, or it is a note; structure for a case
 nothing takes is advisory; "I would have done it differently" is not a finding;
 a finding that assumes a rule the repository documents otherwise is dropped with
@@ -176,10 +173,9 @@ trailers, appended }`.
 
 ## Where this lives
 
-- `lib/short-review.ts`: the five boundaries and the finding criteria that `/review` and the QM edition share.
+- `lib/short-review.ts`: the five boundaries and the finding criteria of the QM edition, and the list of harms a revert won't undo that `/review` and `/gstack-ship` share.
 - `lib/review-bar.ts`: the blocking floor and the concrete-harm bar, word for word.
-- `scripts/resolvers/review-army.ts`: the two extra readers' prompts and the merge of their findings, rendered into
-  `review/sections/review-army.md`.
+- `scripts/resolvers/review-reads.ts`: the readers' prompt and how each host starts them, rendered into `review/SKILL.md`.
 - `lib/land-check.ts`, `bin/gstack-land-check`: the three questions before a merge.
 - `lib/no-stop.ts`, `bin/gstack-no-stop`: the [no-stop defaults](#no-stop) and their ledger.
 - `crew/bin/gstack-coauthor-trailers`: the credit trailers of a rewrite.

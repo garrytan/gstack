@@ -140,7 +140,7 @@ describeIfSelected('Review enum completeness E2E', ['review-enum-completeness'],
     for (const f of fs.readdirSync(enumDir)) if (/^review-output.*\.md$/.test(f)) fs.rmSync(path.join(enumDir, f));
     const reviewPath = path.join(enumDir, `review-output-${attempt}.md`);
     const result = await runSkillTest({
-      prompt: `You are in a git repo on branch feature/add-returned-status with changes against main. This is a focused, read-only core review: run only Step 3's static read of this diff. Do not run the full /review lifecycle, QA or exploratory probes, Greptile, hosting/PR/review-log setup, or any command that is not a git read or a file read.
+      prompt: `You are in a git repo on branch feature/add-returned-status with changes against main. This is a focused, read-only core review: do one static read of this diff yourself, start no readers and repair nothing. Do not run the full /review lifecycle, QA or exploratory probes, Greptile, hosting/PR/review-log setup, or any command that is not a git read or a file read.
 This fixture provides only static Ruby source with no configured runnable application, dependencies or runtime/test harness; base main is local and there is no remote or PR. Do not fetch, install, run, or probe an app or dependencies, and any tools that happen to be installed on the host do not expand this scope.
 Read review-SKILL.md for the review workflow instructions.
 Statically inspect the change: read git diff main...HEAD, then grep the sibling status values through the actual authored source and read every match in full, including unchanged consumers, checking whether each handles the new value.

@@ -111,7 +111,6 @@ const EXPECTED_INTERACTIVE = [
   'plan-devex-review',
   'office-hours',
   'ship',
-  'review',
   'codex',
   'autoplan',
   'retro',

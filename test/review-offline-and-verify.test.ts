@@ -1,6 +1,6 @@
 /**
  * Regression guards for /review offline Codex short-circuit, single-shell preflight,
- * inline gstack-review-log finish example, and pre-clean 4-class verification guard.
+ * and gstack-review-log records.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
@@ -149,7 +149,7 @@ describe('GSTACK_OFFLINE=1 short-circuits Codex preflight to CODEX_MODE: offline
       { mode: 0o755 },
     );
 
-    const rendered = codexPreflight({ disabledBehavior: 'codex-only', nativePassName: 'edge-case audit' });
+    const rendered = codexPreflight({ disabledBehavior: 'codex-only', nativePassName: 'native review' });
     const start = rendered.indexOf('```bash') + '```bash'.length;
     const end = rendered.indexOf('```', start);
     const bashBlock = rendered.slice(start, end);
@@ -201,7 +201,7 @@ describe('GSTACK_OFFLINE=1 short-circuits Codex preflight to CODEX_MODE: offline
     fs.mkdirSync(path.join(codexSkillDir, 'bin'), { recursive: true });
     fs.writeFileSync(path.join(codexSkillDir, 'bin', 'gstack-config'), '#!/usr/bin/env bash\necho enabled\n', { mode: 0o755 });
     for (const opts of [
-      { disabledBehavior: 'codex-only' as const, nativePassName: 'edge-case audit' },
+      { disabledBehavior: 'codex-only' as const, nativePassName: 'native review' },
       { disabledBehavior: 'skip-all' as const, role: 'plan-review' as const },
       { disabledBehavior: 'opt-in' as const },
     ]) {
@@ -269,7 +269,7 @@ describe('GSTACK_OFFLINE=1 short-circuits Codex preflight to CODEX_MODE: offline
   });
 
   test('skill-contract outside-voice check accepts CODEX_MODE: offline from real rendered preflight and rejects spoofed echo', () => {
-    const skillFile = path.join(ROOT, 'review', 'SKILL.md');
+    const skillFile = path.join(ROOT, 'test', 'fixtures', 'skill-contract', 'review-page.md');
     const found = lookupContract('review', path.dirname(skillFile), skillFile);
     if (!('contract' in found)) throw new Error(found.error);
     const contract: Contract = { ...found.contract, items: [...found.contract.items, { id: 'outside-voice', kind: 'outside_voice', pass: 'edge-case-audit' } as Contract['items'][number]] };
@@ -288,11 +288,7 @@ describe('GSTACK_OFFLINE=1 short-circuits Codex preflight to CODEX_MODE: offline
     ];
     expect(check([...base, ...probeRun, report])['outside-voice']).toBe('met');
 
-    // Use the actual rendered edge-case-audit.md preflight fence (syntactically valid bash)
-    const auditDoc = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'edge-case-audit.md'), 'utf8');
-    const renderedFence = [...auditDoc.matchAll(/```bash\n([\s\S]*?)\n```/g)]
-      .map(m => m[1]!)
-      .find(block => block.includes('_CODEX_PROBE=') && block.includes('_CODEX_MODE="offline"'));
+    const renderedFence = codexPreflight({ disabledBehavior: 'codex-only', nativePassName: 'native review' }).match(/```bash\n([\s\S]*?)\n```/)?.[1];
     expect(renderedFence).toBeDefined();
     if (!IS_WIN32) {
       expect(spawnSync('bash', ['-n', '-c', renderedFence!], { encoding: 'utf8', timeout: 5_000 }).status).toBe(0);
@@ -312,51 +308,7 @@ describe('GSTACK_OFFLINE=1 short-circuits Codex preflight to CODEX_MODE: offline
   });
 });
 
-describe('generated /review docs and Gemini overlay carry pre-clean 4-class verification and single-shell preflight', () => {
-  const codexOut = fs.mkdtempSync(path.join(TEMP, 'codex-render-'));
-  const gen = spawnSync(
-    process.execPath,
-    [...bunIsolationArgs(), path.join(ROOT, 'scripts', 'gen-skill-docs.ts'), '--host', 'codex', '--out-dir', codexOut],
-    { cwd: ROOT, encoding: 'utf8', timeout: 60_000 },
-  );
-  if (gen.status !== 0) {
-    throw new Error(`gen-skill-docs --host codex failed: ${gen.stderr || gen.stdout}`);
-  }
-
-  const claudeSkill = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf8');
-  const codexSkill = fs.readFileSync(path.join(codexOut, '.agents', 'skills', 'gstack-review', 'SKILL.md'), 'utf8');
-  const claudeAudit = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'edge-case-audit.md'), 'utf8');
-  const codexAudit = fs.readFileSync(path.join(codexOut, '.agents', 'skills', 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf8');
-
-  test('Claude and Codex review/SKILL.md start the record before the diff and carry the gstack-review-log finish example', () => {
-    for (const [label, doc] of [['claude', claudeSkill], ['codex', codexSkill]] as const) {
-      expect(doc, label).toContain('In the same shell call, before reading the diff: `gstack-review-log --start review`');
-      expect(doc, label).toContain('gstack-review-precision gate --repo . [--read-only] --format text');
-      expect(doc, label).toMatch(/gstack-review-log '\{"skill":"review","status":"<clean\|issues_found>",[^`]*"completed":<B>\}' --finish <token>/);
-      expect(doc, label).toContain('`clean`: completed, and nothing is open.');
-      expect(doc, label).toContain('`completed`: you read the whole diff, each fix is proven, and every reader answered');
-      expect(doc, label).not.toContain('"status":"clean","critical":0,"completed":true,"converged":true');
-      expect(doc, label).toContain('A review-only request: run item 1 `--read-only`, skip to Step 5.8, edit nothing.');
-      expect(doc, label).toContain('path:line - bug');
-    }
-  });
-
-  test('Claude and Codex review/sections/edge-case-audit.md carry normalized GSTACK_OFFLINE -> CODEX_MODE: offline before check-auth', () => {
-    expect(claudeAudit).toContain('GSTACK_OFFLINE:-');
-    expect(claudeAudit).toContain('_CODEX_MODE="offline"');
-    expect(claudeAudit).toContain('`offline`');
-    expect(claudeAudit.indexOf('GSTACK_OFFLINE:-')).toBeLessThan(claudeAudit.indexOf('command -v codex'));
-    expect(claudeAudit.indexOf('GSTACK_OFFLINE:-')).toBeLessThan(claudeAudit.indexOf('check-auth'));
-    expect(codexAudit).toContain('GSTACK_OFFLINE:-');
-    expect(codexAudit).toContain("CODEX_MODE: offline");
-  });
-
-  test('/review checks the four regression classes before reporting clean, without guessing', () => {
-    for (const [label, doc] of [['claude', claudeSkill], ['codex', codexSkill]] as const) {
-      for (const text of ['sentinels', 'process.env', 'call ordering before throws/returns', 'widened guards', 'speculative "what if" claims']) expect(doc, `${label}: ${text}`).toContain(text);
-    }
-  });
-
+describe('the Gemini overlay keeps /review thorough', () => {
   test('model-overlays/gemini.md scopes 3-line conciseness to routine replies and forbids rubber-stamping /review', () => {
     const raw = readOverlay('gemini');
     const resolved = generateModelOverlay({
@@ -375,7 +327,7 @@ describe('generated /review docs and Gemini overlay carry pre-clean 4-class veri
   });
 });
 
-describe('Gemini CLI review local references, default hot-path overlay, preflight host, and inline edge-case binding', () => {
+describe('Gemini CLI review local references, default hot-path overlay, preflight host, and record binding', () => {
   const geminiOut = fs.mkdtempSync(path.join(TEMP, 'gemini-render-'));
   const geminiGen = spawnSync(
     process.execPath,
@@ -397,10 +349,10 @@ describe('Gemini CLI review local references, default hot-path overlay, prefligh
   }
 
   test('default --host gemini without --model emits model-overlays/gemini.md on the hot path within budget', () => {
-    const reviewPreamble = fs.readFileSync(path.join(geminiOut, '.gemini-cli', 'skills', 'gstack-review', 'sections', 'preamble.md'), 'utf8');
+    const reviewPreamble = fs.readFileSync(path.join(geminiOut, '.gemini-cli', 'skills', 'gstack-ship', 'sections', 'preamble.md'), 'utf8');
     const browseSkill = fs.readFileSync(path.join(geminiOut, '.gemini-cli', 'skills', 'gstack-browse', 'SKILL.md'), 'utf8');
 
-    for (const [label, doc] of [['gstack-review/sections/preamble.md', reviewPreamble], ['gstack-browse/SKILL.md', browseSkill]] as const) {
+    for (const [label, doc] of [['gstack-ship/sections/preamble.md', reviewPreamble], ['gstack-browse/SKILL.md', browseSkill]] as const) {
       expect(doc, label).toContain('## Model-Specific Behavioral Patch (gemini)');
       expect(doc, label).toContain('never overrides `/review` verification depth');
       expect(doc, label).toContain('`findings: 0` without checking edge cases and caller contracts');
@@ -414,15 +366,11 @@ describe('Gemini CLI review local references, default hot-path overlay, prefligh
     expect(shouldAppendHotPathOverlay({ skillName: 'review', tmplPath: 'review/SKILL.md.tmpl', host: 'claude', paths: HOST_PATHS.claude, model: 'claude', explicitModel: false })).toBe(false);
   });
 
-  test('outside-voice.ts emits --host gemini on Gemini and gstack-review-precision preflight --host gemini exits 0', () => {
+  test('gstack-review-precision preflight --host gemini exits 0', () => {
     expect(parsePreflightHost('gemini')).toBe('gemini');
     expect(parsePreflightHost('claude')).toBe('claude');
     expect(parsePreflightHost('codex')).toBe('codex');
     expect(parsePreflightHost('bogus')).toBeNull();
-
-    const geminiVoice = fs.readFileSync(path.join(geminiOut, '.gemini-cli', 'skills', 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf8');
-    expect(geminiVoice).toContain('gstack-review-precision" preflight --host gemini');
-    expect(geminiVoice).not.toContain('preflight --host claude');
 
     const state = makeCleanState();
     const run = (args: string[], extra: Record<string, string>) =>
@@ -457,12 +405,9 @@ describe('Gemini CLI review local references, default hot-path overlay, prefligh
     expect(invalidRes.status).toBe(2);
   });
 
-  test.skipIf(IS_WIN32)('/review gives the outside voice its own --start/--finish, and each record binds verified', () => {
+  test.skipIf(IS_WIN32)('/review starts its own record, and a record of the review or an outside voice binds verified', () => {
     for (const dir of [path.join(ROOT, 'review'), path.join(geminiOut, '.gemini-cli', 'skills', 'gstack-review')]) {
       expect(fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8'), dir).toContain('gstack-review-log --start review');
-      const voice = fs.readFileSync(path.join(dir, 'sections', 'edge-case-audit.md'), 'utf8');
-      expect(voice, dir).toContain('gstack-review-log --start edge-case-audit');
-      expect(voice, dir).toContain('--finish PASS_START');
     }
 
     const repo = fs.mkdtempSync(path.join(TEMP, 's4-repo-'));
@@ -517,21 +462,22 @@ describe('Gemini CLI review local references, default hot-path overlay, prefligh
     expect(rows[3].review_binding.state).toBe('uncaptured');
   }, 30_000);
 
-  test('Gemini review SKILL.md and core sections contain zero $(...) or <(...) shell substitutions across default and install-root renders', () => {
+  test('Gemini review SKILL.md and its sections contain zero $(...) or <(...) shell substitutions across default and install-root renders', () => {
     for (const [label, outRoot] of [['default', geminiOut], ['install-root', geminiInstallRootOut]] as const) {
       const reviewDir = path.join(outRoot, '.gemini-cli', 'skills', 'gstack-review');
       const skillMd = fs.readFileSync(path.join(reviewDir, 'SKILL.md'), 'utf8');
-      const edgeCase = fs.readFileSync(path.join(reviewDir, 'sections', 'edge-case-audit.md'), 'utf8');
-      const preamble = fs.readFileSync(path.join(reviewDir, 'sections', 'preamble.md'), 'utf8');
+      const sections = fs.readdirSync(path.join(reviewDir, 'sections')).filter(f => f.endsWith('.md'));
+      expect(sections, label).toContain('repair-check.md');
+      const preamble = fs.readFileSync(path.join(outRoot, '.gemini-cli', 'skills', 'gstack-retro', 'sections', 'preamble.md'), 'utf8');
       const shipPreamble = fs.readFileSync(path.join(outRoot, '.gemini-cli', 'skills', 'gstack-ship', 'sections', 'preamble.md'), 'utf8');
 
       // Every Gemini skill must share one identical sections/preamble.md
-      expect(preamble, `${label}: Gemini shared preamble diverged between review and ship`).toBe(shipPreamble);
+      expect(preamble, `${label}: Gemini shared preamble diverged between retro and ship`).toBe(shipPreamble);
 
       for (const [name, text] of [
         // Boundary 2 names $(...) as a banned pattern; it is prose, not a command.
         ['SKILL.md', skillMd.replace(REVIEW_BOUNDARIES, '')],
-        ['sections/edge-case-audit.md', edgeCase],
+        ...sections.map(f => [`sections/${f}`, fs.readFileSync(path.join(reviewDir, 'sections', f), 'utf8')] as const),
       ] as const) {
         expect(text, `${label} ${name}: unexpected $(...) command substitution`).not.toMatch(/\$\(/);
         expect(text, `${label} ${name}: unexpected <(...) process substitution`).not.toMatch(/<\(/);
@@ -546,14 +492,6 @@ describe('Gemini CLI review local references, default hot-path overlay, prefligh
 
       const expectedPrefix = label === 'install-root' ? '/opt/gstack/bin/gstack-review-precision' : '~/.gemini/skills/gstack/bin/gstack-review-precision';
       expect(skillMd, label).toContain(`${expectedPrefix} base-refresh <base>`);
-      expect(skillMd, label).toContain('then in the next shell call `gstack-gate-diff <DIFF_BASE>` with the `DIFF_BASE` item 1 printed');
-      expect(skillMd, label).toContain('gstack-review-precision gate --repo . [--read-only] --format text --base <base>');
-      expect(edgeCase, label).toContain('if [ -x "$GSTACK_BIN/gstack-codex-probe" ]; then "$GSTACK_BIN/gstack-codex-probe" preflight --native-review; else "$GSTACK_BIN/gstack-review-precision" preflight --host gemini; fi');
-      expect(edgeCase, label).not.toContain('DIFF_TOTAL');
-      expect(edgeCase, label).not.toContain('"$DIFF_BASE"');
-      expect(edgeCase, label).toContain('git merge-base origin/<base> HEAD or git merge-base <base> HEAD first to get <DIFF_BASE>, then git diff <DIFF_BASE>');
-      expect(edgeCase, label).not.toContain('gstack-review-precision base-refresh');
-      expect(edgeCase, label).not.toContain('_OUTSIDE_TMP=');
     }
   });
 
@@ -1149,22 +1087,19 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
       { cwd: ROOT, encoding: 'utf8', timeout: 60_000 },
     );
     expect(genRes.status, genRes.stderr).toBe(0);
-    const renderedSkill = fs.readFileSync(path.join(gemRender, '.gemini-cli', 'skills', 'gstack-review', 'SKILL.md'), 'utf8');
-    const renderedEdge = fs.readFileSync(path.join(gemRender, '.gemini-cli', 'skills', 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf8');
+    const renderedSkill = fs.readFileSync(path.join(gemRender, '.gemini-cli', 'skills', 'gstack-ship', 'sections', 'preamble.md'), 'utf8');
+    const renderedReview = fs.readFileSync(path.join(gemRender, '.gemini-cli', 'skills', 'gstack-review', 'SKILL.md'), 'utf8');
 
-    const startFence = /\`\`\`bash\n([\s\S]*?gstack-skill-start[\s\S]*?)\n\`\`\`/.exec(renderedSkill)?.[1] ?? '';
+    const startFence = /\`\`\`bash\n([\s\S]*?GSTACK_ROOT=\$_r[\s\S]*?)\n\`\`\`/.exec(renderedSkill)?.[1] ?? '';
     const startLookup = startFence.split('\n').filter((l) => !l.includes('gstack-skill-start')).join('\n');
-    const edgeFence = /\`\`\`bash\n([\s\S]*?GSTACK_BIN=\$GSTACK_ROOT\/bin[\s\S]*?)\n\`\`\`/.exec(renderedEdge)?.[1] ?? '';
-    const prelude = edgeFence.split('\n').slice(0, 2).join('\n');
 
     expect(startLookup).toContain('[ -O "$_r/.git" ]');
     expect(startLookup).toContain('[ -O "$_r/$_d" ]');
-    expect(prelude).toContain('[ -O "$_r/.git" ]');
-    expect(prelude).toContain('[ -O "$_r/$_d" ]');
-    expect(prelude).not.toContain('$(');
+    // The review page looks nothing up: it names the user's own install, so no variable may be left unset in it.
+    expect(renderedReview).toContain('~/.gemini/skills/gstack/bin/gstack-outside-voice run');
+    expect(renderedReview).not.toMatch(/\$GSTACK_(?:ROOT|BIN)/);
     expect(startLookup).not.toContain('$(');
     expect(startLookup).not.toContain('[[');
-    expect(Buffer.byteLength(prelude + '\n')).toBeLessThanOrEqual(PRELUDE_BYTE_BUDGET);
 
     const work = fs.mkdtempSync(path.join(TEMP, 'gem-subdir-'));
     const home = path.join(work, 'home');
@@ -1184,15 +1119,6 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
 
     for (const shell of ['bash', '/bin/sh'] as const) {
       // Repo without local install stops at .git, ignores planted parent install, and falls back to $HOME
-      const rGlobal = spawnSync(shell, ['-uc', `${prelude}\necho "ROOT=$GSTACK_ROOT"`], {
-        cwd: nested,
-        env: { PATH: '/usr/bin:/bin', HOME: home },
-        encoding: 'utf8',
-        timeout: 5_000,
-      });
-      expect(rGlobal.status, `${shell}: ${rGlobal.stderr}`).toBe(0);
-      expect(rGlobal.stdout.trim(), shell).toBe(`ROOT=${globalRoot}`);
-
       const rStartGlobal = spawnSync(shell, ['-uc', `${startLookup}\necho "ROOT=$GSTACK_ROOT"`], {
         cwd: nested,
         env: { PATH: '/usr/bin:/bin', HOME: home },
@@ -1209,15 +1135,6 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
     fs.mkdirSync(path.join(localRoot, 'bin'), { recursive: true });
     fs.mkdirSync(path.join(localRoot, 'lib'), { recursive: true });
     for (const shell of ['bash', '/bin/sh'] as const) for (const [userHome, want] of [[home, globalRoot], [noInstall, localRoot]]) {
-      const rLocal = spawnSync(shell, ['-uc', `${prelude}\necho "ROOT=$GSTACK_ROOT"`], {
-        cwd: nested,
-        env: { PATH: '/usr/bin:/bin', HOME: userHome },
-        encoding: 'utf8',
-        timeout: 5_000,
-      });
-      expect(rLocal.status, `${shell}: ${rLocal.stderr}`).toBe(0);
-      expect(rLocal.stdout.trim(), shell).toBe(`ROOT=${want}`);
-
       const rStartLocal = spawnSync(shell, ['-uc', `${startLookup}\necho "ROOT=$GSTACK_ROOT"`], {
         cwd: nested,
         env: { PATH: '/usr/bin:/bin', HOME: userHome },
@@ -1229,7 +1146,7 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
     }
 
     // Runtime -O ownership denial: when .git is owned by another user (e.g. symlink to root-owned /usr),
-    // both prelude and startLookup reject the repo-local install and fall back to $HOME under bash and /bin/sh
+    // startLookup rejects the repo-local install and falls back to $HOME under bash and /bin/sh
     if (typeof process.getuid === 'function' && process.getuid() !== 0 && fs.existsSync('/usr') && fs.statSync('/usr').uid === 0) {
       const foreignRepo = path.join(shared, 'foreign-repo');
       const foreignNested = path.join(foreignRepo, 'sub');
@@ -1239,15 +1156,6 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
       fs.mkdirSync(path.join(foreignLocal, 'lib'), { recursive: true });
       fs.symlinkSync('/usr', path.join(foreignRepo, '.git'));
       for (const shell of ['bash', '/bin/sh'] as const) {
-        const rForeign = spawnSync(shell, ['-uc', `${prelude}\necho "ROOT=$GSTACK_ROOT"`], {
-          cwd: foreignNested,
-          env: { PATH: '/usr/bin:/bin', HOME: home },
-          encoding: 'utf8',
-          timeout: 5_000,
-        });
-        expect(rForeign.status, `${shell}: ${rForeign.stderr}`).toBe(0);
-        expect(rForeign.stdout.trim(), `${shell} foreign .git`).toBe(`ROOT=${globalRoot}`);
-
         const rForeignStart = spawnSync(shell, ['-uc', `${startLookup}\necho "ROOT=$GSTACK_ROOT"`], {
           cwd: foreignNested,
           env: { PATH: '/usr/bin:/bin', HOME: home },
@@ -1265,7 +1173,7 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
     fs.mkdirSync(emptyHome, { recursive: true });
     fs.mkdirSync(outsideDir, { recursive: true });
     for (const shell of ['bash', '/bin/sh'] as const) {
-      const rMissing = spawnSync(shell, ['-uc', `${prelude}\necho "ROOT=$GSTACK_ROOT"`], {
+      const rMissing = spawnSync(shell, ['-uc', `${startLookup}\necho "ROOT=$GSTACK_ROOT"`], {
         cwd: outsideDir,
         env: { PATH: '/usr/bin:/bin', HOME: emptyHome },
         encoding: 'utf8',

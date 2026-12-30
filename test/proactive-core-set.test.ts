@@ -62,7 +62,7 @@ describe('proactive core set: every skill preamble', () => {
   });
 
   test('a generated core skill and a generated non-core skill both point to the shared preamble reference carrying it', () => {
-    for (const skill of ['review', 'retro']) {
+    for (const skill of ['ship', 'retro']) {
       const out = fs.readFileSync(path.join(ROOT, skill, 'sections', 'preamble.md'), 'utf-8');
       expect(out).toContain('references/preamble-full.md');
     }

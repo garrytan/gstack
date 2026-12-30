@@ -61,11 +61,11 @@ describe('judged workflow skills keep their required steps', () => {
 
   test('the C1 control defects are reported by step name', () => {
     const review = read('review', 'SKILL.md');
-    expect(missingSteps('review', 'SKILL.md', review.replace(/^## Step 3: Review it$/m, ''), PINNED.skills.review!['SKILL.md']!))
-      .toEqual(['review/SKILL.md: missing required step "## Step 3: Review it"']);
-    expect(missingSteps('review', 'SKILL.md', review.replace(/^## Step 3: Review it$/m, '## Step 3: Look at it'), PINNED.skills.review!['SKILL.md']!))
-      .toEqual(['review/SKILL.md: missing required step "## Step 3: Review it"']);
-    const fenced = review.replace(/^(## Step 3: Review it)$/m, '```\n$1\n```');
+    expect(missingSteps('review', 'SKILL.md', review.replace(/^## 4. Repair$/m, ''), PINNED.skills.review!['SKILL.md']!))
+      .toEqual(['review/SKILL.md: missing required step "## 4. Repair"']);
+    expect(missingSteps('review', 'SKILL.md', review.replace(/^## 4. Repair$/m, '## 4. Rework'), PINNED.skills.review!['SKILL.md']!))
+      .toEqual(['review/SKILL.md: missing required step "## 4. Repair"']);
+    const fenced = review.replace(/^(## 4. Repair)$/m, '```\n$1\n```');
     expect(missingSteps('review', 'SKILL.md', fenced, PINNED.skills.review!['SKILL.md']!)).toHaveLength(1);
   });
 });

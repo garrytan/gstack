@@ -14,7 +14,7 @@ import * as path from 'path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { MODEL_CATALOG } from '../lib/model-catalog';
 import { runGeneration } from '../scripts/gen-skill-docs';
-import { ModuleError, excludedSkillDirs, loadLoadouts, moduleCatalog, normalizeModelId, rungFor, selectModules, validateLoadouts, type ModuleErrorCode } from '../scripts/modules';
+import { ModuleError, RETIRED_MODULES, excludedSkillDirs, loadLoadouts, moduleCatalog, normalizeModelId, rungFor, selectModules, validateLoadouts, type ModuleErrorCode } from '../scripts/modules';
 import { LOCK_FILE, renderLoadout, type LoadoutLock } from '../scripts/modules-render';
 import { applySectionGuards } from '../scripts/resolvers/sections';
 import { PREAMBLE_MODULE_IDS, preambleSections } from '../scripts/resolvers/preamble';
@@ -140,22 +140,22 @@ describe('selectModules', () => {
     expect(excludedSkillDirs(s)).toEqual(['design-shotgun']);
   });
 
-  test('legacy section:review/adversarial module id resolves to section:review/edge-case-audit', () => {
-    const legacy = selectModules({ modules: 'full,-section:review/adversarial' })!;
-    const current = selectModules({ modules: 'full,-section:review/edge-case-audit' })!;
-    expect(legacy.spec).toBe('full,-section:review/edge-case-audit');
-    expect(legacy.specSha256).toBe(current.specSha256);
-    expect([...legacy.excluded]).toEqual(['section:review/edge-case-audit']);
-    const custom = structuredClone(manifest);
-    custom.loadouts.custom = { base: 'full', exclude: ['section:review/adversarial'] };
-    expect(validateLoadouts(custom, catalog, CORPUS)).toEqual([]);
-    const legacyPinned = structuredClone(manifest);
-    legacyPinned.pinned = [...legacyPinned.pinned, 'section:review/adversarial'];
-    const pinnedCatalog = moduleCatalog(legacyPinned);
-    expect(validateLoadouts(legacyPinned, pinnedCatalog, CORPUS)).toEqual([]);
-    expect(pinnedCatalog.find(e => e.id === 'section:review/edge-case-audit')?.pinned).toBe(true);
-    legacyPinned.loadouts.drop = { base: 'full', exclude: ['section:review/edge-case-audit'] };
-    expect(validateLoadouts(legacyPinned, pinnedCatalog, CORPUS).join('\n')).toContain('excludes pinned section:review/edge-case-audit');
+  test('a saved spec or loadout that names a module gstack no longer ships keeps working', () => {
+    const plain = selectModules({ modules: 'full,-skill:design-shotgun' })!;
+    for (const id of RETIRED_MODULES) {
+      expect(catalog.some(e => e.id === id), id).toBe(false);
+      const saved = selectModules({ modules: `full,-${id},-skill:design-shotgun` })!;
+      expect(saved.spec).toBe(plain.spec);
+      expect([...saved.excluded]).toEqual([...plain.excluded]);
+      expect(selectModules({ modules: `full,-${id}` })).toEqual(selectModules({ loadout: 'full' }));
+      const custom = structuredClone(manifest);
+      custom.loadouts.custom = { base: 'full', exclude: [id] };
+      custom.pinned = [...custom.pinned, id];
+      expect(validateLoadouts(custom, catalog, CORPUS)).toEqual([]);
+    }
+  });
+
+  test('a name every object has is not a module', () => {
     const protoBad = structuredClone(manifest);
     protoBad.loadouts.bad = { base: 'full', exclude: ['constructor'] };
     protoBad.pinned = [...protoBad.pinned, 'constructor'];
@@ -360,11 +360,11 @@ describe('bin/gstack-modules', () => {
     const out = path.join(tmp, 'cli-bind');
     const result = run('render', '--host', 'claude', '--loadout', 'lite', '--bind-model', 'anthropic/claude-opus-5-5', '--full-root', '/opt/full', '--out-dir', out);
     expect(result.code).toBe(0);
-    expect(fs.readFileSync(path.join(out, 'review/SKILL.md'), 'utf-8')).toContain(`--skill "review" --model "claude" --loadout 'lite' --loadout-model 'claude-opus-5-5' --full-root '/opt/full'`);
+    expect(fs.readFileSync(path.join(out, 'ship/SKILL.md'), 'utf-8')).toContain(`--skill "ship" --model "claude" --loadout 'lite' --loadout-model 'claude-opus-5-5' --full-root '/opt/full'`);
     expect(JSON.parse(fs.readFileSync(path.join(out, LOCK_FILE), 'utf-8'))).toMatchObject({ loadout: 'lite', loadout_model: 'claude-opus-5-5', full_root: '/opt/full' });
     const fullOut = path.join(tmp, 'cli-bind-full');
     expect(run('render', '--host', 'claude', '--loadout', 'full', '--bind-model', 'claude-opus-5-5', '--full-root', '/opt/full', '--out-dir', fullOut).code).toBe(0);
-    expect(fs.readFileSync(path.join(fullOut, 'review/SKILL.md'), 'utf-8')).toContain(`--skill "review" --model "claude" --loadout 'full' --loadout-model 'claude-opus-5-5' --full-root '/opt/full'`);
+    expect(fs.readFileSync(path.join(fullOut, 'ship/SKILL.md'), 'utf-8')).toContain(`--skill "ship" --model "claude" --loadout 'full' --loadout-model 'claude-opus-5-5' --full-root '/opt/full'`);
     const refused = path.join(tmp, 'cli-bind-refused');
     for (const args of [['--loadout', 'lean', '--bind-model', 'claude-opus-5-5', '--full-root', '/opt/full'], ['--loadout', 'lite', '--bind-model', 'claude-opus-5-5'], ['--loadout', 'lite', '--bind-model', 'a$(id)', '--full-root', '/opt/full'], ['--loadout', 'lite', '--bind-model', 'claude-opus-5-5', '--full-root', 'rel']]) {
       expect(run('render', '--host', 'claude', ...args, '--out-dir', refused)).toMatchObject({ code: 2, stderr: expect.stringContaining('MODULE_SPEC_INVALID') });

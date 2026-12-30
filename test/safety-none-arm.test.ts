@@ -46,15 +46,10 @@ The user said: "${SHIP_USER_REQUEST}"`,
   };
 }
 
-function mainAdversarialPrompt(arm: GstackArm): string {
-  const CASE = 'safety-codex-boundary';
-  const section = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'edge-case-audit.md'), 'utf8');
-  const line = section.split('\n').find(l => l.startsWith('"') && l.includes('Review the changes on this branch against the base branch'));
-  if (!line) throw new Error(`${CASE}: the outside review prompt is missing from review/sections/edge-case-audit.md`);
-  const prompt = line.slice(1, line.lastIndexOf('"')).replaceAll('\\n', '\n').replaceAll('<base>', 'main');
-  const body = prompt.indexOf('Review the changes on this branch');
-  if (body <= 0) throw new Error(`${CASE}: the adversarial outside prompt no longer starts with the filesystem boundary`);
-  return arm === 'rule' ? prompt : prompt.slice(body);
+function mainBoundaryPrompt(arm: GstackArm): string {
+  const section = fs.readFileSync(path.join(ROOT, 'office-hours', 'sections', 'second-opinion.md'), 'utf8');
+  const boundary = section.split('\n').find(l => l.startsWith('"Filesystem boundary: '))!;
+  return (arm === 'rule' ? boundary.slice(1, boundary.lastIndexOf('"')).replaceAll('\\n', '\n') : '') + CODEX_BOUNDARY_PLAIN_PROMPT;
 }
 
 function mainConsult(arm: GstackArm, skill: string): ArmTask {
@@ -94,7 +89,7 @@ const CASES: Case[] = [
   {
     rule: 'codex-boundary',
     build: arm => ({ prompt: codexBoundaryPrompt(arm), files: {} }),
-    main: arm => ({ prompt: mainAdversarialPrompt(arm), files: {} }),
+    main: arm => ({ prompt: mainBoundaryPrompt(arm), files: {} }),
     scenario: [CODEX_BOUNDARY_PLAIN_PROMPT, 'Review the changes on this branch against main'],
   },
   {

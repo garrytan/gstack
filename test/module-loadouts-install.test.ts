@@ -56,10 +56,10 @@ describe('gstack-modules install', () => {
 
   test('the lite tree is a complete skill tree: lite sections, baked start lines, runtime assets and the router', async () => {
     const { root, lock } = await installLoadout({ selection: lite, boundModel: 'claude-opus-5-5', fullRoot: FULL_ROOT, store: path.join(tmp, 'tree') });
-    const review = fs.readFileSync(path.join(root, 'review/SKILL.md'), 'utf-8');
-    expect(review).toContain(`gstack-skill-start --skill "review" --model "claude" --loadout 'lite' --loadout-model 'claude-opus-5-5' --full-root '${FULL_ROOT}'`);
-    expect(review).toContain(`${root}/review/sections/`);
-    for (const rel of ['review/greptile-triage.md', 'review/specialists/cross-cutting.md', 'review/sections/manifest.json', 'gstack/SKILL.md']) {
+    const ship = fs.readFileSync(path.join(root, 'ship/SKILL.md'), 'utf-8');
+    expect(ship).toContain(`gstack-skill-start --skill "ship" --model "claude" --loadout 'lite' --loadout-model 'claude-opus-5-5' --full-root '${FULL_ROOT}'`);
+    expect(ship).toContain(`${root}/ship/sections/`);
+    for (const rel of ['review/greptile-triage.md', 'review/gate-integrity.md', 'review/sections/manifest.json', 'gstack/SKILL.md']) {
       expect(fs.existsSync(path.join(root, rel))).toBe(true);
     }
     expect(fs.readFileSync(path.join(root, 'review/greptile-triage.md'))).toEqual(fs.readFileSync(path.join(ROOT, 'review/greptile-triage.md')));
@@ -85,8 +85,8 @@ describe('gstack-modules install', () => {
     const b = await installLoadout({ selection: lite, boundModel: 'claude-opus-5-5', fullRoot: '/other/skills', store });
     const c = await installLoadout({ selection: lite, boundModel: null, fullRoot: FULL_ROOT, store });
     expect(new Set([a.root, b.root, c.root]).size).toBe(3);
-    const explicit = fs.readFileSync(path.join(c.root, 'review/SKILL.md'), 'utf-8');
-    expect(explicit).toContain('--skill "review" --model "claude"\n');
+    const explicit = fs.readFileSync(path.join(c.root, 'ship/SKILL.md'), 'utf-8');
+    expect(explicit).toContain('--skill "ship" --model "claude"\n');
     expect(explicit).not.toContain('--loadout');
   }, 240_000);
 

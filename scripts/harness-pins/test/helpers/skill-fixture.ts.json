@@ -1,1 +1,1 @@
-{"blob":"03cd753b4a7a8e3d52ea61f017050121c0dbb184","since":11,"nonBehavioral":"removes a section list only the /retro cases used"}
+{"blob":"fd023ed0d4e838881b68166b0ae8d284048c80a6","since":11,"nonBehavioral":"Main dropped the /retro section list; /review's last section is picked by its new heading, 6 instead of 5. How a run is judged is unchanged."}

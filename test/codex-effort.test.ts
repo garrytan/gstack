@@ -82,9 +82,9 @@ describe('gstack outside reviews use the same precedence', () => {
   });
 
   test('/review passes its default to gstack-outside-voice --effort, which resolves the same precedence', () => {
-    const text = read('review/sections/edge-case-audit.md');
+    const text = read('review/SKILL.md');
     expect(text).not.toContain('check-effort');
-    const runs = text.split('\n').filter(line => /gstack-outside-voice" run --runner codex-cli\b/.test(line));
+    const runs = text.split('\n').filter(line => /gstack-outside-voice run --runner codex-cli\b/.test(line));
     expect(runs.length).toBe(1);
     for (const line of runs) {
       expect(line).toContain('--effort high ');

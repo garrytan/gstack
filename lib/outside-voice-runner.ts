@@ -54,6 +54,8 @@ export interface RunnerRequest {
   binDir?: string;
   /** codex-cli: the gate's default reasoning effort, resolved by gstack-codex-probe check-effort (GSTACK_CODEX_EFFORT, then config codex_effort, then this); unset keeps high. */
   effort?: string;
+  /** codex-cli: start without the project's AGENTS.md, for a prompt that already holds what to read. */
+  noProjectDocs?: boolean;
   /** codex-cli: grace period in milliseconds between SIGTERM and SIGKILL on cancel or timeout (defaults to 10000). */
   killGraceMs?: number;
 }
@@ -277,7 +279,7 @@ class CodexCliRunner implements OutsideRunner {
     const serviceArgs = codexServiceArgs({ cwd: req.cwd, env });
     const catalogArgs = codexCatalogOverrideArgs({ model: selected, args: serviceArgs, env });
     const argv = ['codex', 'exec', '-', '-C', req.cwd, '-s', sandbox, ...modelArgs, ...serviceArgs, ...catalogArgs, '-c', 'skills.include_instructions=false',
-      '-c', `model_reasoning_effort=${effort}`, '-c', 'web_search=cached', '--json', '-o', lastMessageFile];
+      '-c', `model_reasoning_effort=${effort}`, '-c', 'web_search=cached', ...(req.noProjectDocs ? ['-c', 'project_doc_max_bytes=0'] : []), '--json', '-o', lastMessageFile];
     this.child = Bun.spawn(argv, { cwd: req.cwd, env, stdin: new Blob([prompt]), stdout: Bun.file(eventsFile), stderr: Bun.file(stderrFile) });
     let timerFired = false;
     const timer = setTimeout(() => {

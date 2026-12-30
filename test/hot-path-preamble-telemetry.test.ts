@@ -127,12 +127,12 @@ describe('hot-path preamble gstack-skill-end telemetry parity', () => {
     );
   });
 
-  test('committed review/sections/preamble.md and tier-1 browse/SKILL.md keep all telemetry flags within byte budgets', () => {
-    const reviewPreamble = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'preamble.md'), 'utf8');
-    expect(Buffer.byteLength(reviewPreamble, 'utf8')).toBeLessThanOrEqual(HOT_PATH_PREAMBLE_MAX_BYTES);
-    const reviewFence = extractSkillEndFence(reviewPreamble);
-    expect(extractSkillEndFlags(reviewFence)).toEqual(canonicalFlags);
-    expect(reviewFence).toContain('2>/dev/null || true');
+  test('committed ship/sections/preamble.md and tier-1 browse/SKILL.md keep all telemetry flags within byte budgets', () => {
+    const shipPreamble = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'preamble.md'), 'utf8');
+    expect(Buffer.byteLength(shipPreamble, 'utf8')).toBeLessThanOrEqual(HOT_PATH_PREAMBLE_MAX_BYTES);
+    const shipFence = extractSkillEndFence(shipPreamble);
+    expect(extractSkillEndFlags(shipFence)).toEqual(canonicalFlags);
+    expect(shipFence).toContain('2>/dev/null || true');
 
     const browseSkill = fs.readFileSync(path.join(ROOT, 'browse', 'SKILL.md'), 'utf8');
     const browseFence = extractSkillEndFence(browseSkill);
@@ -140,14 +140,9 @@ describe('hot-path preamble gstack-skill-end telemetry parity', () => {
     expect(browseFence).toContain('2>/dev/null || true');
 
     const reviewSkill = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf8');
-    const preambleStart = reviewSkill.indexOf('## Shared preamble (load first)');
-    const bodyStart = reviewSkill.indexOf('# Pre-Landing PR Review');
-    expect(preambleStart).toBeGreaterThanOrEqual(0);
-    expect(bodyStart).toBeGreaterThan(preambleStart);
     const totalBytes = Buffer.byteLength(reviewSkill, 'utf8');
-    const preambleBytes = Buffer.byteLength(reviewSkill.slice(preambleStart, bodyStart), 'utf8');
-    const exclPreambleBytes = totalBytes - preambleBytes;
-    const coreBodyBytes = Buffer.byteLength(reviewSkill.slice(bodyStart), 'utf8');
+    const exclPreambleBytes = totalBytes;
+    const coreBodyBytes = totalBytes;
     expect(exclPreambleBytes).toBeLessThanOrEqual(REVIEW_SKILL_BYTE_BUDGET);
     expect(exclPreambleBytes).toBeLessThanOrEqual(REVIEW_EXCL_PREAMBLE_BYTE_BUDGET);
     expect(coreBodyBytes).toBeLessThanOrEqual(REVIEW_BODY_BYTE_BUDGET);

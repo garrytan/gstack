@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { classifyOutsideReview, usageFromEvents, validateOutsideReview, type OutsideGate } from '../lib/outside-review-result';
+import { classifyOutsideReview, usageFromEvents, validateOutsideReview, type OutsideGate, securityAnswer } from '../lib/outside-review-result';
 import { gateOutcomeLine, type GateReason } from '../lib/gate-outcomes';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -481,6 +481,21 @@ describe('B1: a review whose sandbox could not start is unavailable, not clean',
     expect(classifyOutsideReview({ text: `If commands could not run, the helper retries.\n${RECOMMEND}`, events: executed, gate: 'review' }).verdict).toBe('clean');
     const failed = '{"type":"item.completed","item":{"type":"command_execution","exit_code":2,"status":"failed","aggregated_output":"fatal: not a git repository"}}';
     expect(classifyOutsideReview({ text: RECOMMEND, events: `${failed}\n${failed}`, gate: 'review' }).detail).toBe('all 2 commands failed');
+  });
+
+  test('a command that printed the code and then missed one path counts, whatever its exit code; one that printed only errors does not', () => {
+    const ran = (aggregated_output: string) => JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', exit_code: 2, status: 'failed', aggregated_output } });
+    const missing = "ls: cannot access '../node_modules/some-sdk/dist': No such file or directory\nls: cannot access '../../some-sdk': No such file or directory\n";
+    const reading = 'src/one.ts:255 [P1] the retry drops the last chunk.\nRecommendation: fix src/one.ts:255 because the last chunk is lost.\nVERDICT: FINDINGS';
+    const read = ran(`   250\tconst rest = take(input);\n   251\treturn rest;\n${missing}`);
+    const partly = classifyOutsideReview({ text: reading, events: [read, read, read].join('\n'), gate: 'review' });
+    expect([partly.verdict, partly.findings.highest, partly.execution.state]).toEqual(['findings', 'P1', 'ran']);
+    expect(classifyOutsideReview({ text: reading, events: [ran(missing), ran('rg: ./x: No such file or directory (os error 2)\n'), ran('')].join('\n'), gate: 'review' }).detail).toBe('all 3 commands failed');
+  });
+
+  test('the security question counts as answered only when the reader says so', () => {
+    expect(['SECURITY_QUESTION: answered', '- **SECURITY_QUESTION:** answered.', 'x\nSECURITY_QUESTION: answered\nVERDICT: CLEAN'].map(securityAnswer)).toEqual(['answered', 'answered', 'answered']);
+    expect(['SECURITY_QUESTION: not answered', 'SECURITY_QUESTION: answered in part', 'No findings.\nVERDICT: CLEAN', 'SECURITY_QUESTION: answered\nSECURITY_QUESTION: not answered'].map(securityAnswer)).toEqual(Array(4).fill('not_answered'));
   });
 
   test('a clean "I did not find any issues" with empty stderr still passes', () => {

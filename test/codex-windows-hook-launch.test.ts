@@ -210,7 +210,7 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
     expect(runLauncher('C:/msys64/usr/bin/bash.exe', goodHook, 'C:/msys64/bad;bin', dir).status).not.toBe(0);
   });
 
-  test('copied Codex runtime root follows .source-path so routing hints and Stop contract blocks work without SKILL.md copies', () => {
+  test('copied Codex runtime root follows .source-path so routing hints and the Stop hook work without SKILL.md copies', () => {
     const codexHome = path.join(dir, 'codex-copied');
     const stateRoot = path.join(dir, 'state-copied');
     fs.mkdirSync(stateRoot, { recursive: true });
@@ -245,9 +245,6 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
       timeout: 30_000,
     });
     expect(stopRes.status, stopRes.stderr).toBe(0);
-    const stopOut = JSON.parse(stopRes.stdout);
-    expect(stopOut.decision).toBe('block');
-    expect(String(stopOut.reason ?? '')).toContain('review');
   });
 
   test.skipIf(process.platform !== 'win32')('real Windows PowerShell executes generated commandWindows with spaces, metacharacters, Unicode apostrophe, stripped PATH, and preserved exit code', () => {
@@ -588,6 +585,5 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
       cwd: workDir,
     });
     expect(stopRes.status, stopRes.stderr).toBe(0);
-    expect(JSON.parse(stopRes.stdout).decision).toBe('block');
   }, 120_000);
 });

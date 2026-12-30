@@ -51,7 +51,8 @@ attacks. A person who knows the code is as good as a model. Push first: they rea
    `gh pr view "$PR" --json comments --jq '.comments[].body'` holds what you just posted.
 
    It prints each serious finding with an ID. `LOOK: not finished` means the answer was cut off or didn't count its
-   findings; what it did find still stands. Ask that reader again.
+   findings; what it did find still stands. Ask that reader again. A reader with the `--attack` brief that doesn't say
+   `SECURITY_QUESTION: answered` hasn't finished either: give that brief to a model of another family.
 
 Never record a look that didn't happen, and never leave out or soften a finding.
 

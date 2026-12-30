@@ -236,7 +236,7 @@ describe('PR-lane shard wall (I5)', () => {
 
   test('no planned gate shard has a recorded wall over 600 s (committed seed and the last gate census)', () => {
     const keys = gateKeys();
-    expect(keys.length).toBeGreaterThan(25);
+    expect(keys.length).toBeGreaterThan(20);
     expect(shardDurationViolations(keys, loadPaidTestDurations(ROOT, 'gate'))).toEqual([]);
     expect(shardDurationViolations(keys, census)).toEqual([]);
   });

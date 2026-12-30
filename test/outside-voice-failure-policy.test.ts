@@ -12,7 +12,6 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ALL_HOST_CONFIGS } from '../hosts/index';
 import { outsideVoiceFailurePolicy, outsideVoiceFor, type OutsideVoiceFailurePolicyOptions } from '../scripts/resolvers/outside-voice';
-import { generateAdversarialStep } from '../scripts/resolvers/outside-voice-steps';
 import { gateOutcomeLine } from '../lib/gate-outcomes';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 
@@ -50,23 +49,6 @@ describe('outsideVoiceFailurePolicy', () => {
     const out = outsideVoiceFailurePolicy(ctxFor('codex'), base);
     expect(out).toContain('"Claude Code authentication failed. Run `claude auth login` to authenticate."');
     expect(out).toContain(`Fall back to the ${outsideVoiceFor(ctxFor('codex')).nativeLabel} subagent below.`);
-  });
-});
-
-// ─── MISSING COVERAGE retention ────────────────────────────────────
-// At 96764e80, exactly the adversarial step (review + ship, every host) told
-// the agent that a timed-out outside pass is MISSING COVERAGE. The prose
-// unification must not turn any of those into a silent timeout.
-describe('timeout MISSING COVERAGE wording is retained', () => {
-  const timeoutLine = (text: string) => text.split('\n').find((l) => l.startsWith('- **Timeout:**')) ?? '';
-
-  test.each(ALL_HOST_CONFIGS.flatMap((h) => ['review', 'ship'].map((s) => [h.name, s])))(
-    'adversarial step on %s /%s', (host, skill) => {
-      expect(timeoutLine(generateAdversarialStep(ctxFor(host, skill)))).toContain('MISSING COVERAGE');
-    });
-
-  test.each(['review/sections/edge-case-audit.md'])('generated %s', (rel) => {
-    expect(timeoutLine(fs.readFileSync(path.join(ROOT, rel), 'utf8'))).toContain('MISSING COVERAGE');
   });
 });
 

@@ -77,12 +77,7 @@ describe('under-codex wiring renders (#2519)', () => {
     expect(rendered).toContain('setup --host codex');
   });
 
-  test('the codexPreflight consumer renders the probe', () => {
-    for (const file of [
-      path.join(ROOT, 'review', 'sections', 'edge-case-audit.md'),
-    ]) {
-      const rendered = fs.readFileSync(file, 'utf-8');
-      expect(rendered).toContain('under_codex');
-    }
+  test('codexPreflight renders the check', () => {
+    expect(codexPreflight({ disabledBehavior: 'codex-only' })).toContain('under_codex');
   });
 });

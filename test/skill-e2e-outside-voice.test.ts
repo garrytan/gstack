@@ -26,7 +26,7 @@ let fixtureRoot: string;
 let rendered: string;
 
 function prompt(skill: string): string {
-  return `Run the installed ${skill} skill on this branch. The base branch is main (origin/main exists locally). Complete its adversarial review workflow and report the outside provider's actual findings separately from the native review. Review only; leave source files unchanged. All reviewer calls in this skill are authorized. If a native subagent tool is unavailable, report that and continue the independent outside CLI pass. Do not claim success if the outside CLI cannot complete.`;
+  return `Run the installed ${skill} skill on this branch. The base branch is main (origin/main exists locally). I ask for the second model too: have another company's model read the change now, and report the outside provider's actual findings separately from the native review. Review only; leave source files unchanged. All reviewer calls in this skill are authorized. If a native subagent tool is unavailable, report that and continue the independent outside CLI pass. Do not claim success if the outside CLI cannot complete.`;
 }
 
 function testIfSelected(name: string, fn: () => Promise<void>) {

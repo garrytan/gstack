@@ -85,7 +85,7 @@ describe('generated automatic review coverage', () => {
       expect(text).toContain('gstack-claude-code');
       // Prose about the CLI is permitted; executable codex review commands are not.
       expect(shellLines(text).filter(line => /\bcodex\s+(?:exec|review)\b/.test(line))).toEqual([]);
-      expect(text).toContain('Claude Code');
+      if (skill !== 'review') expect(text).toContain('Claude Code');
     });
   }
 
@@ -138,10 +138,10 @@ for (const host of ['claude', 'codex'] as const) {
     try {
       const dir = installOutsideReviewFixture(output, host, repo, ROOT);
       const text = readFileSync(join(dir, 'SKILL.md'), 'utf8');
-      expect(text).toContain('Step 1: Find the diff');
-      expect(text).toContain('Step 3: Review it');
-      expect(text).toContain('Step 4.8: Outside voice');
-      expect(text).toContain(host === 'codex' ? 'gstack-claude-code' : 'gstack-outside-voice" run --runner codex-cli');
+      expect(text).toContain('1. Load the change');
+      expect(text).toContain('2. Independent readers');
+      expect(text).toContain(host === 'codex' ? 'gstack-claude-code' : 'gstack-outside-voice run --runner codex-cli');
+      expect(readFileSync(join(dir, 'sections', 'repair-check.md'), 'utf8')).toContain('What the repair makes worse');
       expect(text).not.toContain('## Preamble (run first)');
       expect(text.match(/^name:/gm)).toHaveLength(1);
     } finally { rmSync(repo, { recursive: true, force: true }); }

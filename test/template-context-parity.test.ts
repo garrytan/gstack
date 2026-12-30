@@ -4,7 +4,7 @@
  * Section generation must use the SAME TemplateContext as the parent skill —
  * crucially the same skillName, so resolver `appliesTo` gating + tier behave
  * identically. If a section resolved with skillName "sections" (the bug
- * processSectionTemplate guards against), gated resolvers like ADVERSARIAL_STEP
+ * processSectionTemplate guards against), gated resolvers like CODEX_PLAN_REVIEW
  * would render empty.
  *
  * We assert on the GENERATED section output: gated resolver content is present and

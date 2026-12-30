@@ -25,7 +25,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { RESULT_FORMAT_HEADER } from '../lib/autoplan-reconcile';
-import { findingsLabel, type OutsideGate } from '../lib/outside-review-result';
+import { findingsLabel, securityAnswer, type OutsideGate } from '../lib/outside-review-result';
 import { RUNNER_IDS, createRunner, familyConflict, modelFamily, outsideStatusLine, promptOutputClash, runnerTable, selectRunner, type RunnerId } from '../lib/outside-voice-runner';
 import { initializeWindowsReviewJob } from '../lib/claude-code-windows-job';
 import { outsideConsent } from '../lib/outside-consent';
@@ -40,7 +40,8 @@ const HELP = `gstack-outside-voice — one outside voice, three runners (docs/un
 
   run --runner <r> --prompt <file> [--out <file>] [--model <id>] [--result <file>] [--native-model <id>]
       [--fallback <r>] [--gate review|structured|spec|proposal|autoplan] [--timeout-ms N] [--max-tokens N] [--cwd <dir>]
-      [--pass <name>] [--effort <level>] [--append-diff <base>] [--respect-deadline] [--show] [--json]
+      [--pass <name>] [--effort <level>] [--append-diff <base>] [--no-project-docs] [--respect-deadline]
+      [--show] [--json]
   runners [--model <id>] [--json]        the runner table: id, capabilities, available here
   family <model-id>                      print the model family (anthropic, openai, google, ...)
 
@@ -50,15 +51,20 @@ cross-family subagent the host ran; needs --model). --max-tokens caps the api ru
 (Anthropic default 16384; its default time limit grows with it); a response cut off at the limit
 is unavailable (truncated). --pass names the review pass on the status line (pass=<name>);
 --effort is codex-cli's default reasoning effort, overridden by GSTACK_CODEX_EFFORT or config codex_effort;
+--no-project-docs starts codex-cli without the project's AGENTS.md;
 --append-diff adds the diff from git merge-base <base> HEAD to a private copy of the prompt as
 repository context; for review and structured gates on codex-cli and api, the runner also appends
-an OUTPUT CONTRACT (severity labels, Recommendation, and final verdict token) to that private copy
+an OUTPUT CONTRACT (severity labels, a line on the security question, Recommendation, and final verdict
+token) to that private copy
 without modifying --prompt; --show prints the status line, the review text, then the status lines again, so a
 host that keeps only the head of a long result still sees the status. --native-model enforces the same-family
 rule. GSTACK_OUTSIDE_RUNNER names the fallback when --fallback is absent. --gate defaults to
 autoplan (its INPUT receipt and gstack-findings fence) when the prompt carries gstack-autoplan's
 RESULT FORMAT, else review. Writes <out>.meta.json and prints a status line, for example
     OUTSIDE_STATUS: <status> provider=<runner> model=<id> family=<f>
+A completed review also prints SECURITY_QUESTION: answered or SECURITY_QUESTION: not_answered before it:
+whether the reader looked at who can now reach data, access or keys they shouldn't. Not answered: ask
+another model family just that.
 codex_reviews=disabled (or an unreadable config) refuses every runner before it starts, exit 3,
 with the status line
     OUTSIDE_STATUS: not_run reason=consent_missing
@@ -92,6 +98,7 @@ function status(state: string, detail: string): void {
 const REVIEW_OUTPUT_CONTRACT = [
   'OUTPUT CONTRACT (required by the review runner; follow regardless of the language of your explanation):',
   '- Tag each finding with a severity label (`[P0]`–`[P3]` or `Critical`/`High`/`Medium`/`Low`).',
+  '- Include one standalone line about security: `SECURITY_QUESTION: answered` if you looked at who can now reach data, access or keys they should not, and say what you found; `SECURITY_QUESTION: not answered` if you left that out, even in part.',
   '- Include one standalone line: `Recommendation: <action> because <reason>` (name a specific finding or why no fix is needed).',
   '- End with a final line that is strictly `VERDICT: CLEAN` (no findings), `VERDICT: FINDINGS` (one or more labeled findings), or `VERDICT: NOT_REVIEWED` (use `VERDICT: NOT_REVIEWED` only if you could not inspect the diff or complete the review, regardless of the language of your explanation).',
   '',
@@ -293,7 +300,7 @@ async function main(argv: string[]): Promise<number> {
     process.on('SIGTERM', stop);
     process.on('SIGINT', stop);
     try {
-      result = await runner.run({ promptFile: prepared ? prepared.file : path.resolve(promptFile), outFile: path.resolve(outFile), model, timeoutMs: budgetMs, cwd, gate, maxTokens, effort, resultFile: resultFile ? path.resolve(resultFile) : undefined });
+      result = await runner.run({ promptFile: prepared ? prepared.file : path.resolve(promptFile), outFile: path.resolve(outFile), model, timeoutMs: budgetMs, cwd, gate, maxTokens, effort, noProjectDocs: rest.includes('--no-project-docs'), resultFile: resultFile ? path.resolve(resultFile) : undefined });
     } finally {
       process.off('SIGTERM', stop);
       process.off('SIGINT', stop);
@@ -306,6 +313,7 @@ async function main(argv: string[]): Promise<number> {
   else {
     const detail = outsideStatusLine(result).replace(/^OUTSIDE_STATUS: \S+ /, '') + (result.reason ? ` reason=${result.reason}` : '');
     if (rest.includes('--show') && result.output && statusSink) process.stdout.write(statusText(statusSink, result.status, detail) + fs.readFileSync(result.output, 'utf8').replace(/\n?$/, '\n'));
+    if (addContract && result.status === 'completed' && result.output) process.stdout.write(`SECURITY_QUESTION: ${securityAnswer(fs.readFileSync(result.output, 'utf8'))}\n`);
     if (result.verdict) process.stdout.write(`VERDICT: ${result.verdict.verdict}\nFINDINGS: ${findingsLabel(result.verdict)}\n`);
     status(result.status, detail);
   }

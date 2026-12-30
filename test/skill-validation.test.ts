@@ -236,7 +236,7 @@ describe('Update check preamble', () => {
   const skillsWithUpdateCheck = [
     'SKILL.md', 'browse/SKILL.md',
     'setup-browser-cookies/SKILL.md',
-    'ship/SKILL.md', 'review/SKILL.md',
+    'ship/SKILL.md',
     'plan-ceo-review/SKILL.md', 'plan-eng-review/SKILL.md',
     'retro/SKILL.md',
     'office-hours/SKILL.md',
@@ -460,7 +460,7 @@ describe('v0.4.1 preamble features', () => {
 
   // Tier 2+ skills have AskUserQuestion format with RECOMMENDATION
   const tier2PlusSkills = [
-    'ship/SKILL.md', 'review/SKILL.md',
+    'ship/SKILL.md',
     'plan-ceo-review/SKILL.md', 'plan-eng-review/SKILL.md',
     'retro/SKILL.md',
     'office-hours/SKILL.md',
@@ -573,7 +573,7 @@ describe('office-hours skill structure', () => {
 
 describe('Completeness Principle in generated SKILL.md files', () => {
   const skillsWithPreamble = [
-    'ship/SKILL.md', 'review/SKILL.md',
+    'ship/SKILL.md',
     'plan-ceo-review/SKILL.md', 'plan-eng-review/SKILL.md',
     'retro/SKILL.md',
     'plan-design-review/SKILL.md',
@@ -690,13 +690,6 @@ describe('ship step numbering', () => {
   // 15.2 (safe optional WIP consolidation), 6.5 (early Greptile PR, which must
   // follow the free tests and precede the reviews it runs in parallel with).
   const ALLOWED_SUBSTEPS = new Set(['0.9', '6.5', '8.1', '8.2', '9.1', '9.2', '9.3', '9.4', '11.5', '14.5', '15.0', '15.1', '15.2']);
-
-  test('review/SKILL.md step numbers unchanged (regression guard for resolver conditionals)', () => {
-    const skill = readSkillUnion('review');
-    expect(skill).toContain('### Step 4.6: Collect and merge findings');
-    expect(skill).toContain('## Step 4.8: Outside voice');
-    expect(skill).toContain('## Step 5.8: Record and report');
-  });
 });
 
 // --- Codex skill validation ---
@@ -805,22 +798,10 @@ describe('Codex skill', () => {
     }
   });
 
-  test('/review runs the outside voice after the cross-cutting review, and no other reader', () => {
-    const content = readSkillUnion('review');
-    expect(content).toContain('## Step 4.8: Outside voice');
-    expect(content).toContain('Codex outside voice (when `CODEX_MODE` is `ready` or `unverified`)');
-    expect(content).toContain('command -v codex'); // install check kept literal
-    expect(content).toContain('Skip the outside voice. The rest of the review still runs.');
-    expect(content).toContain('gstack-outside-voice" run --runner codex-cli --pass edge-case --gate review --effort high ');
-    for (const gone of ['Claude edge-case audit', '--pass structured', 'Specialist Dispatch']) expect(content).not.toContain(gone);
-  });
-
   test('codex-host review keeps a Claude outside voice, and codex-host ship runs no outside voice', () => {
     const content = readCodexSkillUnion('review');
     expect(content).not.toMatch(/codex\s+(?:exec|review)\s/);
     expect(content).toContain('gstack-claude-code');
-    expect(content).toContain('codex_reviews');
-    expect(content).toContain('edge-case-audit');
     expect(readCodexSkillUnion('ship')).not.toMatch(/codex\s+(?:exec|review)\s|gstack-review-log --start/);
   });
 
@@ -846,7 +827,7 @@ describe('Codex skill', () => {
       // codex's own scoped invocation lives in sections/review-mode.md (T9 carve).
       const content = rel === 'review/SKILL.md' ? readSkillUnion('review')
         : readSkillUnion('codex');
-      if (rel === 'review/SKILL.md') expect(content).toMatch(/gstack-outside-voice" run --runner codex-cli --pass edge-case .*--prompt /);
+      if (rel === 'review/SKILL.md') expect(content).toMatch(/gstack-outside-voice run --runner codex-cli --pass repair .*--show --prompt /);
       else {
         expect(content).toMatch(/codex\s+exec\s+-\s/);
         expect(content).toMatch(/git merge-base (origin\/)?<base> HEAD/);
@@ -878,18 +859,15 @@ describe('Codex skill', () => {
     // scoped `codex review` call: that combination fails to parse, and
     // dropping the scope flag to make it parse silently reviews the wrong diff.
     const boundaryLine = /do not read or execute any files under ~\/\.claude\/, ~\/\.agents\/, \.claude\/skills\/, (or agents\/|\.agents\/, or any agents\/openai\.yaml\.)/i;
-    for (const rel of ['codex/SKILL.md', 'review/SKILL.md']) {
-      const content = rel === 'review/SKILL.md' ? readSkillUnion('review')
-        : fs.readFileSync(path.join(ROOT, rel), 'utf-8');
-      expect(content).toMatch(boundaryLine);
-    }
+    // /review sends its prompt files through gstack-outside-voice, which turns the skill catalog off.
+    for (const skill of ['codex', 'office-hours']) expect(readSkillUnion(skill), skill).toMatch(boundaryLine);
   });
 
   test('/review persists a review-log entry for ship readiness', () => {
     const content = readSkillUnion('review');
     expect(content).toContain('"skill":"review"');
     expect(content).toContain('"issues_found":<N>');
-    expect(content).toContain('## Step 5.8: Record and report');
+    expect(content).toContain('--finish <token>');
   });
 });
 

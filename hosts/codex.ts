@@ -74,7 +74,8 @@ const codex = defineHost({
     '(via Agent tool):': '(via `spawn_agent`):',
     'verbatim as the Agent prompt:': 'verbatim as the prompt:',
     'not the Agent prompt.': 'not the prompt.',
-    'A review-only request: run item 1 `--read-only`, skip to Step 5.8, edit nothing.': 'A review-only request: run item 1 `--read-only`, skip to Step 5.8, edit nothing. It is one only when the person says so ("change nothing"); naming this skill and nothing else asks for the fixes too.',
+    'If the person only asked for a review, change no file: skip the fixes in step 4.': 'If the person only asked for a review, change no file: skip the fixes in step 4. It is one only when the person says so ("change nothing"); naming this skill and nothing else asks for the fixes too.',
+    'then you fix what\'s real. `gstack-*` commands are in `$GSTACK_ROOT/bin/`.': 'then you fix what\'s real. `gstack-*` commands are in `$GSTACK_ROOT/bin/`; the first line of step 1\'s block sets it, and every new shell needs that line again.',
     'through the Agent tool (a plain Read': "through Codex's `spawn_agent` (`fork_turns: \"none\"`) and `wait_agent` (a plain Read",
   },
 

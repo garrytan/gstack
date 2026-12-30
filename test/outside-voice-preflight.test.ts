@@ -5,7 +5,6 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { outsideVoiceCommand, outsideVoiceFor, outsideVoicePreflight, outsideVoiceInvocation } from '../scripts/resolvers/outside-voice';
-import { generateAdversarialStep } from '../scripts/resolvers/outside-voice-steps';
 import { validateOutsideReview } from '../lib/outside-review-result';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { ALL_HOST_CONFIGS } from '../hosts';
@@ -16,19 +15,12 @@ const ROOT = path.resolve(import.meta.dir, '..');
 const TEMP = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-outside-preflight-'));
 afterAll(() => fs.rmSync(TEMP, { recursive: true, force: true }));
 
-test('a failed outside voice is missing coverage: no other reviewer takes its place', () => {
+test('disabled outside reviews never fall back to another reviewer', () => {
   for (const host of ALL_HOST_CONFIGS) {
-    for (const skillName of ['review']) {
-      const ctx: TemplateContext = { host: host.name, skillName, tmplPath: `${skillName}/SKILL.md.tmpl`, paths: HOST_PATHS[host.name] };
-      const output = generateAdversarialStep(ctx);
-      expect(output).toContain(`Say so; it is never a pass, and nothing else replaces it.`);
-      expect(output).not.toMatch(/fall(?:ing)? back to (?:a|the) .*subagent/i);
-      expect(output).not.toMatch(/Retain the required native pass|native-review instructions|DISPATCH: adversarial-native|Edge-case audit subagent/);
-      expect(output).not.toContain("Use the caller's fallback");
-      expect(outsideVoiceInvocation(ctx)).toContain("Use the caller's fallback; missing coverage is never clean/PASS.");
-      const disabled = outsideVoicePreflight(ctx, { disabledBehavior: 'skip-all' });
-      expect(disabled).toMatch(/(?:do NOT fall back|Disabled ends this entire extra review step)/);
-    }
+    const ctx: TemplateContext = { host: host.name, skillName: 'review', tmplPath: 'review/SKILL.md.tmpl', paths: HOST_PATHS[host.name] };
+    expect(outsideVoiceInvocation(ctx)).toContain("Use the caller's fallback; missing coverage is never clean/PASS.");
+    const disabled = outsideVoicePreflight(ctx, { disabledBehavior: 'skip-all' });
+    expect(disabled).toMatch(/(?:do NOT fall back|Disabled ends this entire extra review step)/);
   }
 });
 

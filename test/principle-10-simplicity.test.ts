@@ -180,7 +180,7 @@ describe('Principle 11: Move fast where you can recover', () => {
 
     const claudePreambles = fs.existsSync(path.join(ROOT, 'references/preamble.md'))
       ? ['references/preamble.md']
-      : ['review/sections/preamble.md', 'plan-eng-review/sections/preamble.md', 'ship/sections/preamble.md'];
+      : ['plan-eng-review/sections/preamble.md', 'ship/sections/preamble.md'];
     for (const rel of claudePreambles) {
       const emitted = read(rel);
       expect(Buffer.byteLength(emitted, 'utf8'), rel).toBeLessThanOrEqual(HOT_PATH_PREAMBLE_MAX_BYTES);
@@ -192,7 +192,6 @@ describe('Principle 11: Move fast where you can recover', () => {
     const codexPreambles = fs.existsSync(path.join(renderedCodexDir, '.agents/skills/gstack/references/preamble.md'))
       ? ['.agents/skills/gstack/references/preamble.md']
       : [
-          '.agents/skills/gstack-review/sections/preamble.md',
           '.agents/skills/gstack-plan-eng-review/sections/preamble.md',
           '.agents/skills/gstack-ship/sections/preamble.md',
         ];
@@ -217,24 +216,6 @@ describe('Principle 11: Move fast where you can recover', () => {
       expect(doc, label).toContain('Unknown reversibility is not evidence (unproven != reversible)');
       expect(doc, label).toContain('no new gate and no skipping required approvals');
       expect(doc, label).toContain('When user harm or reversibility is at stake, user-harm reversibility is stated in plain English');
-    }
-  });
-
-  test('/review carries literal Principle 11 guidance on Claude and Codex without dropping review commands or syntax', () => {
-    // Default quick /review (single-pass-inline) loads review/sections/preamble.md at startup
-    // while keeping review/SKILL.md verbatim under its 12,000-byte cap with all commands intact.
-    const reviewStartup = readSkillStartup(path.join(ROOT, 'review/SKILL.md'));
-    expect(reviewStartup).toContain(RECOVERABLE_SPEED_HOT_PATH);
-    const reviewClaude = read('review/SKILL.md');
-    const reviewCodex = fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8').replace(/\r\n/g, '\n');
-    expect(Buffer.byteLength(reviewClaude, 'utf8')).toBeLessThanOrEqual(12_000);
-    for (const [label, doc] of [['review (claude)', reviewClaude], ['review (codex)', reviewCodex]] as const) {
-      expect(doc, label).toContain('gh pr view --json baseRefName -q .baseRefName');
-      expect(doc, label).toContain('`gstack-review-log --start review`');
-      expect(doc, label).toContain('- **`CRITICAL` (blocking):** Verified concrete behavioral defects');
-      expect(doc, label).toContain('silently skip/weaken a safety, upgrade, validation, or policy gate, break a CLI/API contract');
-      expect(doc, label).toContain('`No issues found.`');
-      expect(doc, label).toContain('`Gate edits: <note|none>`');
     }
   });
 
@@ -334,7 +315,7 @@ describe('Principle 11: Move fast where you can recover', () => {
       'references/preamble-full.md',
       ...(fs.existsSync(path.join(ROOT, 'references/preamble.md'))
         ? ['references/preamble.md']
-        : ['review/sections/preamble.md', 'plan-eng-review/sections/preamble.md', 'ship/sections/preamble.md']),
+        : ['plan-eng-review/sections/preamble.md', 'ship/sections/preamble.md']),
       'hosts/qm.ts',
       'plan-eng-review/SKILL.md.tmpl',
       'plan-eng-review/SKILL.md',

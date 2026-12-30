@@ -12,7 +12,8 @@ import { ghSpawnSync } from '../lib/gh-poll';
 import { handOff, hostPublishes } from '../lib/host-publish';
 import { isLabSession } from '../lib/lab-provenance';
 import { closingProblem, Commits, landCheck, openFindings, placeOf, readPullRequest } from '../lib/land-check';
-import { ANSWER_FORMAT, CannotCheck, listFindings, namesSomeone, parsePlace, parseReply, readEntries, renderEntry, shortHash, TRUST_FILE, trustedAccounts, type Close, type Entry, type Finding } from '../lib/pr-findings';
+import { ANSWER_FORMAT, SECURITY_LINE, CannotCheck, listFindings, namesSomeone, parsePlace, parseReply, readEntries, renderEntry, shortHash, TRUST_FILE, trustedAccounts, type Close, type Entry, type Finding } from '../lib/pr-findings';
+import { securityAnswer } from '../lib/outside-review-result';
 import { scan } from '../lib/redact-engine';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from '../lib/ship-policy';
 import { readersPolicy } from '../lib/ship-policy-readers';
@@ -106,7 +107,7 @@ function main(): number {
       ...(readers.forbid_paths.length ? [`Never open files that match: ${readers.forbid_paths.join(', ')}.`, ''] : []),
       ...(readers.forbid_fetch.length ? [`Never fetch from: ${readers.forbid_fetch.join(', ')}.`, ''] : []),
       ...(readers.brief_note ? [readers.brief_note, ''] : []),
-      ANSWER_FORMAT, '', '---', '', '## Findings still open', '',
+      ANSWER_FORMAT, '', ...(args.includes('--attack') ? [SECURITY_LINE, ''] : []), '---', '', '## Findings still open', '',
       ...(open.length ? open.map(o => `- ${o.listed.finding.id} at ${placeOf(o.listed)}, reported at ${o.listed.commit}: ${wordsOf(o.listed.finding)} (${o.why})`) : ['None.']), '',
       '## The description', '', info.body.trim() || '(empty)', '',
       ...(skipped.length ? ['## Changed files whose lines are left out', '', ...skipped.map(f => `- ${f}`), ''] : []),
@@ -177,7 +178,7 @@ function main(): number {
     look.findings.forEach((f, i) => say(`FOUND: ${f.id} ${f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : 'no file'} ${f.undo ? 'undoable' : 'permanent'}: ${words[i]}`));
     for (const c of look.closed) say(`CLOSED: ${c.id}`);
     for (const id of look.kept) say(`STILL_OPEN: ${id}`);
-    say(look.finished ? `LOOK: finished by ${by} at ${at.slice(0, 12)}, ${look.findings.length} serious` : `LOOK: not finished: the reply has no "END | serious: <number>" line that counts its SERIOUS lines. Have ${by} answer again in the brief's form, then record that`);
+    say(look.finished ? `LOOK: finished by ${by} at ${at.slice(0, 12)}, ${look.findings.length} serious` : look.attack && securityAnswer(reply) !== 'answered' ? `LOOK: not finished: ${by} doesn't say \`SECURITY_QUESTION: answered\`, so nobody has looked for attacks yet. Give the --attack brief to a model of another family and record its reply; what ${by} found still stands` : `LOOK: not finished: the reply has no "END | serious: <number>" line that counts its SERIOUS lines. Have ${by} answer again in the brief's form, then record that`);
     return look.finished ? 0 : 1;
   }
 

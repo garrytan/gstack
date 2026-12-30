@@ -111,7 +111,7 @@ _CODEX_SANDBOX_MODE=$(echo "$_CODEX_OUT" | sed -n 's/^CODEX_SANDBOX: //p')`;
 
 /**
  * Shared Codex error handling block for resolver output.
- * Used by ADVERSARIAL_STEP, CODEX_SECOND_OPINION,
+ * Used by CODEX_SECOND_OPINION,
  * DESIGN_OUTSIDE_VOICES, DESIGN_SKETCH.
  */
 export function codexErrorHandling(feature: string): string {
@@ -161,13 +161,13 @@ export const GSTACK_NO_VOICE_SHELL_COND = `{ case "$(printf '%s' "\${GSTACK_NO_V
 /** POSIX shell predicate matching isOfflineEnv() / gstack-codex-probe: trims ASCII control whitespace across newlines, lowercases, and treats anything except "", 0, false, off, no as offline. */
 export const GSTACK_OFFLINE_SHELL_COND = `case "$(printf '%s' "\${GSTACK_OFFLINE:-}" | tr '\\r\\n\\t\\v\\f' '     ' | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//')" in ""|0|false|off|no) false ;; *) true ;; esac`;
 
-export function codexPreflight(opts: { modeVar?: string; disabledBehavior: 'skip-all' | 'codex-only'; nativeReview?: boolean; role?: boolean; nativePassName?: string; redTeam?: string }): string {
+export function codexPreflight(opts: { modeVar?: string; disabledBehavior: 'skip-all' | 'codex-only'; role?: boolean; nativePassName?: string }): string {
   const m = opts.modeVar ?? '_CODEX_MODE';
   const passName = opts.nativePassName ?? 'adversarial';
-  const disabledLine = opts.redTeam ? `Skip the outside voice. The ${opts.redTeam} still runs. Print: "Codex passes skipped (codex_reviews disabled)."` : opts.disabledBehavior === 'codex-only'
+  const disabledLine = opts.disabledBehavior === 'codex-only'
     ? `Skip the Codex passes only; the Claude ${passName} subagent below STILL runs (it is free and fast). Print: "Codex passes skipped (codex_reviews disabled) — running Claude ${passName} only."`
     : 'Skip this section entirely; do NOT fall back to a Claude subagent — disabled means no extra review step. Print: "Codex review skipped (codex_reviews disabled). Re-enable: `gstack-config set codex_reviews enabled`."';
-  const nativeRoute = opts.redTeam ? `The ${opts.redTeam} still runs.` : opts.disabledBehavior === 'codex-only'
+  const nativeRoute = opts.disabledBehavior === 'codex-only'
     ? `Keep the required Claude ${passName} pass; do not dispatch a duplicate.`
     : 'Fall back to the Claude subagent path.';
   return `\`\`\`bash
@@ -194,7 +194,7 @@ else${opts.role ? '' : `
   "$_CODEX_PROBE" check-sandbox || _CODEX_MP=3${opts.role ? `
   if [ "$_CODEX_MP" -eq 3 ]; then
     ${m}="sandbox_unavailable"` : `
-  for _CODEX_KIND in exec${opts.nativeReview ? ' review' : ''}; do
+  for _CODEX_KIND in exec; do
     [ "$_CODEX_MP" -eq 0 ] || break
     _CODEX_PO=$("$_CODEX_PROBE" probe-model $_CODEX_KIND); _CODEX_MP=$?; printf '%s\\n' "$_CODEX_PO"
     case "$_CODEX_PO" in *"STATE: inconclusive"*) _CODEX_PS=inconclusive ;; *"STATE: rate_limited"*) _CODEX_PS=rate_limited ;; esac

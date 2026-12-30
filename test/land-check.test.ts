@@ -573,6 +573,17 @@ describe('nothing serious is open', () => {
     expect(fx.check(fx.head).out).toContain('google/gemini-4-neon read');
   });
 
+  test('a reader who was asked for attacks and says it left them out has not finished; what it found stands', () => {
+    const fx = setup({ body: HARM });
+    fx.reply(fx.head, CLEAN, 'openai/gpt-6.3-astra', ['--attack']);
+    fx.reply(fx.head, `SECURITY_QUESTION: not answered\n${CLEAN}`, 'openai/gpt-6.3-astra', ['--attack']);
+    expect(fx.check(fx.head).out).toContain("openai/gpt-6.3-astra didn't finish reading");
+    expect(fx.reply(fx.head, `SECURITY_QUESTION: not answered\n${serious('permanent')}`, 'openai/gpt-6.3-astra', ['--attack'])).toHaveLength(1);
+    const other = setup({ body: HARM });
+    other.reply(other.head, `SECURITY_QUESTION: answered\n${CLEAN}`, 'google/gemini-4-neon', ['--attack']);
+    expect(other.check(other.head).out).toContain('google/gemini-4-neon (looking for attacks) read');
+  });
+
   // GitHub's REST list showed new comments up to six seconds late on #5864, so the check said yes right after a finding. The shim's REST list leaves out the newest.
   test('a finding posted a moment ago counts, although GitHub\'s REST list doesn\'t show it yet', () => {
     const fx = setup({ body: 'This can be undone by a revert.\n' });
