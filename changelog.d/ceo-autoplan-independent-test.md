@@ -1,1 +1,1 @@
-The README now says that `/plan-ceo-review` and `/autoplan` are new on this version and that an independent test is running.
+The README now says what an independent test found: no benefit shown for `/plan-ceo-review`, which was right on 5 of 24 changes that were later taken back where plain Opus was right on 3, too close to tell them apart, while neither held up any of 12 healthy plans, and `/autoplan` is not compared on this version.
