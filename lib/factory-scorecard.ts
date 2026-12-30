@@ -1,6 +1,6 @@
 /**
  * factory-scorecard — one window of a repository's shipping numbers, read from
- * GitHub through `gh` (bin/gstack-factory-scorecard; /retro Step 7.5;
+ * GitHub through `gh` (bin/gstack-factory-scorecard;
  * crew/docs/recommended-harness.md#the-factory-scorecard). Every line prints its
  * counting rule next to the number, and a line whose input cannot be read says
  * so ("unavailable: <reason>") instead of printing 0.

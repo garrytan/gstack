@@ -440,23 +440,6 @@ do not launch the downstream skill or open a browser.`,
     // command reference; 'aside repl' pins the Aside contract in the skeleton.
     mustContain: ['BEGIN/END UNTRUSTED EXTERNAL', 'snapshot -i', '@e refs', 'aside repl'],
   },
-  retro: {
-    skill: 'retro',
-    expectedSections: ['report-format.md'],
-    requiredReads: ['report-format.md'],
-    scenario:
-      'Run the repo-scoped weekly retrospective for the last 7 days on this repo. There is no origin remote — proceed with the local branch per the guard disclosure rules. The gstack-retro-metrics script is not installed, so follow the degraded path (compute the metrics manually with git). Skip any AskUserQuestion calls — this is non-interactive. Produce the full narrative retrospective report.',
-    staticInvariants: {
-      mustStayInSkeleton: ['gstack-retro-metrics', '### Step 2: Compute Metrics', '### Step 13: Save Retro History'],
-      mustPrecedeStop: ['### Step 2: Compute Metrics'],
-      mustMoveToSection: ['## Engineering Retro: [date range]', '### Team Breakdown', 'Plan Completion This Period'],
-      gateAfterStop: undefined,
-    },
-    behavioral: 'prompt',
-    maxSkeletonBytes: 52_070, // GST-3654 (2026-11-24, Garry "Do it" on B1): /ship installs as /gstack-ship because Claude Code keeps the name ship for its own built-in (#4775), so each line that names it grows by 7 bytes; was 52_049. Before that: GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was 51_669. GST-2774 (2026-11-14): the Claude catalog description keeps a when-to-use clause (GSTA-558: Opus 5.5 skipped /review and the planning skills when the listing said only what a skill is); measured 51,669 (before: 51,626 on a141e94). Before that: GST-2726 (2026-11-15, Garry: bring /plan-eng-review back): the EUREKA example names /plan-eng-review again; measured 51,626 (before: 51,619 on 81fb900). Before that: GSTA-96 hoist (2026-10-26): lowered from 73_450 by the shared preamble that moved to sections/preamble.md, keeping the pre-hoist headroom of 937 bytes; measured 50,685. Before: + v1.78 AUQ spawned-trigger objectivity (explicit declaration + interactive fence); measured 73_059
-    minUnionBytes: 50_800, // GST-4723 / B1.2a lean preamble (sections/preamble.md 23.3 KB -> 1.3 KB); measured union 56,504
-    mustContain: ['retrospective', '45-minute gap', 'Ship of the week', 'Praise'],
-  },
 
   // ── Token-reduction Phase 4 wave 4 (v1.69.x branch): design doctrine carve ──
   // (D3A: read-on-demand doctrine, requiredReads-guarded + loading eval)

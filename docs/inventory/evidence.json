@@ -403,8 +403,7 @@
       "status": "untested",
       "grandfathered": true,
       "plan": "GEVA-2 registry row R56-12 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
-      "seed": "GEVA-2, 2026-11-02: retro: untested (never measured)",
-      "note": "PR #4954 added the weekly digest Step 14.5 and docs/weekly/; tracked as untested under unmapped, owner gstack maintainers, measure by 2027-01-15"
+      "seed": "GEVA-2, 2026-11-02: retro: untested (never measured)"
     },
     "review": {
       "status": "untested",
@@ -623,10 +622,6 @@
     {
       "row": "claude-installer-plugin (Claude Code marketplace installer plugin, #4960)",
       "why": "Claude Code plugin manifest, SessionStart hook and /gstack:gstack-setup command under plugins/gstack/, not a top-level skill template; untested (reason: lowers Claude Code install friction while pinning state to the normal state root; owner: gstack maintainers; measure by 2027-01-15 by comparing plugin install completion rate and time-to-first-skill against git-clone ./setup after directory listing)"
-    },
-    {
-      "row": "retro: weekly digest (Step 14.5 and docs/weekly/, #4954)",
-      "why": "a step inside /retro with no separate skill key; untested (reason: gives users a plain-English summary of up to three weekly user-visible changes; owner: gstack maintainers; measure by 2027-01-15 across 6 weekly editions for publication cadence and factual accuracy; folded into the retro row)"
     }
   ]
 }

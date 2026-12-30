@@ -585,25 +585,13 @@ describe('gen-skill-docs', () => {
 });
 
 describe('BASE_BRANCH_DETECT resolver', () => {
-  const baseBranchContent = fs.readFileSync(path.join(ROOT, 'retro', 'SKILL.md'), 'utf-8');
+  const baseBranchContent = fs.readFileSync(path.join(ROOT, 'canary', 'SKILL.md'), 'utf-8');
 
   // The lookup order lives in the command: test/base-branch.test.ts runs it.
   test('resolver output runs gstack-base-branch and says to use its answer', () => {
     expect(baseBranchContent).toContain('gstack-base-branch');
     expect(baseBranchContent).toContain('BASE_BRANCH');
     expect(baseBranchContent).toContain('PLATFORM');
-  });
-});
-
-describe('GitLab support in generated skills', () => {
-  const retroContent = fs.readFileSync(path.join(ROOT, 'retro', 'SKILL.md'), 'utf-8');
-
-  test('retro contains GitLab MR number extraction', () => {
-    expect(retroContent).toContain('[#!]');
-  });
-
-  test('retro learns the platform from gstack-base-branch', () => {
-    expect(retroContent).toContain('gstack-base-branch');
   });
 });
 
@@ -851,20 +839,6 @@ describe('PLAN_FILE_REVIEW_REPORT resolver', () => {
 
 // --- Ship metrics logging ---
 
-
-// --- Retro plan completion ---
-
-describe('Retro plan completion section', () => {
-  // Carved: the narrative report format (incl. Plan Completion) lives in
-  // retro/sections/report-format.md — read the skeleton+sections union.
-  const retroSkill = readSkillUnion('retro');
-
-  test('retro SKILL.md contains plan completion section', () => {
-    expect(retroSkill).toContain('### Plan Completion');
-    expect(retroSkill).toContain('plan_items_total');
-    expect(retroSkill).toContain('Plan Completion This Period');
-  });
-});
 
 // --- Plan status footer in preamble ---
 
@@ -2337,7 +2311,7 @@ describe('Factory generation (--host factory)', () => {
   });
 
   test('Factory preamble uses .factory paths', () => {
-    const content = fs.readFileSync(path.join(FACTORY_DIR, 'gstack-retro', 'SKILL.md'), 'utf-8');
+    const content = fs.readFileSync(path.join(FACTORY_DIR, 'gstack-design-consultation', 'SKILL.md'), 'utf-8');
     expect(content).toContain('GSTACK_ROOT');
     expect(content).toContain('_r=$(git rev-parse --show-toplevel 2>/dev/null)/.factory/skills/gstack');
     expect(content).toContain('$GSTACK_BIN/gstack-config');
@@ -3191,7 +3165,7 @@ describe('LEARNINGS_SEARCH resolver', () => {
 });
 
 describe('LEARNINGS_LOG resolver', () => {
-  const LOG_SKILLS = ['retro'];
+  const LOG_SKILLS = ['devex-review'];
 
   for (const skill of LOG_SKILLS) {
     test(`${skill} generated SKILL.md contains learnings log`, () => {
@@ -3202,21 +3176,21 @@ describe('LEARNINGS_LOG resolver', () => {
   }
 
   test('learnings log documents all type values', () => {
-    const content = readSkillUnion('retro');
+    const content = readSkillUnion('devex-review');
     for (const type of ['pattern', 'pitfall', 'preference', 'architecture', 'tool']) {
       expect(content).toContain(type);
     }
   });
 
   test('learnings log documents all source values', () => {
-    const content = readSkillUnion('retro');
+    const content = readSkillUnion('devex-review');
     for (const source of ['observed', 'user-stated', 'inferred', 'cross-model']) {
       expect(content).toContain(source);
     }
   });
 
   test('learnings log includes files field for staleness detection', () => {
-    const content = readSkillUnion('retro');
+    const content = readSkillUnion('devex-review');
     expect(content).toContain('"files"');
     expect(content).toContain('staleness detection');
   });

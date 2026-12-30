@@ -15,8 +15,6 @@ const FILES = {
   triage: 'review/greptile-triage.md',
   review: 'review/SKILL.md',
   ship: 'ship/SKILL.md',
-  retro: 'retro/SKILL.md',
-  retroMetrics: 'bin/gstack-retro-metrics',
   writer: 'lib/review-bots.ts',
 } as const;
 type Sources = Record<keyof typeof FILES, string>;
@@ -42,10 +40,6 @@ function disagreements(s: Sources): string[] {
   need('writer', 'path.join(root, "projects", id, name)', 'the per-project history file');
   need('writer', 'path.join(root, name)]', 'the global history file');
   need('triage', `rows in the old \`${LEGACY_HISTORY_FILE}\` count as Greptile's`, 'legacy rows');
-  need('retro', "(column 6: bot; old rows Greptile's)", 'retro reads the bot column and legacy rows');
-  need('retroMetrics', '_GH="$_gstack_sr_root"', 'retro reads the global state root');
-  for (const name of [HISTORY_FILE, LEGACY_HISTORY_FILE]) need('retroMetrics', `[ -f "$_GH/${name}" ]`, 'retro reads the global file only');
-  if (/projects\/[^\n]*history\.md/.test(s.retroMetrics)) issues.push(`${FILES.retroMetrics} reads a per-project history file; /retro aggregates the global one`);
 
   const row = s.triage.match(/`(<YYYY-MM-DD> \| [^`\n]+)`/)?.[1];
   if (!row) issues.push(`${FILES.triage} lacks the history row format`);
@@ -56,8 +50,6 @@ function disagreements(s: Sources): string[] {
     if (cells.length !== 6 || JSON.stringify(parsed) !== JSON.stringify(expected)) {
       issues.push(`${FILES.triage} row "${row}" does not parse as parseHistory's columns ${JSON.stringify(expected)}`);
     }
-    const botColumn = cells.indexOf('<bot>') + 1;
-    if (!s.retro.includes(`column ${botColumn}: bot`)) issues.push(`${FILES.retro} does not read the bot from column ${botColumn}`);
     const written = s.writer.match(/const row = `\$\{[^`]*?\} \| ([^`]+?)\\n`/)?.[1]?.split(' | ').map(cell => cell.match(/^\$\{(\w+)/)?.[1]);
     if (JSON.stringify(written) !== JSON.stringify(['repo', 'type', 'file', 'category', 'bot'])) {
       issues.push(`${FILES.writer} writes columns ${JSON.stringify(written)}, not the row ${FILES.triage} documents`);
@@ -65,7 +57,6 @@ function disagreements(s: Sources): string[] {
   }
 
   need('triage', `--type <${HISTORY_TYPES.join('|')}>`, 'record types');
-  need('retro', `count ${ticks(HISTORY_TYPES)};`, 'retro counts every record type');
   need('triage', `**Categories** (fixed set): ${ticks(CATEGORIES)}\n`, 'categories the helper accepts');
   return issues;
 }

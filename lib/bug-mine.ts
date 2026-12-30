@@ -62,12 +62,12 @@ Subcommand options:
     --ref <ref>               Git ref to inspect (default: HEAD)
     --since <date|ref>        Window start date or git ref
     --until <date>            Window end date
-    --since-epoch <seconds>   Window start unix epoch seconds (used by gstack-retro-metrics)
+    --since-epoch <seconds>   Window start unix epoch seconds
     --until-epoch <seconds>   Window end unix epoch seconds
     --limit <n>               Maximum concentration entries to return (default: 10; 3 with --retro)
     --max-commits <n>         Maximum commits to inspect (default: ${DEFAULT_MINE_MAX_COMMITS})
     --path <path>             Filter history to path (repeatable; passed safely after --)
-    --retro                   Emit compact /retro key-value lines (COMMIT_TYPES, FIX_RATIO, DEFECT_CONCENTRATIONS)
+    --retro                   Emit compact key-value lines (COMMIT_TYPES, FIX_RATIO, DEFECT_CONCENTRATIONS)
     --json                    Output structured JSON
 
   detect-pbt (alias: detect):

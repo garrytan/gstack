@@ -149,19 +149,6 @@ console.log(JSON.stringify({calls, results}));
     expect(() => readWorkflowExcerpt('ship/SKILL.md', '# Ship', '# missing')).toThrow('End marker not found');
   });
 
-  test('retro instructions include compare semantics and unambiguous report inputs', () => {
-    const text = readWorkflowExcerpt('retro/SKILL.md', '## Instructions', '## Tone');
-    expect(text).toContain('## Compare Mode');
-    expectMentions(text, [['before', 'current', 'second']], 'text');
-    expect(text).toContain('prs_merged: null');
-    expect(text).toContain('`streak_days`');
-    expect(text).toContain('### Shipping Streaks');
-    expect(text).toContain('### Shortcut Debt');
-    expect(text.indexOf('## Capture Learnings')).toBeGreaterThan(text.indexOf('### Step 14:'));
-    expect(text).not.toContain('$(date');
-    expect(text.match(/today="<today>"/g)).toHaveLength(2);
-  });
-
   test('navigation timing formulas are executable as documented', () => {
     const benchmark = readFileSync(join(import.meta.dir, '../benchmark/SKILL.md.tmpl'), 'utf8');
     const timings = { startTime: 0, domInteractive: 600, domComplete: 1200, loadEventEnd: 1400 };
