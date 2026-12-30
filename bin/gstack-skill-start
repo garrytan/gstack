@@ -265,6 +265,17 @@ else _TEL=$("$_BIN/gstack-config" get telemetry 2>/dev/null || true); fi
 _TEL_PROMPTED="no"; [ -f "$_GH/.telemetry-prompted" ] && _TEL_PROMPTED="yes"
 # DO_NOT_TRACK already answered the question below.
 if gstack_telemetry_muted; then _TEL=off; _TEL_PROMPTED="yes"; fi
+# Counts turned off without gstack-config (an edited file, DO_NOT_TRACK): the
+# rows that weren't sent yet go now, once. On Capy the owner's opt-in sends
+# whatever the saved setting says, so there only DO_NOT_TRACK counts.
+if [ "$_GH/analytics/skill-usage.jsonl" -nt "$_GH/.telemetry-cleared" ]; then
+  _TEL_OFF="no"
+  if gstack_do_not_track; then _TEL_OFF="yes"
+  elif [ "${GSTACK_CAPY:-}" != "1" ]; then
+    case "$(gstack_read_config_key telemetry)" in ''|anonymous|community) ;; *) _TEL_OFF="yes" ;; esac
+  fi
+  if [ "$_TEL_OFF" = "yes" ]; then "$_BIN/gstack-telemetry-sync" --clear >/dev/null || true; fi
+fi
 _LEASE_RC=0
 if [ -n "$_LEASE_PID" ]; then
   wait "$_LEASE_PID" 2>/dev/null || _LEASE_RC=$?

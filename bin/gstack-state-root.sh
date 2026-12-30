@@ -151,11 +151,34 @@ gstack_telemetry_wait_select() {
   return 0
 }
 
+# gstack_telemetry_cleared_select — sets _gstack_tel_cleared to the last time
+# (UTC, as rows write it) usage counts were cleared because they were off, ""
+# when never. A row from before it is never sent. Both roots count, as for the
+# setting: off in one of them stops the rows waiting in the other.
+gstack_telemetry_cleared_select() {
+  _gstack_tel_cleared=""
+  gstack_state_root_select; gstack_legacy_root_select
+  local _gstack_tel_root="" _gstack_tel_at=""
+  for _gstack_tel_root in "$_gstack_sr_root" "$_gstack_legacy_root"; do
+    [ -n "$_gstack_tel_root" ] && [ -f "$_gstack_tel_root/.telemetry-cleared" ] || continue
+    _gstack_tel_at=""
+    IFS= read -r _gstack_tel_at 2>/dev/null < "$_gstack_tel_root/.telemetry-cleared" || true
+    case "$_gstack_tel_at" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;; *) continue ;; esac
+    if [[ "$_gstack_tel_at" > "$_gstack_tel_cleared" ]]; then _gstack_tel_cleared="$_gstack_tel_at"; fi
+  done
+  return 0
+}
+
+# gstack_do_not_track — true when DO_NOT_TRACK is set.
+gstack_do_not_track() {
+  case "${DO_NOT_TRACK:-}" in ''|0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) return 1 ;; esac
+}
+
 # gstack_telemetry_muted — true when no use may be logged or sent whatever the
 # saved setting says: DO_NOT_TRACK is set, or this is CI or an eval run and the
 # install switched usage counts on itself, so nobody chose them for this run.
 gstack_telemetry_muted() {
-  case "${DO_NOT_TRACK:-}" in ''|0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) ;; *) return 0 ;; esac
+  if gstack_do_not_track; then return 0; fi
   case "${CI:-}${GITHUB_ACTIONS:-}${JENKINS_URL:-}${TEAMCITY_VERSION:-}${TF_BUILD:-}${CODEBUILD_BUILD_ID:-}${EVALS_RUN_ID:-}${GSTACK_EVAL_DIR:-}" in ''|0|false) return 1 ;; esac
   gstack_telemetry_wait_select
   [ -n "$_gstack_tel_wait" ]
