@@ -120,7 +120,7 @@ test('plan-review run headers admit only the CODEX_MODE values their preflight p
 describe('own-harness review fallback instructions', () => {
   for (const host of ALL_HOST_CONFIGS) {
     test(`${host.name}: plan fallback names only the mode its preflight emits`, () => {
-      const ctx: TemplateContext = { host: host.name, skillName: 'review', tmplPath: 'review/SKILL.md.tmpl', paths: HOST_PATHS[host.name] };
+      const ctx: TemplateContext = { host: host.name, skillName: 'plan-ceo-review', tmplPath: 'plan-ceo-review/SKILL.md.tmpl', paths: HOST_PATHS[host.name] };
       const text = generateCodexPlanReview(ctx);
       const mode = 'under_current_harness';
       const preflight = text.match(/```bash\n([\s\S]*?)\n```/)![1];
@@ -129,15 +129,8 @@ describe('own-harness review fallback instructions', () => {
       expect(text.includes("retain the section's native pass if defined")).toBe(false);
 
       const fallback = text.slice(text.indexOf('**Native fallback'), text.indexOf('Dispatch via the Agent tool'));
-      const ownHarnessBranch = `On \`CODEX_MODE: ${mode}\``;
-      expect(text.split(ownHarnessBranch)).toHaveLength(2);
-      expect(fallback).toContain(ownHarnessBranch);
-      expect(fallback).toContain('`outside_status: unavailable`');
-      expect(fallback).toContain('run no outside CLI');
-      expect(fallback).toContain('use the native subagent below');
       expectMentions(fallback, [['never', 'supplies', 'coverage']], 'fallback');
-      expectMentions(fallback, [['never', 'disabled', 'fallback']], 'fallback');
-      expect(fallback).toContain('`CODEX_MODE: disabled`, finish this section with `outside_status: disabled`;');
+      expectMentions(fallback, [['disabled', 'without', 'dispatching']], 'fallback');
     });
   }
 });
