@@ -11,6 +11,7 @@
     "review",
     "ship",
     "captain",
+    "benchmark",
     "careful",
     "freeze",
     "unfreeze"
@@ -67,10 +68,9 @@
       ]
     },
     "ops": {
-      "description": "Operational telemetry, retros, benchmarks, context save/restore, and cloud runners.",
-      "count": 12,
+      "description": "Operational telemetry, retros, model benchmarks, context save/restore, and cloud runners.",
+      "count": 11,
       "skills": [
-        "benchmark",
         "benchmark-models",
         "ci-audit",
         "complexity-killer",
@@ -115,14 +115,6 @@
     }
   },
   "skills": [
-    {
-      "name": "benchmark",
-      "dir": "benchmark",
-      "pack": "ops",
-      "description": "Check web page speed against a baseline; --hunt finds slow code and proves each speedup. Use for: web performance benchmark, check page speed. (gstack)",
-      "path": "benchmark/SKILL.md",
-      "template_path": "benchmark/SKILL.md.tmpl"
-    },
     {
       "name": "benchmark-models",
       "dir": "benchmark-models",

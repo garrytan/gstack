@@ -531,7 +531,7 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     const r = f.runConfig(['set', 'skill_includes', 'retro']);
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(fs.existsSync(path.join(f.skillsDir, 'retro', 'SKILL.md'))).toBe(true);
-    expect(fs.existsSync(path.join(f.skillsDir, 'retro', 'sections', 'report-format.md'))).toBe(true);
+    expect(fs.existsSync(path.join(f.skillsDir, 'retro', 'sections', 'preamble.md'))).toBe(true);
   }, 120_000);
 
   test('_link_runtime_dists copies scripts/external-skill-names.ts so copied host runtimes can run gstack-harness', () => {

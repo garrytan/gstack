@@ -210,7 +210,7 @@ describe('SKILL.md size budget regression (gate, free)', () => {
       'plan-devex-review', // one page instead of 122 KB: it walks through the first use and fixes the plan
       'devex-review', // one page instead of 60 KB: it really follows the docs in an empty folder
       'test-audit', // one page: break the code before judging a test
-      'modernize', // one page: it removes only what the project says it no longer needs
+      'modernize', // one page: what an old pull request wanted, what changed since, what to do with it
       'design-html',
       'spec',
       'scrape', 'diagram', 'open-gstack-browser',

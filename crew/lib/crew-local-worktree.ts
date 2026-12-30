@@ -90,48 +90,127 @@ export function isProtectedBranch(branch: string, base: string): boolean {
   return bare === bareBase || PROTECTED_BRANCHES.has(bare);
 }
 
-function normalizePattern(raw: string): string {
-  const slash = raw.trim().replace(/\\/g, '/').replace(/^\/+/, '');
-  const norm = path.posix.normalize(slash).replace(/^\.\//, '').replace(/\/+$/, '');
-  if (!norm || norm === '.' || norm === '..' || norm.startsWith('../')) return '';
-  return norm;
-}
+/** One character a pattern allows, as the ranges it may fall in; null stands for `*`. */
+type Glyph = Array<[number, number]> | null;
+/** A path pattern, one entry per folder or file name; null stands for `**`. */
+type PathPattern = Array<Glyph[] | null>;
 
-function concretePrefix(norm: string): string {
-  if (!norm) return '';
-  const parts = norm.split('/');
-  const out: string[] = [];
-  for (const seg of parts) {
-    if (/[*?\[]/.test(seg)) break;
-    out.push(seg);
+/** Whether some text fits both sequences, where `any` items stand for zero or more items of the other one. */
+function meet<T>(a: readonly T[], b: readonly T[], any: (item: T) => boolean, same: (x: T, y: T) => boolean): boolean {
+  let below: boolean[] = [];
+  for (let i = a.length; i >= 0; i--) {
+    const row: boolean[] = [];
+    for (let j = b.length; j >= 0; j--) {
+      const inA = i < a.length, inB = j < b.length;
+      row[j] = !inA && !inB
+        || inA && any(a[i]!) && (below[j]! || inB && row[j + 1]!)
+        || inB && any(b[j]!) && (row[j + 1]! || inA && below[j]!)
+        || inA && inB && !any(a[i]!) && !any(b[j]!) && below[j + 1]! && same(a[i]!, b[j]!);
+    }
+    below = row;
   }
-  return out.join('/');
+  return below[0]!;
 }
 
-function trailingConcreteExt(norm: string): string | null {
-  if (!norm || norm.endsWith('/**') || norm === '**') return null;
-  const base = path.posix.basename(norm);
-  const dot = base.lastIndexOf('.');
-  if (dot <= 0 || dot === base.length - 1) return null;
-  const ext = base.slice(dot).toLowerCase();
-  return /[*?\[]/.test(ext) ? null : ext;
+const isStar = (item: unknown) => item === null;
+const pathsMeet = (a: PathPattern, b: PathPattern) => meet(a, b, isStar, (x, y) =>
+  meet(x!, y!, isStar, (p, q) => p!.some(([lo, hi]) => q!.some(([from, to]) => lo <= to && from <= hi))));
+
+/** Spell out `{a,b}`. Null when it can't be read with certainty. */
+function expandBraces(text: string): string[] | null {
+  const done: string[] = [];
+  let open = [text];
+  while (open.length > 0) {
+    const next: string[] = [];
+    for (const one of open) {
+      const group = /\{([^{}]*)\}/.exec(one);
+      if (!group) { if (/[{}]/.test(one)) return null; done.push(one.replace(/\u0001/g, '{').replace(/\u0002/g, '}')); continue; }
+      const [whole, inner] = [group[0], group[1]!];
+      if (inner.includes('..')) return null;
+      const choices = inner.includes(',') ? inner.split(',').map((c) => c.trim()) : [`\u0001${inner}\u0002`];
+      for (const choice of choices) next.push(one.slice(0, group.index) + choice + one.slice(group.index + whole.length));
+    }
+    if (done.length + next.length > 256) return null;
+    open = next;
+  }
+  return done;
 }
 
-/** Conservative check whether two planned path/glob patterns could match the same file. */
+/** One name of a path. `[id]` can be a choice of characters or, as in some web projects, the name itself. */
+function glyphs(name: string, bracketsAreText: boolean): Glyph[] {
+  const out: Glyph[] = [];
+  const chars = Array.from(name);
+  for (let i = 0; i < chars.length; i++) {
+    const code = chars[i]!.codePointAt(0)!;
+    const close = chars[i] === '[' && !bracketsAreText ? chars.indexOf(']', i + 2) : -1;
+    if (chars[i] === '*') out.push(null);
+    else if (chars[i] === '?') out.push([[0, 0x10ffff]]);
+    else if (close < 0) out.push([[code, code]]);
+    else {
+      const inside = chars.slice(i + 1, close);
+      const ranges: Array<[number, number]> = [];
+      for (let k = 0; k < inside.length; k++) {
+        const from = inside[k]!.codePointAt(0)!;
+        const to = inside[k + 1] === '-' && k + 2 < inside.length ? inside[(k += 2)]!.codePointAt(0)! : from;
+        ranges.push(from <= to ? [from, to] : [0, 0x10ffff]);
+      }
+      out.push(/[!^]/.test(inside[0]!) ? [[0, 0x10ffff]] : ranges);
+      i = close;
+    }
+  }
+  return out;
+}
+
+interface Reading { path: PathPattern; mayBeFolder: boolean; bare: boolean }
+
+/** Every way a planned entry can be meant, or null when it can't be read with certainty. */
+function readings(raw: string): Reading[] | null {
+  if (/^\s*!|[@!+*?]\(|\[[:.=]|\\[*?[\]{}!]|[A-Z]-[a-z][^/]*\]/.test(raw)) return null;
+  // Upper and lower case name the same file on macOS and Windows, and a repository is shared.
+  const text = raw.trim().normalize('NFC').toLowerCase();
+  const spelled = expandBraces(text.replace(/\\/g, '/'));
+  if (!spelled) return null;
+  const out: Reading[] = [];
+  // One --planned often holds several files: "a.js b.js" or "a.js, b.js".
+  for (const one of new Set(spelled.flatMap((s) => [s.trim(), ...s.split(/[\s,;]+/).filter(Boolean)]))) {
+    const norm = path.posix.normalize((one.endsWith('/') ? `${one}**` : one).replace(/^\/+/, ''));
+    if (!norm || norm === '.' || norm === '..' || norm.startsWith('../')) return null;
+    const names = norm.split('/');
+    const last = names[names.length - 1]!;
+    for (const bracketsAreText of norm.includes('[') ? [false, true] : [false]) {
+      const plain: PathPattern = names.map((n) => (n === '**' ? null : glyphs(n, bracketsAreText)));
+      const wide: PathPattern = names.flatMap((n) => (n !== '**' && n.includes('**')
+        ? n.split(/\*{2,}/).flatMap((part, k, all) => [...(k > 0 ? [null] : []), glyphs(`${k > 0 ? '*' : ''}${part}${k < all.length - 1 ? '*' : ''}`, bracketsAreText)])
+        : [n === '**' ? null : glyphs(n, bracketsAreText)]));
+      for (const p of wide.length > plain.length ? [plain, wide] : [plain]) {
+        out.push({ path: p, mayBeFolder: last !== '**' && !/[^.]\.[^.*?[\]]+$/.test(last), bare: names.length === 1 && /[*?[]/.test(last) && last !== '**' });
+      }
+    }
+  }
+  return out;
+}
+
+function readingsMeet(a: Reading, b: Reading): boolean {
+  // A pattern without a folder, like *.ts, is often meant for every folder.
+  const spread = (x: Reading, other: Reading): PathPattern => [...(x.bare && !other.bare ? [null] : []), ...x.path, ...(x.mayBeFolder ? [null] : [])];
+  // A name with an extension is a folder only when the other pattern goes on below it.
+  const below = (x: Reading, other: Reading) => {
+    const top = other.path.slice(0, x.path.length);
+    return other.path.length > x.path.length && !x.path.includes(null) && !top.includes(null) && pathsMeet(x.path, top);
+  };
+  return pathsMeet(spread(a, b), spread(b, a)) || below(a, b) || below(b, a);
+}
+
+/** Whether one file name could match both planned patterns, whether or not it exists yet. Unclear counts as yes. */
 export function plannedPatternsOverlap(a: string, b: string): boolean {
-  const pa = normalizePattern(a);
-  const pb = normalizePattern(b);
-  if (!pa || !pb) return true;
-  if (pa === pb) return true;
-  const ca = concretePrefix(pa);
-  const cb = concretePrefix(pb);
-  if (!ca || !cb) {
-    const ea = trailingConcreteExt(pa);
-    const eb = trailingConcreteExt(pb);
-    if (ea && eb && ea !== eb) return false;
-    return true;
-  }
-  return ca === cb || ca.startsWith(`${cb}/`) || cb.startsWith(`${ca}/`);
+  const ra = readings(a), rb = readings(b);
+  return !ra || !rb || ra.some((x) => rb.some((y) => readingsMeet(x, y)));
+}
+
+/** Whether a planned pattern covers this file, which a worker has already changed. */
+function plannedCovers(planned: string, file: string): boolean {
+  const literal: PathPattern = file.normalize('NFC').toLowerCase().split('/').map((n) => Array.from(n, (c) => [[c.codePointAt(0)!, c.codePointAt(0)!]]));
+  return readings(planned)?.some((r) => readingsMeet(r, { path: literal, mayBeFolder: false, bare: false })) ?? true;
 }
 
 /**
@@ -182,6 +261,9 @@ export function assertNoPlannedConflicts(
   if (check.verdict === 'unresolved') {
     throw new CrewValidationError('LANE_REF_UNAVAILABLE', renderLaneCheck(check).trim());
   }
+  const changed = check.lanes.flatMap((lane) => lane.files.flatMap((f) => planned
+    .filter((p) => plannedCovers(p, f.path)).map((p) => `${p} covers ${f.path}, which ${lane.lane.branch} already changes`)));
+  if (changed.length > 0) throw new CrewValidationError('LANE_CONFLICT', `planned files collide with existing lane(s): ${changed.join('; ')}`);
 }
 
 /** Create an isolated git worktree on a brand-new branch off `base` (refusing existing or protected branches). */

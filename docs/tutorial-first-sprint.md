@@ -16,7 +16,7 @@ Clone gstack and run `./setup`:
 git clone --branch stable --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack && cd ~/.claude/skills/gstack && GSTACK_UPDATE_CHANNEL=stable ./setup
 ```
 
-Bare `./setup` installs the **core** workflow skills (`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/gstack-ship`, `/captain`, `/careful`, `/freeze`, `/unfreeze`) plus `/gstack-upgrade` so startup context stays small. Using Codex or another agent instead of Claude Code? Clone to `~/gstack` and run `./setup --host codex` (or your host name from [hosts.md](hosts.md)).
+Bare `./setup` installs the **core** workflow skills (`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/gstack-ship`, `/captain`, `/benchmark`, `/careful`, `/freeze`, `/unfreeze`) plus `/gstack-upgrade` so startup context stays small. Using Codex or another agent instead of Claude Code? Clone to `~/gstack` and run `./setup --host codex` (or your host name from [hosts.md](hosts.md)).
 
 From the checkout where `./setup` just finished, confirm the install is healthy without making any API call:
 

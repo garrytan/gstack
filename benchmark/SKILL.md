@@ -2,11 +2,11 @@
 name: benchmark
 preamble-tier: 1
 version: 1.0.0
-description: "Check web page speed against a baseline; --hunt finds slow code and proves each speedup. Use for: web performance benchmark, check page speed. (gstack)"
+description: "Check web page speed, or find slow code and prove each speedup (--hunt). Use for: web performance benchmark. (gstack)"
 triggers:
   - web performance benchmark
-  - check page speed
   - detect page performance regression
+  - check page speed
 allowed-tools:
   - Bash
   - Read
