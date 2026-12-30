@@ -63,7 +63,7 @@ Turn a request, design doc or draft plan into one plan the owner can approve. No
 ## Which run this is
 
 - **A bug fix:** run `~/.claude/skills/gstack/bin/gstack-autoplan next --kind fix`, then fix it, starting with a failing test.
-- **A person asked for more reviewers** (`--full`, `--ceo-only`, `--crossfire 1|2|3`): follow "When a person asks for more reviewers" in `~/.claude/skills/gstack/autoplan/DRIVER.md`.
+- **A person asked for more reviewers** (`--full`, `--ceo-only`, `--crossfire 1|2|3`): follow "When a person asks for more reviewers" in `~/.claude/skills/gstack/autoplan/DRIVER.md`. For one kind, use its skill, like `/plan-eng-review`.
 - **`SESSION_KIND: unattended`:** follow "The default run" in that file.
 - **Anything else:** the steps below. Ask nothing on the way; put each choice in the plan with your pick. Stop early only for a fact the owner alone has.
 
@@ -138,9 +138,9 @@ RUN="$RUN/$(date +%Y%m%d-%H%M%S)"; echo "RUN=$RUN"
 GSTACK_SESSION_KIND=interactive ~/.claude/skills/gstack/bin/gstack-autoplan run --out "$RUN" --plan "<ACTIVE_PLAN>" --native-model "<YOUR_MODEL>"
 ```
 
-Each `POINT:` is something that model would change. Fix what you agree with, then answer every point on one line under `## Review record`: `- F1: fixed: <what changed>` or `- F2: kept: <why>`. Run the printed `revise`. A serious point you keep becomes the owner's choice.
+Fix each `POINT:` you agree with, then answer every one on one line under `## Review record`: `- F1: fixed: <what changed>` or `- F2: kept: <why>`. Run the printed `revise`. A serious point you keep becomes the owner's choice.
 
-If no such model is set up or the call fails, the run goes on to approval and says why. Never read it yourself as the second model.
+If no such model is set up or it fails, the run goes on to approval and says why. Never read it yourself as the second model.
 
 ## 5. One approval step
 
