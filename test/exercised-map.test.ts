@@ -154,7 +154,7 @@ describe('the five recorded variant-c misses on this checkout', () => {
     expect(shadowOf('bin/gstack-config').e2e).toContain('plan-mode-no-op');
     const committed = parseExercisedMap(fs.readFileSync(path.join(ROOT, EXERCISED_MAP_PATH), 'utf8'));
     const ex = exercisedConsumers(PR_PROFILE_MAPS, ROOT, { observed: committed, stopAt: PR_FULL_GATE_FILES });
-    expect(ex.closure('plan-mode-no-op').get('bin/gstack-config')).toStartWith('skill bash via');
+    expect(ex.closure('plan-mode-no-op').has('bin/gstack-config')).toBe(true);
     expect(ex.closure('review-sql-injection').has('lib/redact-patterns.ts')).toBe(true);
   }, 60_000);
 });

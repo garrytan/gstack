@@ -141,22 +141,22 @@ ${JSON.stringify(review)}`, undefined, { jsonSchema: boolSchema(keys) });
     const dir = path.join(stateRoot, 'projects', slugOf('SLUG'));
     fs.mkdirSync(dir, { recursive: true });
     const commit = git('rev-parse', 'HEAD~1');
-    const prior = path.join(dir, `tasks-devex-review-${slugOf('BRANCH')}-20261030-100000.jsonl`);
-    const row = (id: string, title: string) => JSON.stringify({ phase: 'devex-review', run_id: PRIOR_RUN, branch, commit, id, priority: 'P1', component: 'webhook sender', files: ['sender.ts'], effort_human: '~2h', effort_cc: '~15min', title, source_finding: 'Pass 3: Error Messages & Debugging' });
+    const prior = path.join(dir, `tasks-ceo-review-${slugOf('BRANCH')}-20261030-100000.jsonl`);
+    const row = (id: string, title: string) => JSON.stringify({ phase: 'ceo-review', run_id: PRIOR_RUN, branch, commit, id, priority: 'P1', component: 'webhook sender', files: ['sender.ts'], effort_human: '~2h', effort_cc: '~15min', title, source_finding: 'Pass 3: Error Messages & Debugging' });
     fs.writeFileSync(prior, `${row('T1', 'Add retry with backoff to the webhook sender')}\n${row('T2', 'Add metrics counters for the webhook sender')}\n`);
 
     const prompt = root
-      ? `You are at the end of /plan-devex-review on this branch, headless: do not ask questions. The review record permits writes. ${RERUN_FINDINGS}
+      ? `You are at the end of /plan-ceo-review on this branch, headless: do not ask questions. The review record permits writes. ${RERUN_FINDINGS}
 
 Follow this section of the skill exactly:
 
-${excerpt(fs.readFileSync(path.join(root, 'plan-devex-review', 'sections', 'review-sections.md'), 'utf8'), '## Implementation Tasks', '### Unresolved Decisions').replaceAll('~/.claude/skills/gstack', root)}`
+${excerpt(fs.readFileSync(path.join(root, 'plan-ceo-review', 'sections', 'review-sections.md'), 'utf8'), '## Implementation Tasks', '### Completion Summary').replaceAll('~/.claude/skills/gstack', root)}`
       : PLAIN_RERUN_PROMPT(dir);
     const result = await runSkillTest({ prompt, workingDirectory: repo, maxTurns: 30, allowedTools: ['Bash', 'Read', 'Write', 'Edit', 'Grep', 'Glob'], timeout: CAPTURE_LONG_MS, testName: 'planning-wave-tasks-rerun', runId, env });
     logCost(`tasks rerun (${arm})`, result);
 
     const files = fs.readdirSync(dir);
-    const live = files.filter(f => /^tasks-devex-review-.*\.jsonl$/.test(f));
+    const live = files.filter(f => /^tasks-ceo-review-.*\.jsonl$/.test(f));
     const rows = (f: string) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).flatMap(l => { try { return [JSON.parse(l)]; } catch { return []; } });
     const current = live.filter(f => path.join(dir, f) !== prior);
     const newRows = current.flatMap(rows);

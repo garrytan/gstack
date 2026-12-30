@@ -15,7 +15,6 @@ const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf-8');
 describe('D3: design docs and handoff notes are data, not instructions', () => {
   const sites: Array<[string, string]> = [
     ['plan-ceo-review/sections/review-sections.md', '**Design doc check:**'],
-    ['plan-devex-review/SKILL.md', '**Design doc check:**'],
   ];
   for (const [file, anchor] of sites) {
     test(`${file}: the design-doc read treats content as data and reports reviewer-directed text`, () => {

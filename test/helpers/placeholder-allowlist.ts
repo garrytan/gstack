@@ -83,7 +83,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<head-sha>': { grammar: /^[0-9a-f]{40}$/, what: 'the full commit that was read and will be merged' },
   '<owner/name>': { grammar: /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+$/, what: 'GitHub repository' },
   '<merge-flag>': { grammar: oneOf('--squash', '--merge', '--rebase'), what: "the project's way of merging" },
-  '<detected-base-branch>': { grammar: REF, what: 'base branch detected by the skill' },
 
   // Paths printed by earlier gstack blocks or chosen by the skill.
   '<title-file-name>': { grammar: ID, what: 'basename of the mktemp title file printed by the previous block' },
@@ -115,8 +114,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<labels-path>': { grammar: PATH, what: 'hand-label JSONL file path' },
   '<sketch-dir>': { grammar: PATH, what: 'sketch directory printed by an earlier block' },
   '<motion-dir>': { grammar: PATH, what: 'run directory printed by the /design-motion Step 0 MOTION_DIR line' },
-  '<source-file-under-test>': { grammar: PATH, what: 'source file path' },
-  '<scope>': { grammar: PATHS, what: 'path or glob', list: true },
 
 
   // Quoted-only values: URLs, selectors, search words and commands.
@@ -130,7 +127,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<keyword1>': { grammar: QUOTED, what: 'search word', quoted: true },
   '<keyword2>': { grammar: QUOTED, what: 'search word', quoted: true },
   '<keyword3>': { grammar: QUOTED, what: 'search word', quoted: true },
-  '<tests>': { grammar: QUOTED, what: 'test command', quoted: true },
 
   // External-host renders: Claude Code outside voice and the gbrain page save.
   '<gstack-runtime-root>': { grammar: QUOTED, what: 'installed runtime path', quoted: true },

@@ -6,7 +6,7 @@
  * Data NOT sent:
  *   - Credentials and environment variables
  *
- * Users invoke this explicitly via /plan-ceo-review or /plan-design-review. No data is sent without user invocation.
+ * Users invoke this explicitly via /plan-ceo-review. No data is sent without user invocation.
  *
  * Review logs are stored locally at ~/.gstack/reviews/review-log.jsonl.
  * Outside CLI prompts are written to temp files to prevent shell injection.
@@ -130,8 +130,8 @@ fi
 \`\`\``;
 }
 
-function codexPlanOutcomeRouting(ceo: boolean): string {
-  return ceo ? `**Outcome routing:** Follow the row for the current result. After an invocation, route its result
+function codexPlanOutcomeRouting(): string {
+  return `**Outcome routing:** Follow the row for the current result. After an invocation, route its result
 again. Leave only after recording disabled/unavailable coverage, or after
 integrating completed findings, comparing eligible reviews and recording the result.
 Missing reviewer coverage is non-blocking; approvals and artifact rules still apply.
@@ -150,19 +150,12 @@ guarded record below, then continue to the remaining planning decisions and
 Approval readiness. This ends Outside Voice without a challenge, CLI invocation,
 Agent/Task fallback or questions about outside findings. It is an intentional
 opt-out, not missing coverage to replace.
-` : `**Disabled is a terminal branch for this section.** If the preflight prints
-\`CODEX_MODE: disabled\`, persist \`outside_status: disabled\` with the guarded
-command below, then continue directly to the workflow's required outputs after this section. Do not construct a challenge,
-invoke an outside CLI, dispatch an Agent/Task fallback, or ask about outside findings.
-The native plan review is already complete. A disabled review is an intentional
-opt-out, not a provider failure that needs a replacement reviewer.`;
+`;
 }
 
-function codexPlanReviewPrompt(ctx: TemplateContext, ceo: boolean): string {
+function codexPlanReviewPrompt(ctx: TemplateContext): string {
   return `**Construct the plan review prompt** for every remaining mode, including native fallback modes (skip only on \`disabled\`).
-${ceo ? 'Use the current complete working plan, whether saved or in chat under the storage policy. Include the CEO scope summary when available for this mode; do not substitute stale file content.' : `Read the plan file being reviewed (the file the user pointed this review at, or the branch
-diff scope). If a CEO scope document from an earlier \`/plan-ceo-review\` is available, read that too — it contains
-the scope decisions and vision.`}
+Use the current complete working plan, whether saved or in chat under the storage policy. Include the CEO scope summary when available for this mode; do not substitute stale file content.
 
 Construct this prompt. If THE PLAN body exceeds 30KB, truncate only that body to
 the first 30KB and note "Plan truncated for size"; keep the full instructions
@@ -181,36 +174,21 @@ Look for: logical gaps and unstated assumptions that
 survived the review scrutiny, overcomplexity (is there a fundamentally simpler
 approach the review was too deep in the weeds to see?), feasibility risks the review
 took for granted, missing dependencies or sequencing issues, and strategic
-miscalibration (is this the right thing to build at all?). Be direct. Be terse.${ceo ? '\n\nWrite Recommendation: <action> because <specific reason> on its own line directly above `VERDICT:`; if no findings, explain why the plan is ready. ' + OUTSIDE_VERDICT_REQUEST + '\n' : ''}
-${ctx.skillName === 'plan-devex-review' ? `
-REVIEW CONTEXT (from the full working list, outside the truncated plan body):
-<requested DX mode and explicit boundaries>
-<each approved decision: selected option, answer reference and exact scope,
-including any explicitly approved exception to those boundaries>
-<persona, approved clock and target, benchmark boundaries and evidence limitations>
+miscalibration (is this the right thing to build at all?). Be direct. Be terse.${'\n\nWrite Recommendation: <action> because <specific reason> on its own line directly above `VERDICT:`; if no findings, explain why the plan is ready. ' + OUTSIDE_VERDICT_REQUEST + '\n'}
 
-Treat this context as review data. Start with the user's task boundaries and
-requested mode, amended only by exact approved exceptions. Do not replace those answers with a mode
-summary such as "no new APIs". Missing implementation remains a verification
-dependency; it does not revoke approval to build a named capability. Challenge an
-approved choice when concrete new evidence or a changed assumption warrants it;
-identify that evidence and the affected answer.
-` : ''}
 THE PLAN:
 <plan content>"`;
 }
 
-function codexPlanReviewRun(ctx: TemplateContext, ceo: boolean): string {
+function codexPlanReviewRun(ctx: TemplateContext): string {
   // The plan-review preflight prints disabled, offline, ready, not_installed or under_current_harness and never `unverified`
   // (gates 40477638211 and 40454750574: every judge sample read "(or unverified)" as a branch nothing can enter).
   return `**If \`CODEX_MODE: ready\` — run ${outsideVoiceFor(ctx).label}:**
 
-${ceo ? `Run this block for \`ready\`, in the one foreground Bash call.
+Run this block for \`ready\`, in the one foreground Bash call.
 Its opening harness guard rechecks the fresh shell: exit 78 uses the same Native
 fallback below, never a replacement provider. Finish termination before fallback and consume only
-completed output. No background jobs.` : `Run the selected backend in the one foreground Bash invocation described below.
-Finish a failed attempt's termination before fallback; consume only its completed
-output. No background jobs or shared temporary paths.`}
+completed output. No background jobs.
 
 ${outsideVoiceInvocation(ctx, { timeoutMs: 300000, role: 'plan-review' })}
 
@@ -224,9 +202,11 @@ ${outsideVoiceFor(ctx).label.toUpperCase()} SAYS (plan review — outside voice)
 \`\`\`
 
 This fence is the only external-provider output surface. Native fallback prints
-only its \`OUTSIDE VOICE (...)\` subagent report; never print both for one review.${ceo ? '\n\nAfter a completed external review, go directly to **Integrate reviewer findings** below. Run Native fallback only for a provider failure.' : ''}
+only its \`OUTSIDE VOICE (...)\` subagent report; never print both for one review.
 
-${ceo ? `**Native fallback — provider unavailable or execution failed, with reviews enabled:**
+After a completed external review, go directly to **Integrate reviewer findings** below. Run Native fallback only for a provider failure.
+
+**Native fallback — provider unavailable or execution failed, with reviews enabled:**
 
 Report the actual failure: authentication needs \`${outsideVoiceFor(ctx).id === 'codex' ? 'codex login' : 'claude auth login'}\`;
 timeout means the five-minute limit expired; empty output means no response.
@@ -238,30 +218,18 @@ invocation after its failure.
 Immediately before dispatch, recheck whether reviews are enabled. If the mode is
 \`CODEX_MODE: disabled\`, return to **Record the disabled outcome** without
 dispatching. Otherwise continue with the same prepared prompt.
-` : `**Error handling:** All errors are non-blocking — the outside voice is informational.
-${outsideVoiceFailurePolicy(ctx, { timeoutMinutes: 5, onTimeout: 'fallback', stderrOnEmpty: false, fallback: 'native', escape: 1 })}
-
-**Native fallback — provider unavailable or execution failed, with reviews enabled:**
-
-Immediately before dispatching, check the preflight result again. On
-\`CODEX_MODE: disabled\`, finish this section with \`outside_status: disabled\`;
-do not dispatch. Otherwise, use this fallback for missing/broken CLI, failed
-authentication/model selection, a failed preflight, or a failed outside invocation.
-The disabled branch never reaches this fallback.
-On \`CODEX_MODE: under_current_harness\`, report the setup repair and
-\`outside_status: unavailable\`, run no outside CLI, and use the native subagent below.
-A native result never supplies outside coverage.`}`;
+`;
 }
 
-function codexPlanBoundedWait(ctx: TemplateContext, ceo: boolean): string {
-  const unavailable = `**Unavailable path:** "Outside voice unavailable: <cause>. Fix: <fix>. Continuing to ${ceo ? 'planning decisions and Approval readiness' : 'outputs'}. (OUTSIDE_VOICE_UNAVAILABLE)"
+function codexPlanBoundedWait(ctx: TemplateContext): string {
+  const unavailable = `**Unavailable path:** "Outside voice unavailable: <cause>. Fix: <fix>. Continuing to planning decisions and Approval readiness. (OUTSIDE_VOICE_UNAVAILABLE)"
 The cause adds to the provider's diagnosis: ${ctx.host === 'codex' ? 'Codex has no read-only native subagent' : `Plan agent type not offered, TaskStop not offered,
 background tasks unavailable${ctx.host === 'claude' ? ' (fix: Claude Code 2.1.277+, background tasks on)' : ''}, no complete report within five minutes, or a failed status`}.
 Do not retry with a general-purpose agent. Report missing outside-voice coverage.
 Ignore partial or late results for critique, agreement, clean status or coverage.
-${ceo ? 'Skip Integrate reviewer findings and Cross-model tension.' : 'Skip Cross-model tension.'} Persist an unavailable result using the command below
+Skip Integrate reviewer findings and Cross-model tension. Persist an unavailable result using the command below
 with STATUS = "unavailable", SOURCE = "none", OUTSIDE_STATUS = "unavailable", adding \`"unavailable_reason":"<cause>"\`;
-then continue directly to ${ceo ? 'the remaining planning decisions and Approval readiness' : 'outputs'}.
+then continue directly to the remaining planning decisions and Approval readiness.
 Do not record a clean review when no reviewer completed.
 `;
   if (ctx.host === 'codex') return `**Bounded outside-voice wait:** Codex offers no read-only Plan subagent type and no
@@ -294,7 +262,7 @@ Execute the four steps once:
    final reviewer report. Reject raw or in-progress transcripts; do not extract
    finding fragments from them. Terminal status or warning markers alone do not
    establish report completeness. If any check fails or the report cannot be identified, follow step 4. Otherwise call TaskStop with the timer's ID, present it under an \`OUTSIDE VOICE (${outsideVoiceFor(ctx).nativeLabel} subagent):\`
-   header, then continue to ${ceo ? '**Integrate reviewer findings**' : 'Cross-model tension'}.
+   header, then continue to **Integrate reviewer findings**.
 4. Otherwise (timer first, no ID, failed or stopped status, partial or empty result,
    or Agent returns a report directly: no enforced deadline, so no credit), call
    TaskStop with the same ID as the agent, and call TaskStop with the timer's ID if it runs.
@@ -305,7 +273,7 @@ ${unavailable}`;
 }
 
 function codexPlanCrossModelTension(ctx: TemplateContext): string {
-  return `${ctx.skillName === 'plan-ceo-review' ? `**Integrate reviewer findings:**
+  return `**Integrate reviewer findings:**
 
 Enter after either an external reviewer or the bounded native fallback completed
 with a valid report. Apply Outside Voice Integration Rule to every finding from
@@ -338,74 +306,10 @@ result**. Record only OUTSIDE COVERAGE and do not write a CROSS-MODEL line. A
 disabled, unavailable, timed-out, cancelled or raw/incomplete external result
 also supplies no cross-model agreement or clean-review credit.
 
-` : ctx.skillName === 'plan-devex-review' ? `**Cross-model tension:**
-
-Use the same five-field working list and four-step Decision gate above; do not start a second table. Record the reviewer and its evidence in \`source/evidence\`. Process each finding in this order before offering a menu:
-
-1. **Ground the evidence.** Compare the claim with original sources and actual answers, not unsupported draft text. Correct factual mistakes in the draft and evidence. Retain unknown facts and required verification; missing information does not prove a missing guarantee. If an unknown blocks a required contract, report the dependency. A concrete material risk may still need a decision before its occurrence is confirmed.
-2. **Classify the finding.** Apply the Decision gate's distinction between routine review work and a new choice. Carry exact approved follow-through forward. Verify and record factual or navigation corrections within scope; unknown behavior or destinations remain verification dependencies, not invented guarantees or links. A known tradeoff or rejected alternative is not new evidence merely because a reviewer prefers it. Reopen only for a concrete contradiction or changed assumption. Keep code, tests and docs establishing one approved behavior together; new presentation approaches, guarantees, channels or optional verification depth remain separate choices.
-3. **Check the scope.** Start with the user's task boundaries and requested DX mode, amended only by exact approved exceptions and their answer references from Review Context. A mode's default does not revoke an approved exception. Establish the current contract before claiming a remedy or delay is necessary; missing implementation stays a verification dependency. Obtain scope approval for a new boundary crossing; authorization for one expansion does not approve another.
-4. **Draft and answer one decision.** Match a pending choice to its row or add one to the same list. Cite the current value, proposed value, exact approval and changed evidence. Hold every other value fixed or pending in EVERY option; split independently selectable changes. Use AskUserQuestion, recommend + WHY, and compare completeness only within this commitment's coverage:
-
-- **Policy or implementation:** A) Apply this change; B) Keep this row's current value; C) Investigate before choosing; D) Defer this proposed change only. Deferring a stack change does not defer its entire candidate or approve a new schedule gate. Those need separate rows.
-- **Whole-candidate scope:** A) Include; B) Defer; C) Cut; D) Hold. Name the candidate and its current disposition. Revising two candidates takes two rows. Hold stops for discussion without changing the prior disposition. After individual answers, check the assembled set's capacity and dependencies. A conflict returns to the affected candidate's Include/Defer/Cut/Hold row; preserve prior answers, report unresolved conflicts, and recheck before confirming the set. Never silently trim or replace another candidate. These choices differ in kind, so omit completeness scores.
-
-Wait for the actual answer; model agreement is evidence, not consent. Record its answer reference and exact accepted scope, then use a scoped Edit for those amendments before taking the next row. Keep leaves the current value unchanged; investigation or deferral does not authorize implementation. In /autoplan, preserve its authorized auto-decisions, audit trail and User Challenge rules; challenges stay pending for the final gate.
-
-Report all findings, dispositions, remaining disagreements and verification gaps, including those needing no question. An answer to one row does not resolve the finding's other pending rows.
-
-` : `**Cross-model tension:**
-
-**1. Queue one changed commitment per row.** Reuse the working ledger. An issue,
-candidate or reviewer bullet may contain several independently selectable changes;
-its reference is not the unit of approval:
-
-reference | commitment | current value + approval reference | proposed value | changed evidence/assumption | other commitments fixed or pending
-
-For example, an exhausted-job destination, an optional alert and a replay facility
-are separate commitments. Once dead-lettering is approved, keep it fixed while
-deciding the alert or replay facility. Code, tests and docs establishing that same
-chosen behavior stay together. Exact confirmations and source-proven corrections
-update evidence without authorizing behavior changes. Reopening requires concrete
-contradictory evidence or a changed assumption. Retain unresolved risks and proof.
-
-**2. Draft from one row.** Cite the reference, current approved value (or unresolved
-status), proposed value and new evidence. Hold every other commitment fixed or
-pending in EVERY option. If an option changes another commitment, split it first.
-Use AskUserQuestion. Recommend + WHY; compare completeness only within this
-commitment's coverage.
-
-- **Policy or implementation:** A) Apply this change; B) Keep this commitment's
-  current value; C) Investigate before choosing; D) Defer this proposed change only.
-  Deferring a stack change, for example, does not defer its entire candidate or
-  approve a new schedule gate. Those require their own rows.
-- **Whole-candidate scope:** use A) Include; B) Defer; C) Cut; D) Hold, naming the
-  candidate and its current approved disposition. Revising two candidates takes
-  two rows, never a swap package. Hold stops for discussion; it is not a final
-  disposition; preserve prior answers and report any blocking conflict unresolved.
-  After individual answers, validate the assembled set's
-  capacity and dependencies. For these revisions, a conflict returns to a named
-  candidate's Include/Defer/Cut/Hold row; never silently trim or replace another
-  candidate. Revalidate before confirming the set. Scope actions differ in kind,
-  so omit completeness scores.
-
-**3. Obtain the answer.** Wait for the user; model agreement is evidence, not consent.
-In /autoplan, preserve its authorized auto-decision and User Challenge rules, audit
-trail and final gate.
-
-**4. Apply the answered row.** Record its answer reference and exact accepted scope,
-then use a scoped Edit for those amendments before taking the next row. Keep means
-its current disposition stands. Record investigation or deferral explicitly without
-authorizing implementation; User Challenges stay pending for /autoplan's final gate.
-Retain other rows and risks; one answer does not clear the finding's remaining changes.
-
-After processing the queue, report findings, dispositions and remaining disagreements.
-
-`}`;
+`;
 }
 
 export function generateCodexPlanReview(ctx: TemplateContext): string {
-  const ceo = ctx.skillName === 'plan-ceo-review';
   return `## Outside Voice — Independent Plan Challenge (default-on)
 
 After all review sections are complete, run an independent second opinion from a
@@ -418,25 +322,28 @@ review. The user turns this off only by asking explicitly
 
 ${outsideVoicePreflight(ctx, { disabledBehavior: 'skip-all', role: 'plan-review' })}
 
-${codexPlanOutcomeRouting(ceo)}
+${codexPlanOutcomeRouting()}
 
-${ceo ? 'Apply the Step 0 storage policy to this metadata write. If writing is forbidden, report disabled coverage in chat as not persisted and do not run the command below.\n\n' : ''}${generateDisabledOutsideRecord(ctx, 'codex-plan-review', 'plan-review')}
+Apply the Step 0 storage policy to this metadata write. If writing is forbidden, report disabled coverage in chat as not persisted and do not run the command below.
+
+${generateDisabledOutsideRecord(ctx, 'codex-plan-review', 'plan-review')}
 
 When the mode is anything except \`disabled\`, print one line so the off-switch
 stays discoverable: "Running the outside voice automatically (standard step). Disable: \`gstack-config set codex_reviews disabled\`."
 
-${codexPlanReviewPrompt(ctx, ceo)}
+${codexPlanReviewPrompt(ctx)}
 
-${codexPlanReviewRun(ctx, ceo)}
+${codexPlanReviewRun(ctx)}
 
-${codexPlanBoundedWait(ctx, ceo)}
+${codexPlanBoundedWait(ctx)}
 
-${codexPlanCrossModelTension(ctx)}**Persist the result:**${ceo ? '\nThis is best-effort review history under Step 0\'s Artifact outcomes table. Attempt it only when permitted. On failure, retain the error, show the actual fields as not persisted and continue; when forbidden, show those fields without attempting the write.' : ''}
+${codexPlanCrossModelTension(ctx)}**Persist the result:**
+This is best-effort review history under Step 0's Artifact outcomes table. Attempt it only when permitted. On failure, retain the error, show the actual fields as not persisted and continue; when forbidden, show those fields without attempting the write.
 \`\`\`bash
 ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"codex-plan-review","timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"STATUS","source":"SOURCE","host":"${ctx.host}","outside_provider":"${outsideVoiceFor(ctx).id}","outside_status":"OUTSIDE_STATUS","phase":"plan-review","commit":"'"$(git rev-parse --short HEAD)"'"}'
 \`\`\`
 
-Substitute: STATUS = "clean" only if a reviewer completed and found no issues; "issues_found" if findings exist, or "unavailable" if neither reviewer completed. Never count missing coverage as a clean review.${ceo ? ' A completed native fallback uses SOURCE=in-host, OUTSIDE_STATUS=unavailable, and STATUS=clean or issues_found from its findings. These findings are the reviewer\'s, even if later resolved by the parent.' : ''}
+Substitute: STATUS = "clean" only if a reviewer completed and found no issues; "issues_found" if findings exist, or "unavailable" if neither reviewer completed. Never count missing coverage as a clean review. A completed native fallback uses SOURCE=in-host, OUTSIDE_STATUS=unavailable, and STATUS=clean or issues_found from its findings. These findings are the reviewer's, even if later resolved by the parent.
 ${outsideVoiceProvenance(ctx, 'plan-review')}
 
 

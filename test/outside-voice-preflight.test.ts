@@ -90,7 +90,7 @@ test('plan-review run headers admit only the CODEX_MODE values their preflight p
     .flatMap(fence => [...fence[1].matchAll(/(?:echo 'CODEX_MODE: |_CODEX_MODE=")([a-z_]+)/g)].map(match => match[1])))].sort();
   const headers = (output: string) => [...output.matchAll(/^\*\*If \`CODEX_MODE:[^\n]*$/gm)].map(match => match[0]);
   for (const host of ALL_HOST_CONFIGS) {
-    for (const skillName of ['plan-ceo-review', 'plan-devex-review']) {
+    for (const skillName of ['plan-ceo-review']) {
       const ctx: TemplateContext = { host: host.name, skillName, tmplPath: `${skillName}/SKILL.md.tmpl`, paths: HOST_PATHS[host.name] };
       const output = generateCodexPlanReview(ctx);
       const where = `${host.name} ${skillName}`;
@@ -98,7 +98,7 @@ test('plan-review run headers admit only the CODEX_MODE values their preflight p
       expect(headers(output), where).toEqual([`**If \`CODEX_MODE: ready\` — run ${outsideVoiceFor(ctx).label}:**`]);
       const run = output.slice(output.indexOf(headers(output)[0]), output.indexOf('**Native fallback'));
       expect(run, where).not.toMatch(/\bor `?unverified|CODEX_MODE[^\n]*unverified/);
-      if (skillName !== 'plan-devex-review') expect(run, where).toContain('Run this block for \`ready\`, in the one foreground Bash call');
+      expect(run, where).toContain('Run this block for \`ready\`, in the one foreground Bash call');
       const routing = output.indexOf('**Outcome routing:**');
       if (routing >= 0) {
         const row = output.slice(routing).match(/^\| Any other mode \(([^)]*)\) \|/m);
@@ -113,7 +113,7 @@ test('plan-review run headers admit only the CODEX_MODE values their preflight p
 describe('own-harness review fallback instructions', () => {
   for (const host of ALL_HOST_CONFIGS) {
     test(`${host.name}: plan fallback names only the mode its preflight emits`, () => {
-      const ctx: TemplateContext = { host: host.name, skillName: 'review', tmplPath: 'review/SKILL.md.tmpl', paths: HOST_PATHS[host.name] };
+      const ctx: TemplateContext = { host: host.name, skillName: 'plan-ceo-review', tmplPath: 'plan-ceo-review/SKILL.md.tmpl', paths: HOST_PATHS[host.name] };
       const text = generateCodexPlanReview(ctx);
       const mode = 'under_current_harness';
       const preflight = text.match(/```bash\n([\s\S]*?)\n```/)![1];
@@ -122,15 +122,8 @@ describe('own-harness review fallback instructions', () => {
       expect(text.includes("retain the section's native pass if defined")).toBe(false);
 
       const fallback = text.slice(text.indexOf('**Native fallback'), text.indexOf('Dispatch via the Agent tool'));
-      const ownHarnessBranch = `On \`CODEX_MODE: ${mode}\``;
-      expect(text.split(ownHarnessBranch)).toHaveLength(2);
-      expect(fallback).toContain(ownHarnessBranch);
-      expect(fallback).toContain('`outside_status: unavailable`');
-      expect(fallback).toContain('run no outside CLI');
-      expect(fallback).toContain('use the native subagent below');
       expectMentions(fallback, [['never', 'supplies', 'coverage']], 'fallback');
-      expectMentions(fallback, [['never', 'disabled', 'fallback']], 'fallback');
-      expect(fallback).toContain('`CODEX_MODE: disabled`, finish this section with `outside_status: disabled`;');
+      expectMentions(fallback, [['disabled', 'without', 'dispatching']], 'fallback');
     });
   }
 });
