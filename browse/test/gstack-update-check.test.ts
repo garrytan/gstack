@@ -560,6 +560,22 @@ describe('gstack-update-check', () => {
     expect(existsSync(join(stateDir, 'update-snoozed'))).toBe(false);
   });
 
+  // Value: protects=/gstack-upgrade after "Never ask again" (update_check: false);
+  // fails_when=--force exits silently, which the skill reports as "already on the latest version";
+  // why_new=the off switch was only tested without --force; seam=none
+  test('--force answers when update checks are off, and the reminders stay off', () => {
+    writeFileSync(join(gstackDir, 'VERSION'), '0.3.3\n');
+    writeFileSync(join(gstackDir, 'REMOTE_VERSION'), '0.4.0\n');
+    writeConfig('update_check: false\n');
+
+    const forced = run({}, ['--force']);
+    expect(forced.exitCode).toBe(0);
+    expect(forced.stdout).toBe('UPGRADE_AVAILABLE 0.3.3 0.4.0');
+
+    // The answer it just cached doesn't bring the reminder at skill start back.
+    expect(run().stdout).toBe('');
+  });
+
   // ─── Split TTL tests ─────────────────────────────────────────
 
   // ─── Semver-order guard ─────────────────────────────────────
