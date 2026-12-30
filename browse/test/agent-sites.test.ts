@@ -45,6 +45,7 @@ describe('working on allowed sites', () => {
       const { pathname, port } = new URL(req.url);
       if (pathname === '/moved') return Response.redirect(`http://sub.localhost:${port}/second`, 302);
       if (pathname === '/second') return page('<p>second page</p>');
+      if (pathname === '/price') return page('<h1>shop title</h1><p id=price>42 EUR</p><div style="opacity:0"><p id=planted>planted words</p></div><script>setTimeout(() => document.body.insertAdjacentHTML("beforeend", "<div style=opacity:0><p id=late>planted words</p></div>"), 1500)</script>');
       return page('<p>first page</p><a id=next href=/moved>next</a><a id=window target=_blank href=/second>window</a>');
     },
   });
@@ -103,6 +104,19 @@ describe('working on allowed sites', () => {
       expect([command, (await run(token, command!, args, tab)).status]).toEqual([command, 200]);
     }
     expect((await run(token, 'network', [], tab)).text).toContain('/moved');
+  }, 30_000);
+
+  test('text with a selector reads that element, and still nothing hidden', async () => {
+    const tab = await openTab();
+    await run(token, 'goto', [`${home}/price`], tab);
+    const price = (await run(token, 'text', ['#price'], tab)).text;
+    expect(price).toContain('42 EUR');
+    expect(price).not.toContain('shop title');
+    for (const hidden of ['#planted', '#late']) {
+      const read = await run(token, 'text', [hidden], tab);
+      expect([hidden, read.status]).toEqual([hidden, 200]);
+      expect(read.text.split('BEGIN UNTRUSTED WEB CONTENT')[1]).not.toContain('planted words');
+    }
   }, 30_000);
 
   test('a new window belongs to the client that opened it', async () => {

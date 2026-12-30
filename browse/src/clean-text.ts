@@ -1,4 +1,4 @@
-import type { Page, Frame } from 'playwright';
+import type { Page, Frame, ElementHandle } from 'playwright';
 import { stripLoneSurrogates } from './sanitize';
 
 export const DEFAULT_TEXT_EXCLUDE_SELECTOR = 'script, style, noscript, svg';
@@ -19,14 +19,32 @@ export const DEFAULT_TEXT_EXCLUDE_SELECTOR = 'script, style, noscript, svg';
  * Strictly read-only: never fires custom-element `style` observers, never
  * triggers CSS `:has([style])` rules, never rewrites inline `style`
  * attributes, and never shifts viewport scroll position.
+ *
+ * With `scope`, reads only that element. One that is not rendered, or that is or
+ * sits in an excluded element, gives '' because the page text leaves it out too.
  */
 export async function extractCleanText(
   page: Page | Frame,
   excludeSelector: string = DEFAULT_TEXT_EXCLUDE_SELECTOR,
+  scope?: ElementHandle<Element>,
 ): Promise<string> {
-  const raw = await page.evaluate((selector: string) => {
-    const body = document.body;
+  const raw = await page.evaluate(({ selector, scope }) => {
+    const body = (scope ?? document.body) as HTMLElement | null;
     if (!body) return '';
+    if (scope) {
+      if (!scope.isConnected) throw new Error('The element was replaced while it was being read. Try again.');
+      // Native calls through the prototype: a form field named "closest" can't shadow them.
+      for (let el: Element | undefined = scope; el; el = (Node.prototype.getRootNode.call(el) as ShadowRoot).host) {
+        if (Element.prototype.closest.call(el, selector)) return '';
+      }
+      const contents = document.createRange();
+      contents.selectNodeContents(scope);
+      // checkVisibility() is false for display: contents, whose children can still show.
+      const shown = window.getComputedStyle(scope).display === 'contents'
+        ? contents.getClientRects().length > 0
+        : Element.prototype.checkVisibility.call(scope);
+      if (!shown) return '';
+    }
 
     const normalize = (text: string): string =>
       text
@@ -40,7 +58,7 @@ export async function extractCleanText(
     // CSS hiding on descendants. Nothing in an unrendered body is visible.
     const html = document.documentElement;
     if (!html || html.getClientRects().length === 0) return '';
-    for (let cur: Element | null = body; cur; cur = cur.parentElement) {
+    for (let cur: Element | null = scope ? null : body; cur; cur = cur.parentElement) {
       const curStyle = window.getComputedStyle(cur);
       if (curStyle.display === 'none' || curStyle.contentVisibility === 'hidden') {
         return '';
@@ -530,7 +548,8 @@ export async function extractCleanText(
     flushInlineRun(run, outParts);
 
     return normalize(outParts.join(''));
-  }, excludeSelector);
+  }, { selector: excludeSelector, scope });
+  await scope?.dispose();
 
   return stripLoneSurrogates(raw);
 }

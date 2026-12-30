@@ -18,7 +18,7 @@ import { runInRequestTab } from './session-tabs';
 import { runOnSites } from './site-guard';
 import { keepFilePrivate, keepStateDirPrivate } from './agent-sites';
 import { panelKeyFile, panelPort, rememberPanelPort } from './panel-key';
-import { handleReadCommand, hasOutArg } from './read-commands';
+import { handleReadCommand, hasOutArg, textScope } from './read-commands';
 import { handleWriteCommand } from './write-commands';
 import { handleMetaCommand } from './meta-commands';
 import { hasActivePicker } from './cookie-picker-routes';
@@ -1140,6 +1140,8 @@ async function handleCommandInternalImpl(
       // would have otherwise trusted silently.
       if (isScoped && DOM_CONTENT_COMMANDS.has(command)) {
         const page = session.getPage();
+        // Found before marking: the lookup can wait, and an element added meanwhile would go unmarked.
+        const scope = command === 'text' ? await textScope(session, args[0]) : undefined;
         try {
           const strippedDescs = await markHiddenElements(page);
           if (strippedDescs.length > 0) {
@@ -1153,7 +1155,7 @@ async function handleCommandInternalImpl(
           }
           if (command === 'text') {
             const target = session.getActiveFrameOrPage();
-            result = await getCleanTextWithStripping(target);
+            result = await getCleanTextWithStripping(target, scope);
           } else {
             result = await handleReadCommand(command, args, session, browserManager);
           }

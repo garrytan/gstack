@@ -1,0 +1,1 @@
+`$B text <selector>` and `$B text @ref` return only that element's text. They used to ignore the selector and return the whole page; a selector that matches nothing, or more than one element, is now an error, as with `$B html <selector>`.

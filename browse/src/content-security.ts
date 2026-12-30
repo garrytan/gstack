@@ -11,7 +11,7 @@
  */
 
 import { randomBytes } from 'crypto';
-import type { Page, Frame } from 'playwright';
+import type { Page, Frame, ElementHandle } from 'playwright';
 import { DEFAULT_TEXT_EXCLUDE_SELECTOR, extractCleanText } from './clean-text';
 
 // ─── Datamarking (Layer 1) ──────────────────────────────────────
@@ -169,8 +169,8 @@ const STRIPPED_TEXT_EXCLUDE_SELECTOR = `${DEFAULT_TEXT_EXCLUDE_SELECTOR}, [data-
  * Get clean text with hidden elements stripped (for `text` command).
  * Reads rendered live page text without mutating the DOM, excluding noise and marked hidden elements.
  */
-export async function getCleanTextWithStripping(page: Page | Frame): Promise<string> {
-  return extractCleanText(page, STRIPPED_TEXT_EXCLUDE_SELECTOR);
+export async function getCleanTextWithStripping(page: Page | Frame, scope?: ElementHandle<Element>): Promise<string> {
+  return extractCleanText(page, STRIPPED_TEXT_EXCLUDE_SELECTOR, scope);
 }
 
 /**

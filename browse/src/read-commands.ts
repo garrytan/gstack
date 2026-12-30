@@ -8,7 +8,7 @@
 import type { TabSession } from './tab-session';
 import type { BrowserManager } from './browser-manager';
 import { consoleBuffer, networkBuffer, dialogBuffer, formatNetworkEntryLine } from './buffers';
-import type { Page, Frame } from 'playwright';
+import type { Page, Frame, ElementHandle } from 'playwright';
 import * as fs from 'fs';
 import * as path from 'path';
 import { TEMP_DIR } from './platform';
@@ -266,8 +266,16 @@ export function writeEvalResult(outPath: string, str: string, opts: { raw: boole
  * Extract clean text from a page (strips script/style/noscript/svg).
  * Exported for DRY reuse in meta-commands (diff).
  */
-export async function getCleanText(page: Page | Frame): Promise<string> {
-  return extractCleanText(page);
+export async function getCleanText(page: Page | Frame, scope?: ElementHandle<Element>): Promise<string> {
+  return extractCleanText(page, undefined, scope);
+}
+
+/** The element `text <selector|@ref>` asks for, or undefined for the whole page. */
+export async function textScope(session: TabSession, selector?: string): Promise<ElementHandle<Element> | undefined> {
+  if (!selector) return undefined;
+  const resolved = await session.resolveRef(selector);
+  const locator = 'locator' in resolved ? resolved.locator : session.getActiveFrameOrPage().locator(resolved.selector);
+  return await locator.elementHandle({ timeout: 5000 }) as ElementHandle<Element>;
 }
 
 /**
@@ -361,7 +369,7 @@ export async function handleReadCommand(
 
   switch (command) {
     case 'text': {
-      return getCleanText(target);
+      return getCleanText(target, await textScope(session, args[0]));
     }
 
     case 'html': {

@@ -16,6 +16,7 @@ import * as path from 'path';
 import { BrowserManager } from '../src/browser-manager';
 import { getCleanText, handleReadCommand } from '../src/read-commands';
 import { handleMetaCommand } from '../src/meta-commands';
+import { handleSnapshot } from '../src/snapshot';
 import {
   cleanupHiddenMarkers,
   getCleanTextWithStripping,
@@ -120,6 +121,67 @@ describe('clean text layout preservation', () => {
     );
     const out = await handleReadCommand('text', [], bm.getActiveSession(), bm);
     expect(out).toBe('Hello world\nSecond line');
+  });
+
+  test('text <selector|@ref> reads only that element, cleaned like the whole page', async () => {
+    await bm.getPage().setContent(
+      '<h1>Title</h1>' +
+      '<div id="card">Total<br>42 EUR<style>.x{}</style><svg style="display:inline"><foreignObject width="9" height="9"><div id="icon">icon</div></foreignObject></svg></div>' +
+      '<div style="display:none"><p id="hidden">secret</p></div>' +
+      '<button>Buy now</button><p>one</p><p>two</p>',
+    );
+    const session = bm.getActiveSession();
+    const text = (selector: string) => handleReadCommand('text', [selector], session, bm);
+
+    expect(await text('#card')).toBe('Total\n42 EUR');
+    expect(await text('#hidden')).toBe('');
+    expect(await text('#icon')).toBe('');
+    await bm.getPage().evaluate(() => {
+      document.querySelector('#icon')!.attachShadow({ mode: 'open' }).innerHTML = '<b id="shadow">icon</b>';
+    });
+    expect(await text('#shadow')).toBe('');
+    await expect(text('body > p')).rejects.toThrow('strict mode violation');
+
+    const snapshot = await handleSnapshot(['-i'], session);
+    const ref = snapshot.match(/(@e\d+) \[button\] "Buy now"/)![1];
+    expect(await text(ref)).toBe('Buy now');
+  });
+
+  test('text <selector> is not confused by form fields named like DOM properties', async () => {
+    await bm.getPage().setContent(
+      '<form><input name="parentElement"><input name="matches"><input name="closest"><p id="x">hello</p></form>' +
+      '<div style="display:contents" id="c">con<b>tents</b></div><canvas><p id="fallback">not shown</p></canvas>',
+    );
+    const text = (selector: string) => handleReadCommand('text', [selector], bm.getActiveSession(), bm);
+    expect(await text('#x')).toBe('hello');
+    expect(await text('form')).toBe('hello');
+    expect(await text('#c')).toBe('contents');
+    expect(await text('#fallback')).toBe('');
+  });
+
+  test('a scope that left the page is an error, not its unrendered text', async () => {
+    const page = bm.getPage();
+    await page.setContent('<p id="x">hello <span style="display:none">hidden</span></p>');
+    const scope = await page.waitForSelector('#x');
+    await page.evaluate(() => document.querySelector('#x')!.remove());
+    await expect(getCleanText(page, scope)).rejects.toThrow('Try again');
+  });
+
+  test('text <selector> reports a missing element instead of returning the page', async () => {
+    await bm.getPage().setContent('<h1>Title</h1>');
+    await expect(handleReadCommand('text', ['#nope'], bm.getActiveSession(), bm)).rejects.toThrow('Timeout');
+  }, 10_000);
+
+  test('text <selector> reads inside the chosen frame', async () => {
+    const page = bm.getPage();
+    await page.setContent('<p id="x">main page</p><iframe srcdoc="<h1>Frame</h1><p id=x>in frame</p>"></iframe>');
+    const session = bm.getActiveSession();
+    session.setFrame(await (await page.waitForSelector('iframe')).contentFrame());
+    try {
+      expect(await handleReadCommand('text', ['#x'], session, bm)).toBe('in frame');
+    } finally {
+      session.setFrame(null);
+    }
   });
 
   test('diff produces line-level diffs on minified HTML pages', async () => {
