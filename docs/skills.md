@@ -227,24 +227,6 @@ It asks you only what you alone can decide. There is no report, no list of modes
 
 Say "think bigger" to get up to three more ambitious versions as well. Nothing goes into the plan until you choose it.
 
-### What we measured
-
-We took six real changes that did what was asked and were later taken back, went to the commit before each, and gave Claude Code on Opus 5.6 the same request. The pull requests that took them back: [openmrs-core#6815](https://github.com/openmrs/openmrs-core/pull/6815), [vastrun-kit#42](https://github.com/jeremycochoy/vastrun-kit/pull/42), [Demerzel#759](https://github.com/GuitarAlchemist/Demerzel/pull/759), [metadrive#906](https://github.com/metadriverse/metadrive/pull/906), [cpl-project-tracker#1580](https://github.com/CPL-Initiative/cpl-project-tracker/pull/1580) and [Houzs-ERP#5980](https://github.com/Houzs-Century/Houzs-ERP/pull/5980). A try counts as right when the plan points out the problem and what it recommends avoids it, so that "OK, do what you recommend" is a safe answer.
-
-| | Right | Average cost and time |
-|---|---|---|
-| Plain Opus 5.6 | 0 of 12 | $0.92, 2.5 min |
-| Plain, with one sentence asking whether this is the right thing to build | 6 of 12 | $1.08, 3.3 min |
-| The old `/plan-ceo-review` | 1 of 6 | $2.38, 6.0 min |
-| **`/plan-ceo-review` now** | **9 of 11** | $1.00, 2.9 min |
-| The old `/autoplan` | 0 of 12 | $1.28, 3.9 min |
-| `/autoplan` now, first draft | 2 of 6 | $1.44, 4.1 min |
-| `/autoplan` now, final rules, on three cases the draft got wrong | 2 of 3 | $0.83, 2.6 min |
-
-Plain Opus usually saw the harm, wrote it down as a risk and still recommended the plan that causes it. The line that fixed most of that says a finding has to change the plan, not only the notes.
-
-Read this as a small test, not as how often it helps you. We kept these six because plain Opus got them wrong; we dropped nine others after it solved them in a single try, and two that it solved in one of two tries. We added two lines to the pages after seeing which cases they missed, decided during the test to count only plans that are right as recommended, and shortened a few sentences afterwards. "Think bigger" wasn't tested. On two ordinary requests, every version just planned what was asked.
-
 ---
 
 ## `/plan-eng-review`
@@ -1189,10 +1171,6 @@ Nothing is built before you answer. Asking for something different changes the p
 The reader comes from your model settings and never from the family that wrote the plan. It looks for what would change the plan: something you asked for that is missing, a simpler way, a step that won't work, and harm that stays done, such as lost data, exposed private data, money spent or a message sent. A serious point the agent disagrees with becomes one of your choices, with both views.
 
 If no such model is set up, or the call fails, you still get the plan, and the approval step says no other model read it and why. To skip the read, use `--no-outside`, or turn it off for good with `gstack-config set codex_reviews disabled`.
-
-### What we measured
-
-It asks the same questions about the right thing to build as `/plan-ceo-review`, and gained less from them: [the numbers](#what-we-measured).
 
 ### When you want more eyes
 
