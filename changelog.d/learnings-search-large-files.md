@@ -1,0 +1,1 @@
+Searching a long list of learnings is faster: with 20,000 entries it takes about a quarter of the time. A blank line at the end of a project's `learnings.jsonl` no longer hides other projects' learnings from `--cross-project`.
