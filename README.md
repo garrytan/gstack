@@ -50,7 +50,7 @@ Your call
 
 Checked on v1.116.2.0, December 29, 2026:
 
-- **It's small until you use it.** The default install adds eleven skills and an updater. Together they add 744 tokens to a new Claude Code session ([every skill's size](docs/context-bill.md)). A skill's full instructions load when it runs.
+- **It's small until you use it.** The default install adds eleven skills and an updater. Together they add 797 tokens to a new Claude Code session ([every skill's size](docs/context-bill.md)). A skill's full instructions load when it runs.
 - **It doesn't stop your agent to ask about commands.** By default the command check only refuses a wipe of a disk, the home folder, or a system or personal folder. `/careful` turns on every check for one session and asks before things like `rm -rf`, a force-push or `DROP TABLE`. On v1.115.0.0, in [a replay of 254,322 agent commands](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-25-geva-990-destructive-guard-v1-115-0-0/README.md) all of those checks together caught 931 of 948 destructive ones and wrongly questioned or blocked 0.39% of the harmless ones. With nobody there to answer (`claude -p`, the Agent SDK), it mostly just warns: it blocked 5 of the 948. The checks were improved on this same set, so that's no forecast for new commands. Since then they ask about more deletes outside your project. We haven't repeated the replay.
 - **The skills did what their instructions say** in all 53 [release checks](https://github.com/garrytan/gstack/actions/runs/52610309646) on Claude Opus 5.6. No check covers the new `/land-and-deploy` page. That doesn't tell you whether they make your agent's work better.
 
