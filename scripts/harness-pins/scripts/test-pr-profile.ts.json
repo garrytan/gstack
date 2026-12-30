@@ -1,1 +1,1 @@
-{"blob":"e55a58051af71974caabfa20e6f05bd83c38dd18","since":11,"nonBehavioral":"Removes the /plan-eng-review cases that no longer have a product behaviour behind them, and the question detectors only they used; no remaining case's detector, budget or verdict changes"}
+{"blob":"d8c91eaefee9f460e5a949b1939b878a60a698c9","since":11,"nonBehavioral":"The paid cases of /plan-ceo-review that tested its removed modes, sections and gates are gone, and so is the section clock only one of them used; the harness runs every case that is left as before"}

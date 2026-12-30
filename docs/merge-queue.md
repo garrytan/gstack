@@ -133,4 +133,4 @@ repository, base, PR, applicable SHA, and timestamp with timezone. For example:
   must be verifiable by the cutoff.
 
 Missing telemetry is unknown, not zero. Report observed subtotals and their
-sample counts in `/retro`; no history or scheduler is installed.
+sample counts in your report; no history or scheduler is installed.

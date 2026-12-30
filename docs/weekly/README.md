@@ -5,8 +5,7 @@ A short, plain-English digest of the three biggest user-visible changes in gstac
 ## How it works
 
 - **One file per week:** `docs/weekly/YYYY-MM-DD.md`, dated for the Monday (or window end date) of that week. A standalone PR adding or updating a dated note (leaving this README untouched) runs in the fast docs-only CI lane.
-- **Drafted by `/retro`:** Step 14.5 of `/retro` picks 1 to 3 highest-impact user-visible changes from the week's merged PRs and CHANGELOG entries and writes `docs/weekly/YYYY-MM-DD.md`.
-- **Optional social draft, never auto-posted:** `/retro` can also save a short social post draft outside the repository (`$GSTACK_STATE_ROOT/projects/<slug>/weekly-social-YYYY-MM-DD-<n>.md`, never overwriting existing drafts) for owner review. It never posts to X or any other platform on anyone's behalf.
+- **Drafted with `/retro`:** run it for the week and ask for the weekly note in the format below. Nothing is posted anywhere.
 
 ## Format rules
 

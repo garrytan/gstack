@@ -8,7 +8,6 @@ import { gitArgvIn } from './helpers/scratch-repo';
 import { buildRow } from '../lib/approval-record';
 import { RECEIPT_RE } from '../lib/plan-reality';
 import { receiptTokens } from '../lib/plan-reality-receipts';
-import { extractDirectSubjectShas, extractFallbackRevertShas } from '../lib/retro-second-look-parse';
 import { stripPastedContent } from '../lib/skill-route';
 import { testLaneExceptionRow, testLaneExceptions } from '../lib/test-lane-exception';
 
@@ -49,14 +48,6 @@ test('a pasted log line is dropped and a sha256sum line is kept', () => {
   const strip = (line: string) => stripPastedContent(`review this branch\n\n${line}\nkeep this text`);
   expect(strip(`${'a'.repeat(64)} fix the parser`)).not.toContain('keep this text');
   for (const line of [`${'a'.repeat(64)}  dist/app.tar.gz`, `${'a'.repeat(64)} *dist/app.tar.gz`, `${'a'.repeat(50)} note`]) expect(strip(line)).toContain('keep this text');
-});
-
-test('a revert names a 7-40 or 64-hex commit id and no length between', () => {
-  for (const [n, ok] of [[40, true], [64, true], [50, false]] as const) {
-    const id = '1'.repeat(n);
-    expect(extractDirectSubjectShas(`Revert ${id}`)).toEqual(ok ? [id] : []);
-    expect(extractFallbackRevertShas('undo', `This reverts commit ${id}.`)).toEqual(ok ? [id] : []);
-  }
 });
 
 test('a run manifest takes a 40- or 64-hex commit and no length between', () => {

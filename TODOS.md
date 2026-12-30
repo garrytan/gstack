@@ -2016,10 +2016,6 @@ Test infrastructure) — solve it there or here, once.
   consolidation into one script is what makes batching trivial now.
 - **Cache the `gbrain --version` probe** (Node CLI cold start, 100-300ms per invocation
   for gbrain users) keyed on binary path + mtime.
-- **`bin/gstack-retro-metrics`: single-pass diffs** — combine the `--numstat` and `-p`
-  passes (`git log --numstat -p`), unify the three test-file definitions (`is_test`,
-  the awk regex, the repo-wide grep), and cover the `origin/<base>` ref preference +
-  300-commit/40-coauthor truncation paths with tests.
 - **Rename `generate-upgrade-check.ts`** — it now emits only PROACTIVE/SKILL_PREFIX
   rules; the name misleads anyone hunting for upgrade-prompt rendering.
 - **evals.yml gate matrix drift:** 9 pre-existing gate-tier files in `E2E_TIERS` are

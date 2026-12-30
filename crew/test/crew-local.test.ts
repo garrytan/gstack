@@ -675,6 +675,39 @@ describe('planned file overlap, base/worktree guards, clean safety and ship-queu
     expect(plannedPatternsOverlap('src/../secrets/a.ts', 'secrets/a.ts')).toBe(true);
   });
 
+  // Each pair is asked both ways round. The files don't have to exist: workers create new ones.
+  test.each([
+    ['add*.py', 'list*.py', false], ['a*', '*b', true],
+    ['commands/add*.js', 'commands/list*.js', false], ['commands/a*', 'commands/*b', true],
+    ['commands/*.js', 'commands/add.test.js', true], ['lib/*.ts', 'lib/auth/**', false],
+    ['src/**/a.ts', 'src/a.ts', true], ['src/**/a.ts', 'src/x/y/a.ts', true], ['src/**/a.ts', 'src/x/b.ts', false],
+    ['src/a**', 'src/ab/c.ts', true], ['src/a**', 'src/b/c.ts', false], ['*.ts', 'src/a.ts', true],
+    ['src/a?.ts', 'src/ab.ts', true], ['src/a?.ts', 'src/abc.ts', false],
+    ['src/[ab]*.ts', 'src/b*.ts', true], ['src/[ab]*.ts', 'src/c*.ts', false], ['src/[a-c].ts', 'src/[d-f].ts', false],
+    ['app/[id]/page.tsx', 'app/[id]/**', true], ['app/[id]/page.tsx', 'app/[name]/page.tsx', false],
+    ['commands/{list,top}*.js', 'commands/{add,find}*.js', false], ['commands/{list,top}.js', 'commands/t*.js', true], ['{a,{b,c}}/x.js', 'c/x.js', true],
+    ['src', 'src/x*.ts', true], ['src/', 'src/x*.ts', true], ['src', 'srcs/x*.ts', false], ['etc/conf.d', 'etc/*.d/x.conf', true],
+    ['Src/Add*.ts', 'src/add.ts', true], ['docs/README*', 'docs/readme.md', true], ['commands\\add*.js', 'commands/add1.js', true],
+    ['commands/a.js commands/a.test.js', 'commands/a*.test.js', true], ['a.js, b.js', 'b.js', true], ['a.js b.js', 'c.js d.js', false],
+    // Not read with certainty, so it stays an overlap.
+    ['x{1..3}.js', 'y.js', true], ['@(a|b).js', 'c.js', true], ['src/{x', 'src/y', true], ['src/[!a]*.ts', 'src/a*.ts', true], ['../x.js', 'y.js', true],
+  ])('planned %s and %s: overlap %p', (a, b, overlap) => {
+    expect([plannedPatternsOverlap(a, b), plannedPatternsOverlap(b, a)]).toEqual([overlap, overlap]);
+  });
+
+  test('a new worker may share a folder with one that is running, but not a file that one has already changed', () => {
+    const repo = seedRepo();
+    const other = path.join(mkTemp('gstack-crew-shared-'), 'list');
+    createLaneWorktree(repo, other, 'crew-local/list', 'main');
+    fs.mkdirSync(path.join(other, 'commands'));
+    fs.writeFileSync(path.join(other, 'commands', 'util.js'), '');
+    git(other, ['add', '-A']);
+    git(other, ['commit', '-qm', 'list']);
+    const lanes = { list: { id: 'list', status: 'running', branch: 'crew-local/list', planned: ['commands/list*.js'] } as LaneRecord };
+    expect(() => assertNoPlannedConflicts(repo, 'main', ['commands/add*.js'], lanes)).not.toThrow();
+    expect(() => assertNoPlannedConflicts(repo, 'main', ['commands/{add,util}*.js'], lanes)).toThrow(/commands\/util\.js, which crew-local\/list already changes/);
+  });
+
   test('detectBaseBranch preserves origin/main when local main does not exist, and createLaneWorktree rejects flag-like --base', () => {
     const bare = mkTemp('gstack-crew-bare-');
     git(bare, ['init', '-q', '--bare', '-b', 'main']);

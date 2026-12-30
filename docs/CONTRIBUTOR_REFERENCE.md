@@ -222,5 +222,4 @@ but removing the worktree removes them too, so read the `ignored:<n>` count
 before you do. A squash-merged branch is never an ancestor of the base, so read
 `MERGED` together with `PR`. The audit only reads, apart from a best-effort fetch
 of the base ref that `--no-fetch` skips; removing a worktree
-(`git worktree remove <path>`) stays your call after the table. `/landing-report` points at it when the sibling table shows
-stale worktrees.
+(`git worktree remove <path>`) stays your call after the table.

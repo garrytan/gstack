@@ -6,8 +6,10 @@
 
 It uses the tool below, which holds three lines for you:
 
-- **A daily limit per project.** `gstack-crew limit --day 5` saves it; the day starts at midnight on your clock. A worker starts only when what is left covers its whole `--spend-cap`, and running workers' caps are held back, so workers alone can't take the day over it. Your Captain's own session counts too, from the moment it began to lead. Nothing can stop it, but `gstack-crew` tells it to stop and ask you while a few of its own answers still fit in the day, and no worker gets that money. It sees that spending only when the Captain runs one of its commands. With no limit saved, `gstack-crew` runs as before and says that none is set.
-- **One Captain per project.** A second open session that starts, resumes or stops workers is refused before anything happens, and it tells you since when the other one leads and what it has running. `--take-over` moves the lead. A closed session is replaced without a question, and commands you type in a terminal are never stopped.
+- **A daily limit per project.** `gstack-crew limit --day 5` saves it; the day starts at midnight on your clock. A worker starts only when what is left covers its whole `--spend-cap`, and running workers' caps are held back, so workers alone can't take the day over it. Your Captain's own session counts too, from the moment it began to lead. Nothing can stop it, but `gstack-crew` tells it to stop and ask you while there is still money to land what is done, tell you, and say no to one more job; no worker gets that money, and `gstack-crew status` says how much new workers can have. It sees that spending only when the Captain runs one of its commands. After it has stopped, every further message you send still costs something, and more after a break, when the whole conversation is read again at full price.
+
+  After each turn Claude Code also guesses your next message. That reads the whole conversation again and isn't in the session file `gstack-crew` reads, so it adds the price of each guess. In seven sessions checked against Claude Code's own total, the count was within 1 cent. Other calls Claude Code makes for itself can still be missing until the session is closed, so trust `/cost` for the exact figure. To save the money for the guesses, turn off **Prompt suggestions** in `/config`. With no limit saved, `gstack-crew` runs as before and says that none is set.
+- **One Captain per project.** A second open session that starts, resumes or stops workers is refused before anything happens, and it tells you since when the other one leads, what it has running and when it was last active. It recommends leaving the job to a Captain that is still at work, and taking over from one that has been quiet for ten minutes with no worker running. `--take-over` moves the lead. A closed session is replaced without a question, and commands you type in a terminal are never stopped.
 - **Workers don't start workers.**
 
 It works in Codex too, where the skill is `$gstack-captain`. The Captain's spending is counted from Codex's own session files at list price, and it keeps its turn open while the workers work, because Codex doesn't wake a session when a command ends. On Windows its process can't be found, so a second Captain isn't noticed there; it says so before anything starts.
@@ -110,7 +112,7 @@ Run them together:
 crew/bin/gstack-crew run --manifest workers.json --concurrency 2
 ```
 
-Before creating any worktree, `gstack-crew` checks every worker's `planned` paths against sibling workers and existing branch diffs (using `crew/lib/lane-ownership.ts`) and refuses to start if two workers claim overlapping files.
+Before creating any worktree, `gstack-crew` checks every worker's `planned` paths against sibling workers and existing branch diffs (using `crew/lib/lane-ownership.ts`) and refuses to start if two workers claim overlapping files. Two patterns overlap when some file name could fit both, whether or not the file exists yet: `add*.py` and `list*.py` can run side by side, `a*` and `*b` can't. A pattern it can't read with certainty counts as overlapping, and upper and lower case count as the same.
 
 ### 3. Check status and recover a crashed or stopped worker
 

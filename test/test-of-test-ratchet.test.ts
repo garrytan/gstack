@@ -158,6 +158,7 @@ const BASELINE = [
   'test/pty-trust-dialog.test.ts',
   'test/qa-functional-observer-atomic.test.ts', // landed in v1.91.7.0 before this ratchet: harness owner for its functional-QA/docsync paid evals
   'test/question-log-hook.test.ts',
+  'test/retro-weekly-changelog.test.ts', // checks the dated notes in docs/weekly/, not code
   'test/review-army-budget.test.ts',
   'test/review-consensus-lifecycle.test.ts',
   'test/review-enum-lifecycle.test.ts',

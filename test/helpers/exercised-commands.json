@@ -976,7 +976,6 @@
         "bin/gstack-learnings-log",
         "bin/gstack-learnings-search",
         "bin/gstack-paths",
-        "bin/gstack-retro-metrics",
         "bin/gstack-slug",
         "bin/gstack-state-root.sh"
       ]
@@ -989,7 +988,6 @@
         "bin/gstack-learnings-log",
         "bin/gstack-learnings-search",
         "bin/gstack-paths",
-        "bin/gstack-retro-metrics",
         "bin/gstack-slug"
       ],
       "costUsd": 0,

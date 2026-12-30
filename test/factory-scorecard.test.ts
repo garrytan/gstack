@@ -745,11 +745,4 @@ describe('factory-scorecard: the bin', () => {
     expect(on.status, on.stderr).toBe(0);
     expect(on.stdout).toContain('| Self-plumbing PR share | 67% (2 of 3 merged PRs) |');
   });
-
-  test('the retro template runs the bin from the runtime root and reads its table', () => {
-    const tmpl = fs.readFileSync(path.join(ROOT, 'retro', 'SKILL.md.tmpl'), 'utf8');
-    expect(tmpl).toContain('"{{RUNTIME_ROOT}}/bin/gstack-factory-scorecard"');
-    expect(tmpl).toContain('### Step 7.5: Factory scorecard');
-    expect(fs.readFileSync(path.join(ROOT, 'retro', 'SKILL.md'), 'utf8')).toContain('$HOME/.claude/skills/gstack/bin/gstack-factory-scorecard');
-  });
 });

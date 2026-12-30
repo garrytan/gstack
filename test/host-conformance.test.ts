@@ -40,6 +40,9 @@ const ALL_DISCOVERY_DIRS = [...Object.values(DISCOVERY), '.agents/skills', '.her
 const installable = ALL_HOST_CONFIGS.filter(c => c.tier !== 'instruction-only' && c.install.registration !== 'harness').map(c => c.name);
 const instructionOnly = ALL_HOST_CONFIGS.filter(c => c.tier === 'instruction-only').map(c => c.name);
 
+/** How many skills a plain install has, before the updater and the root router. */
+const CORE: number = JSON.parse(readFileSync(join(import.meta.dir, '../packs/skill-packs.json'), 'utf8')).packs.core.skills.length;
+
 function skillNames(dir: string): string[] {
   const names: string[] = [];
   for (const entry of readdirSync(dir)) {
@@ -147,9 +150,9 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
       const dest = join(f.home, DISCOVERY[host]);
       const names = skillNames(dest);
       // GST-4723 / B1.1: default ./setup installs core + always-enabled gstack-upgrade + root router
-      // (12 entries on external hosts; 13 on Claude where _gstack-command sits beside gstack).
-      expect(names.length, `${host} default core skills in ${dest}: ${names.join(', ')}`).toBeGreaterThanOrEqual(11);
-      expect(names.length, `${host} default install leaked non-core skills in ${dest}: ${names.join(', ')}`).toBeLessThanOrEqual(host === 'claude' ? 13 : 12);
+      // (core + 2 entries on external hosts; one more on Claude where _gstack-command sits beside gstack).
+      expect(names.length, `${host} default core skills in ${dest}: ${names.join(', ')}`).toBeGreaterThanOrEqual(CORE + 1);
+      expect(names.length, `${host} default install leaked non-core skills in ${dest}: ${names.join(', ')}`).toBeLessThanOrEqual(CORE + (host === 'claude' ? 3 : 2));
       expect(new Set(names).size, `duplicate skill names in ${dest}`).toBe(names.length);
       for (const other of ALL_DISCOVERY_DIRS.filter(d => d !== DISCOVERY[host])) {
         expect(existsSync(join(f.home, other)), `${host} install created ${other}`).toBe(false);

@@ -21,7 +21,7 @@ import {
   startLane,
   stopLanes,
 } from '../lib/crew-local-runner';
-import { captainGuide, captainSelf, claimCaptain, dayLine, readDay, saveDailyLimit, waitForWorkers } from '../lib/crew-local-day';
+import { captainGuide, captainSelf, claimCaptain, dayLine, readDay, saveDailyLimit, waitForOwnAnswer, waitForWorkers } from '../lib/crew-local-day';
 import { mutateCrewState, readCrewState } from '../lib/crew-local-state';
 import { executePreparedLane } from '../lib/crew-local-supervise';
 import {
@@ -171,6 +171,7 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
   const repoRoot = resolveRepoRoot(flags['--repo'] ? path.resolve(flags['--repo']) : process.cwd());
   const stateDir = resolveCrewStateDir(repoRoot, process.env, flags['--state-dir']);
   const asJson = bools.has('--json');
+  if (['captain', 'limit', 'status', 'start', 'resume'].includes(command)) waitForOwnAnswer();
 
   switch (command) {
     case 'start': {

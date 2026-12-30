@@ -1,0 +1,1 @@
+On your own machine, `/captain` no longer spends money planning work the day can't pay for. When you ask for more, it first looks at what new workers can still have today, and `gstack-crew status` now names that amount. Before, it planned the new job, tried to start it and only then said no; late in the day that could take it slightly over your limit.
