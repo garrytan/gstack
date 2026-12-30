@@ -15,7 +15,7 @@ import * as path from 'node:path';
 import { SECTION_SCOPES, sectionLoadFor, sectionScopeOff, type Scope } from '../lib/autoplan-prompts';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const SKILLS = ['plan-ceo-review', 'plan-design-review'] as const;
+const SKILLS = ['plan-design-review'] as const;
 
 const read = (...p: string[]) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
 const headings = (text: string) => text.split('\n').flatMap(l => { const m = /^#{2,3}\s+(.+?)\s*$/.exec(l); return m ? [m[1]!] : []; });
@@ -77,13 +77,13 @@ describe('review checklists (plan B4)', () => {
   }
 
   test('negative controls: a row naming a missing heading fails, and an unmapped required output fails', () => {
-    const deep = read('plan-ceo-review', 'sections', 'review-sections.md');
-    const checklist = read('plan-ceo-review', 'sections', 'checklist.md');
-    const bogus = checklist.replace('| Dream state delta | "Dream state delta" section | always |', '| Dream state delta | Diagrams of the moon | always |');
-    expect(checkObligationMap(bogus, deep)).toEqual(['row "Dream state delta" names a heading that does not exist: Diagrams of the moon', 'required output not in the checklist table: "Dream state delta" section']);
-    const dropped = checklist.replace(/\| Failure Modes Registry \|.*\n/, '');
-    expect(checkObligationMap(dropped, deep)).toEqual(['required output not in the checklist table: Failure Modes Registry']);
-    const badScope = checklist.replace('| Dream state delta | "Dream state delta" section | always |', '| Dream state delta | "Dream state delta" section | moon |');
+    const deep = read('plan-design-review', 'sections', 'review-sections.md');
+    const checklist = read('plan-design-review', 'sections', 'checklist.md');
+    const bogus = checklist.replace('| What already exists | "What already exists" section | ui |', '| What already exists | Diagrams of the moon | ui |');
+    expect(checkObligationMap(bogus, deep)).toEqual(['row "What already exists" names a heading that does not exist: Diagrams of the moon', 'required output not in the checklist table: "What already exists" section']);
+    const dropped = checklist.replace(/\| NOT in scope \|.*\n/, '');
+    expect(checkObligationMap(dropped, deep)).toEqual(['required output not in the checklist table: "NOT in scope" section']);
+    const badScope = checklist.replace('| What already exists | "What already exists" section | ui |', '| What already exists | "What already exists" section | moon |');
     expect(checkObligationMap(badScope, deep)[0]).toContain('outside');
   });
 
@@ -96,12 +96,12 @@ describe('review checklists (plan B4)', () => {
 
   test('the runner loads the checklist in light mode, keeps always sections, and falls back to the deep section when scope is uncertain', () => {
     const detectedNoUi: Scope = { ui: false, dx: true, ui_matches: 0, dx_matches: 4, developer_tool: false, agent_primary: false, sources: { ui: 'detected', dx: 'detected' } };
-    const light = sectionLoadFor('ceo', detectedNoUi, 'light');
+    const light = sectionLoadFor('design', detectedNoUi, 'light');
     expect(light.checklist).toContain('## Checklist (runner profile)');
     expect(light.loaded).toEqual(['review-sections']);
     expect(light.skipped).toEqual([]);
     expect(light.line).toBe('Skipped sections: none (scope: ui=no,dx=yes,source=ui:detected,dx:detected)');
-    const full = sectionLoadFor('ceo', detectedNoUi, 'full');
+    const full = sectionLoadFor('design', detectedNoUi, 'full');
     expect(full.checklist).toBeNull();
     expect(full.loaded).toEqual(['review-sections']);
     // a scoped section is skipped only when its scope is off by flags or detected with zero matches; weak detection keeps it

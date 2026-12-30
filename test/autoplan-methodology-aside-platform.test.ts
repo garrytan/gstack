@@ -26,7 +26,7 @@ describe('autoplan methodology platform-conditional Aside loading', () => {
   test('darwin keeps every source byte; linux changes only the Aside block, and keeps a WebSearch route with its safety rules', () => {
     const f = mkFixture();
     const phases: Array<['ceo' | 'design' | 'dx' | 'eng', string, boolean]> = [
-      ['ceo', join(ROOT, 'plan-ceo-review', 'SKILL.md'), true],
+      ['ceo', join(ROOT, 'plan-ceo-review', 'SKILL.md'), false],
       ['design', join(ROOT, 'plan-design-review', 'SKILL.md'), false],
       ['dx', join(ROOT, 'plan-devex-review', 'SKILL.md'), false],
       ['eng', join(ROOT, 'plan-eng-review', 'SKILL.md'), false],
@@ -57,7 +57,7 @@ describe('autoplan methodology platform-conditional Aside loading', () => {
         // Query sanitization security rule stays active on Linux for host WebSearch
         expect(linText).toContain('Sanitize every query before it leaves the machine');
       } else {
-        // design, dx and eng have no Aside block -> 0-byte diff between darwin and linux
+        // no review method has an Aside block -> 0-byte diff between darwin and linux
         expect(lin.bytes).toBe(mac.bytes);
         expect(linText).toBe(macText);
       }
@@ -65,9 +65,7 @@ describe('autoplan methodology platform-conditional Aside loading', () => {
       // Core review headings & checklists survive 100% on Linux
       expect(linText).toContain('## Review Sections');
       if (phase === 'ceo') {
-        expect(linText).toContain('**Anti-shortcut clause:**');
-        expect(linText).toContain('## PRE-REVIEW SYSTEM AUDIT (before Step 0)');
-        expect(linText).toContain('## Step 0: Nuclear Scope Challenge + Mode Selection');
+        expect(linText).toContain('# Is this the right thing to build?');
       }
       if (phase === 'eng') {
         expect(linText).toContain('# Make the plan ready to build');

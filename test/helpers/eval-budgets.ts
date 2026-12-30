@@ -56,35 +56,6 @@ export const SHARD_RESERVE_MS = 2 * 60_000;
  * supervision; per-case budgets never change with this rule.
  */
 
-/** Whole-file supervision for one run of every case.
- * These fixtures allow 25 minutes per case.
- * Reserve the sequential upper bound even when Bun runs sibling cases together.
- */
-export const FINDING_RETRY_BUDGETS = [
-  { file: 'test/skill-e2e-plan-ceo-split-overflow.test.ts', cases: 1 },
-].map(({ file, cases }) => ({
-  file, cases,
-  id: `${file.slice('test/skill-e2e-'.length, -'.test.ts'.length)}-existing-retry-v1`,
-  testMs: 1_500_000,
-  caseMs: 1_500_000,
-  shardReserveMs: SHARD_RESERVE_MS,
-  shardMs: cases * 1_500_000 + SHARD_RESERVE_MS,
-}));
-
-/** Three existing captures in one 16-minute case. */
-export const AUQ_CONSISTENCY_RETRY_BUDGET = {
-  file: 'test/skill-e2e-auq-consistency.test.ts',
-  id: 'auq-consistency-existing-retry-v1',
-  cases: 1,
-  testMs: 3 * CAPTURE_MS + 60_000,
-  caseMs: 3 * CAPTURE_MS + 60_000,
-  shardReserveMs: SHARD_RESERVE_MS,
-  shardMs: 3 * CAPTURE_MS + 60_000 + SHARD_RESERVE_MS,
-} as const;
-
-/** These fixtures have a fixed case count in every supported tier. */
-export const STRICT_RETRY_CASE_BUDGETS = [...FINDING_RETRY_BUDGETS, AUQ_CONSISTENCY_RETRY_BUDGET];
-
 /** Whole-file walls cover all existing cases, even if Bun runs them
  * sequentially. Mixed-tier files reserve their larger complete tier, never a
  * currently selected subset. caseMs is the longest single case budget, the
@@ -93,18 +64,13 @@ export const STRICT_RETRY_CASE_BUDGETS = [...FINDING_RETRY_BUDGETS, AUQ_CONSISTE
  * finalization grace.
  */
 export const FILE_RETRY_BUDGETS = [
-  ...STRICT_RETRY_CASE_BUDGETS,
   ...[
     { file: 'test/skill-e2e-auq-matrix.test.ts', attemptMs: 5 * CAPTURE_MS, caseMs: CAPTURE_MS },
-    { file: 'test/skill-e2e-plan-format.test.ts', attemptMs: 2 * (CAPTURE_MS + 10_000), caseMs: CAPTURE_MS + 10_000 },
-    { file: 'test/skill-e2e-auto-decide-preserved.test.ts', attemptMs: PTY_MS, caseMs: PTY_MS },
-    { file: 'test/skill-e2e-plan-ceo-finding-floor.test.ts', attemptMs: PTY_MS, caseMs: PTY_MS },
     { file: 'test/skill-e2e-plan-design-finding-floor.test.ts', attemptMs: PTY_MS, caseMs: PTY_MS },
-    { file: 'test/skill-e2e-plan-mode-no-op.test.ts', attemptMs: 4 * CAPTURE_LONG_MS, caseMs: CAPTURE_LONG_MS },
-    { file: 'test/skill-e2e-plan-ceo-mode-routing.test.ts', attemptMs: 2 * CAPTURE_LONG_MS, caseMs: CAPTURE_LONG_MS },
+    { file: 'test/skill-e2e-plan-mode-no-op.test.ts', attemptMs: 2 * CAPTURE_LONG_MS, caseMs: CAPTURE_LONG_MS },
     { file: 'test/skill-e2e-plan-prosons.test.ts', attemptMs: 4 * (CAPTURE_MS + 10_000), caseMs: CAPTURE_MS + 10_000 },
-    // Two 900s cases and two 600s cases.
-    { file: 'test/skill-e2e-plan.test.ts', attemptMs: 2 * PTY_MS + 2 * CAPTURE_LONG_MS, caseMs: PTY_MS },
+    // One 900s case and two 600s cases.
+    { file: 'test/skill-e2e-plan.test.ts', attemptMs: PTY_MS + 2 * CAPTURE_LONG_MS, caseMs: PTY_MS },
   ].map(({ file, attemptMs, caseMs }) => ({
     file, attemptMs, caseMs,
     id: `${file.slice('test/'.length, -'.test.ts'.length)}-existing-retry-v1`,

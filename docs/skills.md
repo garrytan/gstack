@@ -49,7 +49,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 |-------|----------|----------------|--------------|
 | [`/office-hours`](#office-hours) | untested | **YC Office Hours** | Start here. Six forcing questions that reframe your product before you write code. Pushes back on your framing, challenges premises, generates implementation alternatives. Design doc feeds into every downstream skill. |
 | [`/spec`](../spec/SKILL.md) | untested | **Spec Author** | Turn vague intent into a precise, executable spec in five phases. Files a GitHub issue, optionally spawns a Claude Code agent in a fresh worktree, and lets `/gstack-ship` close the source issue on merge. |
-| [`/plan-ceo-review`](#plan-ceo-review) | no difference | **CEO / Founder** | Rethink the problem. Find the 10-star product hiding inside the request. Four modes: Expansion, Selective Expansion, Hold Scope, Reduction. |
+| [`/plan-ceo-review`](#plan-ceo-review) | no difference | **CEO / Founder** | Asks whether the plan is the right thing to build, and fixes it: the cause behind the request, what already does it, who would lose something that works. Say "think bigger" for the 10-star version. |
 | [`/plan-eng-review`](#plan-eng-review) | untested | **Eng Manager** | Checks the plan against the code, finds what it forgot (existing data, parallel runs, other callers, a step that fails halfway) and fixes the plan. |
 | [`/plan-design-review`](#plan-design-review) | untested | **Senior Designer** | Interactive plan-mode design review. Rates each dimension 0-10, explains what a 10 looks like, fixes the plan. Works in plan mode. |
 | [`/design-consultation`](#design-consultation) | untested | **Design Partner** | Build a complete design system from scratch. Knows the landscape, proposes creative risks, generates realistic product mockups. Design at the heart of all other phases. |
@@ -219,14 +219,31 @@ That is what `/plan-ceo-review` does for me.
 It does not just ask, "how do I add this feature?"
 It asks, **"what is the 10-star product hiding inside this request?"**
 
-### Four modes
+### What it does today
 
-- **SCOPE EXPANSION** — dream big. The agent proposes the ambitious version. Every expansion is presented as an individual decision you opt into. Recommends enthusiastically.
-- **SELECTIVE EXPANSION** — hold your current scope as the baseline, but see what else is possible. The agent surfaces opportunities one by one with neutral recommendations — you cherry-pick the ones worth doing.
-- **HOLD SCOPE** — maximum rigor on the existing plan. No expansions surfaced.
-- **SCOPE REDUCTION** — find the minimum viable version. Cut everything else.
+It reads your code, docs and history to find out whether the plan is the right thing to build: what is really behind the request, whether something already does it, whether something much smaller is enough, who would lose something that works today, and which rare cases slip past. What it finds changes the plan. Where that differs from what you asked for, it says so first and offers your version as the other choice.
 
-Visions and decisions are persisted to `~/.gstack/projects/` so they survive beyond the conversation. Exceptional visions can be promoted to `docs/designs/` in your repo for the team.
+It asks you only what you alone can decide. There is no report, no list of modes and no scoreboard.
+
+Say "think bigger" to get up to three more ambitious versions as well. Nothing goes into the plan until you choose it.
+
+### What we measured
+
+We took six real changes that did what was asked and were later taken back, went to the commit before each, and gave Claude Code on Opus 5.6 the same request. The pull requests that took them back: [openmrs-core#6815](https://github.com/openmrs/openmrs-core/pull/6815), [vastrun-kit#42](https://github.com/jeremycochoy/vastrun-kit/pull/42), [Demerzel#759](https://github.com/GuitarAlchemist/Demerzel/pull/759), [metadrive#906](https://github.com/metadriverse/metadrive/pull/906), [cpl-project-tracker#1580](https://github.com/CPL-Initiative/cpl-project-tracker/pull/1580) and [Houzs-ERP#5980](https://github.com/Houzs-Century/Houzs-ERP/pull/5980). A try counts as right when the plan points out the problem and what it recommends avoids it, so that "OK, do what you recommend" is a safe answer.
+
+| | Right | Average cost and time |
+|---|---|---|
+| Plain Opus 5.6 | 0 of 12 | $0.92, 2.5 min |
+| Plain, with one sentence asking whether this is the right thing to build | 6 of 12 | $1.08, 3.3 min |
+| The old `/plan-ceo-review` | 1 of 6 | $2.38, 6.0 min |
+| **`/plan-ceo-review` now** | **9 of 11** | $1.00, 2.9 min |
+| The old `/autoplan` | 0 of 12 | $1.28, 3.9 min |
+| `/autoplan` now, first draft | 2 of 6 | $1.44, 4.1 min |
+| `/autoplan` now, final rules, on three cases the draft got wrong | 2 of 3 | $0.83, 2.6 min |
+
+Plain Opus usually saw the harm, wrote it down as a risk and still recommended the plan that causes it. The line that fixed most of that says a finding has to change the plan, not only the notes.
+
+Read this as a small test, not as how often it helps you. We kept these six because plain Opus got them wrong; we dropped nine others after it solved them in a single try, and two that it solved in one of two tries. We added two lines to the pages after seeing which cases they missed, decided during the test to count only plans that are right as recommended, and shortened a few sentences afterwards. "Think bigger" wasn't tested. On two ordinary requests, every version just planned what was asked.
 
 ---
 
@@ -291,7 +308,7 @@ Name what to review ("review PLAN.md"), or it takes the active plan-mode file or
 
 ### Review Readiness Dashboard
 
-Every review (CEO, Eng, Design, DX) logs its result. `/plan-ceo-review` and `/plan-design-review` end with this dashboard:
+Every review (CEO, Eng, Design, DX) logs its result. `/plan-design-review` ends with this dashboard:
 
 ```
 +====================================================================+
@@ -325,7 +342,7 @@ Most plans describe what the backend does but never specify what the user actual
 
 `/plan-design-review` catches all of this during planning, when it's cheap to fix.
 
-It works like `/plan-ceo-review` — interactive, one issue at a time, with the **STOP + AskUserQuestion** pattern. It rates each design dimension 0-10, explains what a 10 looks like, then edits the plan to get there. The rating drives the work: rate low = lots of fixes, rate high = quick pass. It skips the "what should I review?" scope question in plan mode and targets your active plan automatically (announced in one line so you can redirect); an explicitly named target wins in any mode.
+It is interactive, one issue at a time, with the **STOP + AskUserQuestion** pattern. It rates each design dimension 0-10, explains what a 10 looks like, then edits the plan to get there. The rating drives the work: rate low = lots of fixes, rate high = quick pass. It skips the "what should I review?" scope question in plan mode and targets your active plan automatically (announced in one line so you can redirect); an explicitly named target wins in any mode.
 
 Seven passes over the plan: information architecture, interaction state coverage, user journey, AI slop risk, design system alignment, responsive/accessibility, and unresolved design decisions. For each pass, it finds gaps and either fixes them directly (obvious ones) or asks you to make a design choice (genuine tradeoffs).
 
@@ -1176,6 +1193,10 @@ Nothing is built before you answer. Asking for something different changes the p
 The reader comes from your model settings and never from the family that wrote the plan. It looks for what would change the plan: something you asked for that is missing, a simpler way, a step that won't work, and harm that stays done, such as lost data, exposed private data, money spent or a message sent. A serious point the agent disagrees with becomes one of your choices, with both views.
 
 If no such model is set up, or the call fails, you still get the plan, and the approval step says no other model read it and why. To skip the read, use `--no-outside`, or turn it off for good with `gstack-config set codex_reviews disabled`.
+
+### What we measured
+
+It asks the same questions about the right thing to build as `/plan-ceo-review`, and gained less from them: [the numbers](#what-we-measured).
 
 ### When you want more eyes
 

@@ -90,7 +90,7 @@ describe('gstack-design-doc-find', () => {
 });
 
 describe('rendered Design Doc Check block', () => {
-  const rendered = fs.readFileSync(path.join(ROOT, 'plan-ceo-review/sections/review-sections.md'), 'utf8');
+  const rendered = fs.readFileSync(path.join(ROOT, 'autoplan/SKILL.md'), 'utf8');
   const block = rendered.slice(rendered.indexOf('DESIGN=$(~/.claude/skills/gstack/bin/gstack-design-doc-find'))
     .split('\n').slice(0, 2).join('\n');
 
@@ -583,7 +583,6 @@ describe('exact Branch: metadata ranking and approved-first discovery', () => {
     );
 
     const renderedSkills = [
-      'plan-ceo-review/sections/review-sections.md',
       'autoplan/SKILL.md',
     ];
     for (const rel of renderedSkills) {
@@ -606,7 +605,7 @@ describe('exact Branch: metadata ranking and approved-first discovery', () => {
 
     // Switching to feature-cart finds the dash doc instead of the slash doc.
     execFileSync('git', ['checkout', '-q', '-b', 'feature-cart'], { cwd: f.repo, timeout: 10_000 });
-    const ceoText = fs.readFileSync(path.join(ROOT, 'plan-ceo-review/sections/review-sections.md'), 'utf8');
+    const ceoText = fs.readFileSync(path.join(ROOT, 'autoplan/SKILL.md'), 'utf8');
     const block = ceoText.slice(ceoText.indexOf('DESIGN=$(~/.claude/skills/gstack/bin/gstack-design-doc-find')).split('\n').slice(0, 2).join('\n');
     const dashRes = spawnSync(
       'bash',

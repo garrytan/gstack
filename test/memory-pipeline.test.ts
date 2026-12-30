@@ -318,20 +318,4 @@ describe("V1 retrieval surface — real V1 manifest dispatch", () => {
 
     rmSync(home, { recursive: true, force: true });
   });
-
-  it("plan-ceo-review/SKILL.md manifest also dispatches correctly (regression for V1 manifest authoring)", () => {
-    const home = makeFixtureHome();
-    const { gstackHome } = setupFixture(home);
-    const env = { HOME: home, GSTACK_HOME: gstackHome };
-
-    const skillFile = join(REPO_ROOT, "plan-ceo-review", "SKILL.md");
-    expect(existsSync(skillFile)).toBe(true);
-
-    const r = runBun(CONTEXT, ["--skill-file", skillFile, "--repo", "test-repo", "--explain", "--quiet"], env);
-    expect(r.exitCode).toBe(0);
-    expect(r.stderr).toContain("mode=manifest");
-    expect(r.stderr).toContain("queries=3");
-
-    rmSync(home, { recursive: true, force: true });
-  });
 });

@@ -522,7 +522,7 @@ function discoverHookEntrypoints(): string[] {
       if (isHookEntrypointFile(full)) found.push(full);
     }
   }
-  // Also include skill-local *-hook.ts entrypoints (e.g. autoplan, plan-ceo-review).
+  // Also include skill-local *-hook.ts entrypoints (e.g. autoplan).
   for (const top of fs.readdirSync(ROOT, { withFileTypes: true })) {
     if (!top.isDirectory() || top.name.startsWith('.') || top.name === 'node_modules' || top.name === 'test' || top.name === 'hosts') {
       continue;
@@ -546,7 +546,7 @@ const HOOK_ENTRYPOINTS = discoverHookEntrypoints();
 describe('hook entrypoint top-level await contract (#5199)', () => {
   test('discovers all Claude, Codex, and skill-local TypeScript hook entrypoints', () => {
     const rels = HOOK_ENTRYPOINTS.map((f) => path.relative(ROOT, f).replace(/\\/g, '/'));
-    expect(rels.length).toBeGreaterThanOrEqual(15);
+    expect(rels.length).toBeGreaterThanOrEqual(14);
     expect(rels).toContain('hosts/claude/hooks/destructive-guard-hook.ts');
     expect(rels).toContain('hosts/claude/hooks/freeze-precheck.ts');
     expect(rels).toContain('hosts/claude/hooks/auq-error-fallback-hook.ts');
@@ -555,7 +555,6 @@ describe('hook entrypoint top-level await contract (#5199)', () => {
     expect(rels).toContain('hosts/codex/hooks/codex-freeze-hook.ts');
     expect(rels).toContain('hosts/codex/hooks/codex-skill-contract-stop-hook.ts');
     expect(rels).toContain('hosts/codex/hooks/codex-skill-route-hook.ts');
-    expect(rels).toContain('plan-ceo-review/bin/mode-handoff-hook.ts');
   });
 
   test('every TypeScript hook entrypoint guards execution under if (import.meta.main) and top-level awaits async work', () => {

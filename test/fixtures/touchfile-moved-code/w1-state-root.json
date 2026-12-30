@@ -32,7 +32,6 @@
     },
     "hosts/claude/hooks/question-preference-hook.ts": {
       "e2e": [
-        "auto-decide-preserved"
       ],
       "llmJudge": []
     },

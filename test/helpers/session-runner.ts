@@ -278,8 +278,6 @@ export async function runSkillTest(options: {
   maxTurns?: number;
   /** Optional harness contract appended to the native system prompt. */
   appendSystemPrompt?: string;
-  /** Opt-in section completion reserve; describes the existing entry deadline. */
-  completionReserveMs?: number;
   /** Approval allowlist; does not restrict which tools the model can see. */
   allowedTools?: string[];
   /** Optional built-in tool availability. Omit to preserve the CLI defaults. */
@@ -340,24 +338,8 @@ export async function runSkillTest(options: {
 
   const deadline = startTime + timeout;
   const startedAt = new Date().toISOString();
-  let systemPrompt = options.appendSystemPrompt;
-  if (options.completionReserveMs !== undefined) {
-    const reserve = options.completionReserveMs;
-    if (!Number.isFinite(timeout) || timeout <= 0 || !Number.isFinite(reserve) || reserve <= 0 || reserve >= timeout) {
-      throw new Error('Section completion reserve must be positive and smaller than the existing work timeout');
-    }
-    if (!allowedTools.includes('Bash') || (options.tools !== undefined && !options.tools.includes('Bash'))) {
-      throw new Error('Section completion clock requires Bash in the declared tools and approval allowlist');
-    }
-    const notice = `Section completion clock (fixture contract):
-Runner entry UTC: ${new Date(startTime).toISOString()}
-Hard deadline UTC: ${new Date(deadline).toISOString()}
-Completion reserve starts UTC: ${new Date(deadline - reserve).toISOString()}
-Setup, CLI startup and API queueing consume this same window; it never resets.
-Before source Reads, use Bash to run exactly \`date -u +%Y-%m-%dT%H:%M:%SZ\`. After each saved checkpoint, compare the latest evidence capture's printed completedAt with the times above; run that clock read again only when no capture has completed since your last clock read. When remaining time is at most ${reserve / 1000} seconds, prioritize the remaining required completion outputs and verification. No required content or gate may be skipped. If the clock read fails, report timing unavailable; do not invent remaining time or restart the deadline.`;
-    systemPrompt = systemPrompt ? `${systemPrompt}\n\n${notice}` : notice;
-  }
-  if (resolveEvalHost() === 'codex') return (await import('./codex-host-runner')).runCodexHostSkillTest({ ...options, appendSystemPrompt: systemPrompt, completionReserveMs: undefined });
+  const systemPrompt = options.appendSystemPrompt;
+  if (resolveEvalHost() === 'codex') return (await import('./codex-host-runner')).runCodexHostSkillTest({ ...options, appendSystemPrompt: systemPrompt });
 
   // Set up per-run log directory if runId is provided
   let runDir: string | null = null;

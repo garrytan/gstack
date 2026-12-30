@@ -3,9 +3,10 @@
  * reruns once at the same head; a pass is GREEN with a flaky annotation and a
  * flake record, a second failure stays red. Every case here goes through the
  * real `--report` and `--rerun-plan` CLI paths the workflow runs, on a trimmed
- * capture of run 39293281037 written below (plan-ceo-finding-floor timed out in
+ * capture of run 39293281037 written below (a finding-floor case timed out in
  * attempt 1 and passed on `gh run rerun --failed` attempt 2; slice 6 renumbered
- * to 1, the JUnit failure message cut to its first two lines).
+ * to 1, the JUnit failure message cut to its first two lines, the case renamed
+ * from the retired plan-ceo-finding-floor to a gate case that still runs).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -20,13 +21,13 @@ import { buildTrainRecord } from '../crew/scripts/train-gate';
 import { classifyGate } from '../crew/lib/ship-queue-train-verdict';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const CASE = 'plan-ceo-finding-floor';
-const SHARD = 'test/skill-e2e-plan-ceo-finding-floor.test.ts';
+const CASE = 'plan-mode-no-op';
+const SHARD = 'test/skill-e2e-plan-mode-no-op.test.ts';
 const FAIL = 'paid-slice-1-a1';
 const PASS = 'paid-slice-1-a2';
 
 const selection = { e2e: [CASE], judges: [] };
-const budget = { timeoutMs: 1020000, source: 'registered', policyId: 'skill-e2e-plan-ceo-finding-floor-existing-retry-v1' };
+const budget = { timeoutMs: 1320000, source: 'registered', policyId: 'skill-e2e-plan-mode-no-op-existing-retry-v1' };
 const MANIFEST = { version: 1, tier: 'gate', evalsAll: false, sliceCount: 1, selectionReason: 'trimmed replay of run 39293281037 (slice 6 -> 1)', profile: 'pr', selection,
   prCoverage: { mode: 'dependents', e2e: [CASE], judges: [], deferred: [], unknownFiles: [], unknownFileLabels: [], directCases: [], derivedFiles: [], noConsumerFiles: [],
     deferredPromptFiles: [], missingCoverage: [], needsFullValidation: false, reasons: [] },
@@ -35,8 +36,8 @@ const MANIFEST = { version: 1, tier: 'gate', evalsAll: false, sliceCount: 1, sel
 const junit = (failure: string | null, seconds: string) => `<?xml version="1.0" encoding="UTF-8"?>
 <testsuites name="bun test" tests="1" assertions="0" failures="${failure ? 1 : 0}" skipped="0" time="${seconds}">
   <testsuite name="${SHARD}" file="${SHARD}" tests="1" assertions="0" failures="${failure ? 1 : 0}" skipped="0" time="${seconds}">
-    <testsuite name="/plan-ceo-review AskUserQuestion floor (gate)" file="${SHARD}" line="15" tests="1" assertions="0" failures="${failure ? 1 : 0}" skipped="0" time="${seconds}">
-      <testcase name="seeded forcing finding causes the agent to fire at least one AskUserQuestion" classname="/plan-ceo-review AskUserQuestion floor (gate)" time="${seconds}" file="${SHARD}" line="17" assertions="0"${failure
+    <testsuite name="plan-mode no-op (gate)" file="${SHARD}" line="15" tests="1" assertions="0" failures="${failure ? 1 : 0}" skipped="0" time="${seconds}">
+      <testcase name="seeded forcing finding causes the agent to fire at least one AskUserQuestion" classname="plan-mode no-op (gate)" time="${seconds}" file="${SHARD}" line="17" assertions="0"${failure
         ? `>\n        <failure type="Error" message="${failure}" />\n      </testcase>` : ' />'}
     </testsuite>
   </testsuite>
@@ -65,7 +66,7 @@ afterAll(() => { fs.rmSync(base, { recursive: true, force: true }); });
 type Placement = { from: string; to: string; attempt: number; edit?: (slice: any) => void };
 function place(dir: string, p: Placement, extra: Record<string, unknown> = {}) {
   const capture = CAPTURE[p.from]!;
-  const shard = path.join(dir, p.to, 'shards', 'skill-e2e-plan-ceo-finding-floor');
+  const shard = path.join(dir, p.to, 'shards', 'skill-e2e-plan-mode-no-op');
   fs.mkdirSync(shard, { recursive: true });
   fs.writeFileSync(path.join(shard, 'junit.xml'), capture.junit);
   fs.writeFileSync(path.join(shard, 'session-ledger.jsonl'), JSON.stringify(capture.ledger) + '\n');

@@ -55,7 +55,7 @@ describe('.gitattributes eol rules (#3110)', () => {
   test('the nested executables named in #3110 are covered', () => {
     const named = [
       'autoplan/bin/phase-publication-hook',
-      'plan-ceo-review/bin/mode-handoff-hook',
+      'hosts/claude/hooks/question-log-hook',
       'hosts/claude/hooks/timeline-stop-hook',
       'browse/bin/remote-slug',
       'scripts/app/gstack-browser',

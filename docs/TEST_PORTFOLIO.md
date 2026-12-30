@@ -35,7 +35,6 @@ never a new per-incident file; `test/test-of-test-ratchet.test.ts` enforces this
 
 | Detector | Owner test |
 | --- | --- |
-| `hasStaleFillRaceFinding` | `test/ceo-section-loading-fixture.test.ts` |
 | `generateModelOverlay` / `resolveModel` (overlay phrases) | `test/model-overlays.test.ts` |
 | Autoplan phase completion (`autoplanPhaseCompletions`) | `test/autoplan-phase-observer.test.ts` |
 | `findNativeAutoDecision` and auto-decision state | `test/native-auto-decide.test.ts` |
@@ -43,7 +42,6 @@ never a new per-incident file; `test/test-of-test-ratchet.test.ts` enforces this
 | `engStep0Boundary` / `engSetupAUQ` / `engFirstReviewAUQ` | `test/eng-first-review.test.ts` |
 | `hasNativePlanTerminal` (completion and hand-off) | `test/plan-count-completion.test.ts` |
 | `createPlanCountPermissionGuard` | `test/plan-count-file-permission.test.ts` |
-| CEO mode option parsing (`ceo-mode-option`) | `test/ceo-mode-option.test.ts` |
 | Plan scope selection (`plan-scope-selection`) | `test/plan-scope-selection.test.ts` |
 | `planCountPrerequisitePick` | `test/plan-count-prerequisite.test.ts` |
 
@@ -218,9 +216,7 @@ test/eng-test-plan-edit-approval.test.ts
 
 The quoted-frame selector was folded into `test/plan-count-file-permission.test.ts` in the 2026-09 audit.
 
-The live pair is
-`test/skill-e2e-auq-consistency.test.ts` and
-`test/skill-e2e-auq-verbose-vs-carved-ab.test.ts`, using the default three
+The live pair was `skill-e2e-auq-consistency` and `skill-e2e-auq-verbose-vs-carved-ab` (both deleted since), using the default three
 consistency samples plus the two A/B captures.
 
 These are separate comparisons; do not add their percentages or call them a
@@ -284,9 +280,22 @@ behavioral acceptance follows its separate freshness contract.
 `plan-eng-review` runs it over a plan, and `journey-plan-eng` checks that an architecture-review request
 reaches it. The cases for what it no longer does were deleted with the old workflow: the coverage diagram
 (`plan-eng-coverage-audit`), the QA test-plan file (`plan-eng-review-artifact`), the report in the plan
-(`plan-review-report`, still covered by the CEO, design and DX review cases), one question per finding
+(`plan-review-report`, still covered by the design and DX review cases), one question per finding
 (`plan-eng-multi-finding-batching`), shared-code advice (`shared-libs-plan-callers`) and the data-model
 tradeoff bullet (`planning-wave-schema`).
+
+## Paid cases of /plan-ceo-review
+
+`/plan-ceo-review` is one page that asks whether a plan is the right thing to build and changes the plan to
+match. Three paid cases run it: `plan-ceo-review` and `plan-ceo-review-expansion-energy` run the page over a
+plan, and `plan-ceo-review-prosons-cadence` checks how it asks. The cases for what it no longer does were deleted with the old workflow: the four modes
+(`plan-ceo-mode-routing`, `plan-ceo-review-selective`, `plan-ceo-review-format-mode`, `auto-decide-preserved`),
+the approaches menu (`plan-ceo-review-format-approach`), the eleven sections (`plan-ceo-section-loading`), one
+question per finding or idea (`plan-ceo-finding-floor`, `plan-ceo-split-overflow`), its plan-mode handshake
+(`plan-ceo-review-plan-mode`; `plan-mode-no-op` keeps the shared one) and two comparisons of its long and carved text
+(`auq-consistency`, `auq-verbose-vs-carved-ab`). The question format gate `auq-format-gate` now runs on
+`/plan-design-review`. `outside-plan-disabled-no-fallback` went too: no page runs the shared outside plan
+review any more, so there is nothing to switch off.
 
 ## Remaining work, not claimed savings
 

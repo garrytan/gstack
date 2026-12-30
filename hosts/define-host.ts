@@ -30,7 +30,6 @@ export const CROSS_MODEL_RESOLVERS: string[] = [
   'DESIGN_OUTSIDE_VOICES',  // design.ts — selected outside provider
   'ADVERSARIAL_STEP',       // review.ts — adversarial outside review
   'CODEX_SECOND_OPINION',   // review.ts — legacy token, selected provider
-  'CODEX_PLAN_REVIEW',      // review.ts — legacy token, selected provider
 ];
 
 /**

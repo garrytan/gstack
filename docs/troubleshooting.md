@@ -941,8 +941,7 @@ Bun first.
 
 **On Windows (Git Bash), from 1.91.31: a false positive.** If every
 TypeScript hook fails with `bun could not bundle the TypeScript entry` (the
-question-log, question-preference, auq-error-fallback and timeline-stop hooks,
-`/plan-ceo-review`'s mode-handoff hook),
+question-log, question-preference, auq-error-fallback and timeline-stop hooks),
 your hooks are fine. Git Bash handed Bun its paths as `C:/…` while the checker
 looked them up as `/c/…` (#3088, #3100); the checker on main reads both
 spellings. The same Git Bash spelling made `/gstack-upgrade` stop with
@@ -960,8 +959,8 @@ refusal line, and later auto-updates go through.
 **Meaning, everywhere else.** Claude Code runs gstack's hook shims through
 `/bin/sh`, and a hook that does not parse exits 2, which blocks the tool call
 it guards in every session. Setup parse-checks every hook it registers and
-every hook a skill's frontmatter runs (`/autoplan`, `/careful`, `/freeze`,
-`/guard` and `/plan-ceo-review`): the shim, the gstack shell
+every hook a skill's frontmatter runs (`/autoplan`, `/careful`, `/freeze`
+and `/guard`): the shim, the gstack shell
 helpers it sources (such as `careful/bin/hook-extract.sh` and
 `bin/gstack-state-root.sh`), and the TypeScript it runs with its local imports.
 A merge conflict marker line in any of those files fails as `unresolved merge
@@ -2581,33 +2580,6 @@ gstack-config set codex_reviews disabled
 or `CODEX_MODE: disabled`, and /gstack-ship and /review show the outside review as not run.
 
 ---
-
-<a id="outside-voice-unavailable"></a>
-### `Outside voice unavailable: <cause>. Fix: <fix>. Continuing to ... (OUTSIDE_VOICE_UNAVAILABLE)`
-
-**Meaning.** `/plan-ceo-review` ran
-without a second opinion. The outside provider (Codex, or Claude Code under the
-Codex host) did not run or failed, and the native fallback could not supply a
-bounded review either. That fallback dispatches the built-in Plan subagent in
-the background next to a five-minute background timer, and stops whichever is
-still running when the other ends. The cause names which part was missing:
-`Plan agent type not offered`, `TaskStop not offered`, `background tasks
-unavailable`, `no complete report within five minutes`, or a failed status.
-The review-log row carries the same cause as `unavailable_reason`. Claude Code
-2.1.277 removed the TaskOutput tool the fallback used before, so on older
-gstack every native fallback on current Claude Code ended here.
-
-**What is kept.** The native plan review itself is complete. The row is
-recorded with `status: unavailable`, never as a clean review; a late or partial
-reviewer result is not counted.
-
-**Fix.** Repair the provider the line names: install it, or run `codex login`
-(in your terminal or Git Bash). For the native fallback, run Claude Code 2.1.277
-or later with background tasks enabled (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`
-unset, not in bare mode). Then re-run the review.
-
-**Expected result.** An `OUTSIDE VOICE (...)` report, or `CODEX SAYS (plan
-review — outside voice)` when the provider runs.
 
 ## /gstack-ship and /review
 

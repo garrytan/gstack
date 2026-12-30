@@ -14,7 +14,7 @@
  * Brain-aware planning (T4 / v1.48 plan): adds two resolvers powered by
  * the bin/gstack-brain-cache CLI and scripts/brain-cache-spec.ts. The new
  * resolvers fire only for the 3 planning skills registered in
- * SKILL_DIGEST_SUBSETS (office-hours, plan-ceo-review, plan-design-review).
+ * SKILL_DIGEST_SUBSETS (office-hours, plan-design-review).
  */
 import type { TemplateContext } from './types';
 import {
@@ -38,7 +38,6 @@ interface SkillSaveMeta {
 
 const skillSaveMap: Record<string, SkillSaveMeta> = {
   'office-hours':         { slugPrefix: 'office-hours',    title: 'Office Hours',    tag: 'design-doc' },
-  'plan-ceo-review':      { slugPrefix: 'ceo-plans',       title: 'CEO Plan',        tag: 'ceo-plan' },
   'plan-design-review':   { slugPrefix: 'design-reviews',  title: 'Design Review',   tag: 'design-review' },
   'design-consultation':  { slugPrefix: 'design-systems',  title: 'Design System',   tag: 'design-system' },
 };
@@ -183,12 +182,10 @@ export function generateBrainCacheRefresh(ctx: TemplateContext): string {
   const binDir = ctx.paths.binDir;
   return `## Brain Cache Background Refresh
 
-${ctx.skillName === 'plan-ceo-review' ? `After the exit gate passes, start this nonblocking refresh before telemetry.
-Then return to the finalization instructions below; the user need not wait for
-the refresh process.` : `After the skill's work completes (and telemetry has logged), kick a
+After the skill's work completes (and telemetry has logged), kick a
 background refresh of any cache digest that's getting close to its TTL.
 This is non-blocking — the user doesn't wait. Next invocation benefits
-from the warm cache.`}
+from the warm cache.
 
 \`\`\`bash
 SLUG=$(${binDir}/gstack-slug --get SLUG 2>/dev/null) || true

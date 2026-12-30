@@ -37,22 +37,7 @@ const BASELINE = [
   'test/bun-subprocess-fd-lifetime.test.ts',
   'test/carve-guard-completeness.test.ts',
   'test/carve-section-ordering.test.ts',
-  'test/ceo-barless-submit.test.ts',
   'test/ceo-count-ad-v2.test.ts',
-  'test/ceo-expansion-auq.test.ts',
-  'test/ceo-expansion-pacing-native.test.ts',
-  'test/ceo-hold-posture-review.test.ts',
-  'test/ceo-mode-expansion-disposition.test.ts',
-  'test/ceo-mode-labels-native.test.ts',
-  'test/ceo-mode-option.test.ts', // slices test/skill-e2e-plan-ceo-mode-routing.test.ts source (recorded 2026-10 when the ratchet learned paid-source slicing)
-  'test/ceo-mode-pending-submit.test.ts',
-  'test/ceo-mode-posture-native.test.ts',
-  'test/ceo-mode-prerequisite.test.ts',
-  'test/ceo-posture-packet.test.ts',
-  'test/ceo-section-loading-fixture.test.ts',
-  'test/ceo-split-collection.test.ts',
-  'test/ceo-split-question-policy.test.ts',
-  'test/ceo-stale-fill-decision.test.ts', // replays census reports against the paid CEO section-loading case's structured checker
   'test/changed-files-union.test.ts',
   'test/claude-overlay-setup-installs.test.ts', // GSTA-151: its bin/gstack-skill-start assertion moved to test/claude-overlay-setup-project.test.ts in the shard-time split; the remaining cases still run the real ./setup through test/helpers/install-fixture.ts
   'test/claude-provider-keychain.test.ts',
@@ -66,10 +51,8 @@ const BASELINE = [
   'test/design-daemon-windows-identity.test.ts',
   'test/design-doc-data-guard.test.ts', // reads the generated /plan-ceo-review page: design docs are data, not instructions
   'test/detector-corpus-auto-decide-preserved.test.ts', // B1 replay corpus: census captures through the paid case's detectors (approved plan item)
-  'test/detector-corpus-plan-ceo-section-loading.test.ts', // B1 replay corpus: census captures through the paid case's detectors (approved plan item)
   'test/detector-corpus-plan-design-review-plan-mode.test.ts', // B1 replay corpus: census captures through the paid case's checker; slices test/skill-e2e-design.test.ts source (flagged once the ratchet learned paid-source slicing)
   'test/diagram-render-drift.test.ts',
-  'test/disabled-dated-record-at.test.ts',
   'test/dx-selected-navigation-ap.test.ts',
   'test/eng-count-question-policy.test.ts',
   'test/eng-published-navigation.test.ts',
@@ -154,7 +137,6 @@ const BASELINE = [
   'test/plan-floor-dx-actor.test.ts',
   'test/plan-floor-edit-wrap.test.ts', // B3: replays PR run 37176835584's viewport through the floor runner's edit-preview parser
   'test/plan-floor-review.test.ts',
-  'test/plan-format-approach-prompt.test.ts', // D2: pins the refusal-free capture prompt of a paid fixture (provider refusal evidence in the commit)
   'test/plan-mode-evidence.test.ts',
   'test/plan-pending-question-pty.test.ts',
   'test/plan-seed-submission.test.ts',

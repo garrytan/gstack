@@ -9,7 +9,7 @@
  *
  * We assert on the GENERATED section output: gated resolver content is present and
  * no placeholder is left unresolved. That can only be true if the parent ctx
- * (skillName=plan-ceo-review) drove the resolve.
+ * (skillName=plan-design-review) drove the resolve.
  */
 
 import { describe, test, expect } from 'bun:test';
@@ -17,7 +17,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const SECTIONS = path.join(ROOT, 'plan-ceo-review', 'sections');
+const SECTIONS = path.join(ROOT, 'plan-design-review', 'sections');
 
 function readSection(file: string): string {
   return fs.readFileSync(path.join(SECTIONS, file), 'utf-8');
@@ -34,7 +34,6 @@ describe('section TemplateContext parity (skillName pinned to parent)', () => {
 
   test('the review section rendered the parts gated on its parent skill', () => {
     const content = readSection('review-sections.md');
-    expect(content).toContain('**Integrate reviewer findings:**');
-    expect(content).toContain('gstack-tasks add --phase ceo-review');
+    expect(content).toContain('gstack-tasks add --phase design-review');
   });
 });

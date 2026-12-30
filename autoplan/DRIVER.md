@@ -16,7 +16,7 @@ Before you design something that may already exist, look for it. Write a draft t
 
 ## The default run
 
-1. **Write the plan, once.** Research first (above). Then think it through yourself, with no subagent. Is this the right problem, and what already exists? Think years ahead: what outcome would matter 10x more to this person, and what would it take? Put the best one under `## Big decisions` as `Bigger outcome (recommended off): <what, what it takes>`, or say none is worth it. Then plan the smallest version that does everything they asked for. What can fail, which tests prove it, and what will people or developers see? It carries `## ELI5` (5 to 10 plain sentences), `## Before → after`, `## Why it matters`, `## What caused this work`, `## Big decisions`, one `## Implementation plan`, one `## Review record`, and these four sections, which the approval step always shows:
+1. **Write the plan, once.** Research first (above). Then follow "The right thing to build" below, yourself, with no subagent. Think years ahead: what outcome would matter 10x more to this person, and what would it take? Put the best one under `## Big decisions` as `Bigger outcome (recommended off): <what, what it takes>`, or say none is worth it. Then plan the smallest version that does everything they asked for. What can fail, which tests prove it, and what will people or developers see? It carries `## ELI5` (5 to 10 plain sentences), `## Before → after`, `## Why it matters`, `## What caused this work`, `## Big decisions`, one `## Implementation plan`, one `## Review record`, and these four sections, which the approval step always shows:
 
 ```markdown
 ### Alternatives
@@ -36,6 +36,20 @@ Before you design something that may already exist, look for it. Write a draft t
 6. **`export`**, then `gstack-artifact validate <dir>/run.json`, then build. The read writes no review row, so nothing later takes it for a code review.
 
 **First versions** (a `### Day one` section or `--first-version`): the plan quotes the owner under `### Owner's words`, one bullet each, `- <who>, <when>: "<words>" → does it | choice[; size: <n>][; leave out: <reason>] | ruled out <date>: "<ruling>"` (`<date>` cites the one recorded owner reply by its id, its time `YYYY-MM-DD HH:MMZ`, or its day when it was his only reply that day; the ruling stands against a reviewer only when that reply holds it, otherwise the gate asks him, recommending it); the gate letters each quote this version doesn't fully do and every cut, the five day-one rows cite `owner words <n>`, and the delivered build clears `gstack-first-use` from the install link the owner will use, with one real task finished and no local copy standing in, before he is asked to try it ([docs/first-use-check.md](../docs/first-use-check.md)); a brand-new app first proves a working slice for at most $250 and 3 threads before a big multi-thread build. **On any plan**, write something the owner asked for that the plan leaves out as `- Asked for: <what>[; size: <n>][; leave out: <reason>]` under `### What it won't do yet` (or cite `owner words <n>` in the cut): the gate makes it its own lettered choice, recommending the build unless the line gives a reason, and the captain brief refuses a gate that misses one.
+
+## The right thing to build
+
+**First find out whether this is the right thing to build,** from the code, the data, the logs, the docs and the git history:
+
+- **What is really behind the request?** Follow what they noticed to its cause. The request may fix the place where it shows, not where it comes from.
+- **What already does it?** Search for the behaviour, not the name, in this project and in the services and libraries it uses. A setting people can already turn that moves the same result counts too. If something does it, tell them, and use or extend it instead of building a second one.
+- **Would a much smaller change be enough?**
+- **Who loses something that works today?** List what the code accepts and does now in the place you change: every form of input, setting, file and command, and what people were promised. Say what happens to each.
+- **Which rare cases slip past?** Follow each kind that passes through, and each step that can fail or stop halfway, to the end.
+
+**What you find changes the plan, not only the notes.** People often answer just "do it", so what you recommend has to be right when they do. If the request, taken word for word, would take away something that works, do harm in a rare case or build a second copy, then plan the version that doesn't, and offer the word-for-word version as the other choice, with what it costs. A harm you list as a risk while your own steps still cause it isn't handled. That also goes for a fault in the existing code that your change builds on.
+
+Where the plan differs from the words of the request, make it the first entry under `## Big decisions`, with the word-for-word version as the other option. Then go through your picks once more: if one option breaks something people do today, or lets a harm you found happen, and another option avoids that, the other one is your pick, even when the request says otherwise or it takes a few more lines.
 
 ## When a person asks for more reviewers
 

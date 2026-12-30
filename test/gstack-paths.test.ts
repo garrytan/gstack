@@ -230,63 +230,6 @@ describe('gstack-paths --get', () => {
   });
 });
 
-describe('CEO plan persistence uses the selected state root', () => {
-  for (const source of ['SKILL.md.tmpl', 'SKILL.md']) {
-    for (const route of ['explicit', 'plugin', 'home'] as const) {
-      test(`${source}: saved plan is discovered only in ${route} state across shells`, () => {
-        const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'ceo-state-path-'));
-        try {
-          const home = path.join(temporary, 'home');
-          const explicit = path.join(temporary, "explicit state's directory");
-          const plugin = path.join(temporary, 'plugin state');
-          const selected = route === 'explicit' ? explicit : route === 'plugin' ? plugin : path.join(home, '.gstack');
-          const expected = path.join(selected, 'projects', 'ceo-state-fixture', 'ceo-plans');
-          fs.mkdirSync(home);
-          const ceoSource = source === 'SKILL.md.tmpl' ? 'sections/review-sections.md.tmpl' : 'sections/review-sections.md';
-          const document = fs.readFileSync(path.join(ROOT, 'plan-ceo-review', ceoSource), 'utf8');
-          // Only the directory-preparation commands precede the plan-format fence.
-          // Later review-loop Bash blocks are outside this path-resolution contract.
-          const section = document.split('### 0H. Persist CEO Plan')[1]!.split('\n```markdown\n')[0]!;
-          // Execute the shipped commands with only their installation paths
-          // rebound, as the hermetic skill runtime does. No copied save logic.
-          const blocks = [...section.matchAll(/```bash\n([\s\S]*?)```/g)].map(match => match[1]!
-            .replaceAll('~/.claude/skills/gstack/bin/gstack-slug', 'bash "$GSTACK_TEST_BIN/gstack-slug"')
-            .replaceAll('~/.claude/skills/gstack/bin/gstack-paths', 'bash "$GSTACK_TEST_BIN/gstack-paths"'));
-          expect(blocks).toHaveLength(1);
-          const result = spawnSync('bash', ['-c', ['set -eu', ...blocks,
-            'test -d "$EXPECTED_CEO_PLANS"',
-            'printf "\\nCEO_STATE_VERIFIED\\n"',
-          ].join('\n')], {
-            cwd: temporary,
-            env: { PATH: process.env.PATH, USERPROFILE: '', HOME: home,
-              GSTACK_TEST_BIN: path.join(ROOT, 'bin'), GSTACK_PROJECT_SLUG: 'ceo-state-fixture',
-              GSTACK_HOME: route === 'explicit' ? explicit : '',
-              CLAUDE_PLUGIN_DATA: route === 'home' ? '' : plugin,
-              CLAUDE_PLUGIN_ROOT: route === 'home' ? '' : '/plugins/gstack',
-              TMPDIR: path.join(temporary, 'tmp'), EXPECTED_CEO_PLANS: expected },
-            encoding: 'utf8', timeout: 10_000,
-          });
-          expect(result.error).toBeUndefined();
-          expect(result.status).toBe(0);
-          expect(result.stdout).toContain('CEO_STATE_VERIFIED');
-          expect(fs.statSync(expected).isDirectory()).toBe(true);
-          const printed = result.stdout.split('\n').find(line => line.startsWith('CEO_PLANS='))?.slice('CEO_PLANS='.length);
-          expect(printed).toBeDefined();
-          // A later tool receives the printed absolute path, not shell-local
-          // CEO_PLANS. No executable archive example relies on that variable.
-          const later = spawnSync('bash', ['-c', 'test "$1" = "$EXPECTED_CEO_PLANS" && test -d "$1"', 'sh', printed!], {
-            env: { PATH: process.env.PATH, EXPECTED_CEO_PLANS: expected }, encoding: 'utf8', timeout: 10_000,
-          });
-          expect(later.error).toBeUndefined();
-          expect(later.status).toBe(0);
-          if (route !== 'home') expect(fs.existsSync(path.join(home, '.gstack', 'projects', 'ceo-state-fixture', 'ceo-plans'))).toBe(false);
-          if (route === 'explicit') expect(fs.existsSync(path.join(plugin, 'projects', 'ceo-state-fixture', 'ceo-plans'))).toBe(false);
-        } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
-      });
-    }
-  }
-});
-
 describe('gstack-paths state-root contract (W1)', () => {
   const DOC = 'https://github.com/garrytan/gstack/blob/main/docs/state-root.md';
   function runRaw(args: string[], env: Record<string, string>, bin = BIN) {

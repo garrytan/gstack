@@ -236,7 +236,7 @@ describe('PR-lane shard wall (I5)', () => {
 
   test('no planned gate shard has a recorded wall over 600 s (committed seed and the last gate census)', () => {
     const keys = gateKeys();
-    expect(keys.length).toBeGreaterThan(30);
+    expect(keys.length).toBeGreaterThan(25);
     expect(shardDurationViolations(keys, loadPaidTestDurations(ROOT, 'gate'))).toEqual([]);
     expect(shardDurationViolations(keys, census)).toEqual([]);
   });
@@ -285,7 +285,7 @@ describe('case-sharded files', () => {
     const pattern = new RegExp(caseTestNamePattern(['plan-design-review-plan-mode']));
     expect(pattern.test('Plan Design Review E2E plan-design-review-plan-mode')).toBe(true);
     expect(pattern.test('Plan Design Review E2E plan-design-review-plan-mode-smoke')).toBe(false);
-    expect(new RegExp(caseTestNamePattern(['plan-ceo-review-plan-mode'])).test(`Plan CEO plan mode ${CASE_TEST_NAMES['plan-ceo-review-plan-mode']}`)).toBe(true);
+    expect(new RegExp(caseTestNamePattern(['auq-format-gate'])).test(`AskUserQuestion format compliance (gate) ${CASE_TEST_NAMES['auq-format-gate']}`)).toBe(true);
     const key = 'test/skill-e2e-plan.test.ts#plan-ceo-review';
     expect(shardSlug([key])).toBe('skill-e2e-plan--plan-ceo-review');
     expect(shardSlug([key])).not.toBe(shardSlug(['test/skill-e2e-plan.test.ts#plan-eng-review']));
@@ -776,7 +776,7 @@ console.log("Ran 1 tests across 1 files. [1ms]"); process.exit(${fail ? 1 : 0});
       { name: 'plain helper', classname: '', outcome: 'skipped', timeMs: 0 },
     ]);
     expect(caseIdForTestName('review-sql-injection')).toBe('review-sql-injection');
-    expect(caseIdForTestName(CASE_TEST_NAMES['plan-ceo-review-plan-mode']!)).toBe('plan-ceo-review-plan-mode');
+    expect(caseIdForTestName(CASE_TEST_NAMES['auq-format-gate']!)).toBe('auq-format-gate');
     expect(caseIdForTestName('plain helper')).toBeNull();
   });
 
@@ -800,7 +800,6 @@ console.log("Ran 1 tests across 1 files. [1ms]"); process.exit(${fail ? 1 : 0});
     }
     expect(unresolved).toEqual([]);
     expect(caseSelection('plan-mode-no-op')).toEqual({ file: 'test/skill-e2e-plan-mode-no-op.test.ts', mode: 'file', reason: 'the whole file (it registers no other case)' });
-    expect(caseSelection('plan-ceo-split-overflow').file).toBe('test/skill-e2e-plan-ceo-split-overflow.test.ts');
     expect(caseSelection('review-sql-injection')).toMatchObject({ file: 'test/skill-e2e-review.test.ts', mode: 'name' });
     // A single-case file runs whole even when a session option carries the case id (testName: 'office-hours-section-loading').
     expect(caseSelection('office-hours-section-loading')).toMatchObject({ file: 'test/skill-e2e-office-hours-section-loading.test.ts', mode: 'file' });

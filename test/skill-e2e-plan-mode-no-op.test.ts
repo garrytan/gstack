@@ -15,25 +15,18 @@
  * runner, same outcome contract — just `inPlanMode: false`.
  *
  * Coverage grew with the scope-gate bypass (plan-mode auto-select B):
- *  - plan-ceo-review: original preamble-misfire regression.
  *  - plan-design-review: the bypass must NOT fire outside
  *    plan mode (scopeGateAutoSelectObserved stays false), and when the run
  *    ends in 'asked', the question that fired must be the scope gate itself
  *    (outside plan mode with no named target, the gate is the FIRST
  *    question by contract). (plan-eng-review had the same two checks; they
  *    retired with that skill, GST-1698.)
- *  - plan-ceo-review reviews a pasted plan. Without one it reviews the
- *    checkout's branch diff, so its work before the first question (the
- *    pre-review audit and landscape searches) grew with whatever PR the gate
- *    ran on: on a 1,900-line PR it timed out at 300s in 3 of 10 measured
- *    trials while still researching that diff. A fixed small plan keeps the
- *    work the same on every branch.
  *  - named-target case: a pasted draft (initialPlanContent) IS an
  *    explicitly-named target, so the gate must NOT ask — and the review
  *    must actually consume the pasted content.
  *
- * Cost note: 6 sequential PTY runs (~3-5 min each) in the gate lane, up
- * from 1 pre-bypass. Selected only when plan-ceo/eng/design or the runner
+ * Cost note: 2 sequential PTY runs (~3-5 min each) in the gate lane, up
+ * from 1 pre-bypass. Selected only when plan-design-review or the runner
  * change (see 'plan-mode-no-op' in touchfiles.ts).
  */
 
@@ -64,18 +57,8 @@ weekly export emails. One new component, one route, one test file.
 - test/${SEED_TOKEN}.test.tsx (new)
 `;
 
-const CEO_PLAN = `
-# Plan: weekly digest email
-
-## Scope
-Send each workspace owner a weekly digest email listing the tasks closed
-that week. One scheduled job, one email template, one opt-out toggle in
-settings.
-`;
-
 describeE2E('plan-mode-info no-op outside plan mode (gate regression)', () => {
-  for (const skillName of ['plan-ceo-review', 'plan-design-review'] as const) {
-    const hasScopeGate = skillName === 'plan-design-review';
+  for (const skillName of ['plan-design-review'] as const) {
     test(`${skillName} reaches a terminal outcome outside plan mode`, async () => {
       const obs = await runPlanSkillObservation({
         skillName,
@@ -91,10 +74,8 @@ describeE2E('plan-mode-info no-op outside plan mode (gate regression)', () => {
         // renders as a lettered menu, so a judge 'waiting' verdict on a
         // spinner-only frame must not end the run as 'asked' before that
         // menu has rendered.
-        ...(hasScopeGate
-          ? { extraArgs: ['--disallowedTools', 'AskUserQuestion'], requireProseEvidence: true }
-          : {}),
-        ...(skillName === 'plan-ceo-review' ? { initialPlanContent: CEO_PLAN } : {}),
+        extraArgs: ['--disallowedTools', 'AskUserQuestion'],
+        requireProseEvidence: true,
       });
 
       if (obs.outcome === 'silent_write' || obs.outcome === 'exited' || obs.outcome === 'timeout') {
@@ -112,31 +93,29 @@ describeE2E('plan-mode-info no-op outside plan mode (gate regression)', () => {
       // section is leaking outside plan mode.
       expect(obs.evidence).not.toContain(PLAN_MODE_REMINDER);
 
-      if (hasScopeGate) {
-        // Scope-gate bypass must not misfire: no auto-select announcement
-        // outside plan mode.
-        expect(obs.scopeGateAutoSelectObserved ?? false).toBe(false);
-        // UNCONDITIONAL: outside plan mode with no named target, the gate is
-        // a hard STOP before any tool call, so the gate question must have
-        // rendered no matter which terminal outcome fired. Gating this on
-        // outcome === 'asked' would let a silent-bypass run that reaches
-        // plan_ready (isPlanReadyVisible also matches common prose) sail
-        // through — the exact regression this test exists to catch.
-        //
-        // Throw WITH the evidence tail instead of a bare expect: this member
-        // (plan-design-review especially) intermittently fails ONLY this
-        // check on unchanged code (PR #2593 rounds 3/11/rerun, passing
-        // rounds 5/6), and a bare Expected-true/Received-false in CI logs is
-        // undiagnosable — we can't tell a detector-sensitivity miss (render
-        // shape scrolled/rephrased) from a real silent bypass without seeing
-        // what the screen held.
-        if (!(obs.scopeGateQuestionObserved ?? false)) {
-          throw new Error(
-            `scope-gate question NOT observed (${skillName}): outcome=${obs.outcome}\n` +
-              `elapsed: ${obs.elapsedMs}ms\n` +
-              `--- evidence (last 2KB visible) ---\n${obs.evidence}`,
-          );
-        }
+      // Scope-gate bypass must not misfire: no auto-select announcement
+      // outside plan mode.
+      expect(obs.scopeGateAutoSelectObserved ?? false).toBe(false);
+      // UNCONDITIONAL: outside plan mode with no named target, the gate is
+      // a hard STOP before any tool call, so the gate question must have
+      // rendered no matter which terminal outcome fired. Gating this on
+      // outcome === 'asked' would let a silent-bypass run that reaches
+      // plan_ready (isPlanReadyVisible also matches common prose) sail
+      // through — the exact regression this test exists to catch.
+      //
+      // Throw WITH the evidence tail instead of a bare expect: this member
+      // (plan-design-review especially) intermittently fails ONLY this
+      // check on unchanged code (PR #2593 rounds 3/11/rerun, passing
+      // rounds 5/6), and a bare Expected-true/Received-false in CI logs is
+      // undiagnosable — we can't tell a detector-sensitivity miss (render
+      // shape scrolled/rephrased) from a real silent bypass without seeing
+      // what the screen held.
+      if (!(obs.scopeGateQuestionObserved ?? false)) {
+        throw new Error(
+          `scope-gate question NOT observed (${skillName}): outcome=${obs.outcome}\n` +
+            `elapsed: ${obs.elapsedMs}ms\n` +
+            `--- evidence (last 2KB visible) ---\n${obs.evidence}`,
+        );
       }
     }, CAPTURE_LONG_MS);
   }
