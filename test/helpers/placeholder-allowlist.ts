@@ -52,8 +52,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<issue-number>': { grammar: /^[0-9]*$/, what: 'filed issue number, or empty when none was filed' },
   '<check-number>': { grammar: NUM, what: 'canary check number' },
   '<cap-usd>': { grammar: NUMBER, what: 'spend cap in USD' },
-  '<DIFF_BASE>': { grammar: /^[0-9a-f]{7,64}$/, what: 'commit printed by gstack-gate-diff' },
-  '<prompt-file>': { grammar: PATH, what: 'path of a prompt that /review ships or a private file it wrote' },
   '<VARIANT>': { grammar: /^[A-Z]$/, what: 'variant letter' },
   '<SCREEN>': { grammar: ID, what: 'screen name slug' },
   '<screen-name>': { grammar: ID, what: 'screen name slug' },
