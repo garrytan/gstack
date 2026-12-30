@@ -1,8 +1,9 @@
 /**
- * Rails autoloads constants, so a Ruby source names no require a spec could
- * follow. The RSpec convention maps it instead: `app/<path>.rb` and
- * `lib/<path>.rb` select `spec/<path>_spec.rb` and `spec/lib/<path>_spec.rb`
- * when that spec exists, at the repo root or under an engine's own root.
+ * Rails autoloads constants, so a Ruby source names no require a test could
+ * follow. The RSpec and Minitest conventions map it instead: `app/<path>.rb`
+ * and `lib/<path>.rb` select `spec/<path>_spec.rb` or `test/<path>_test.rb`
+ * (for lib/ also `spec/lib/` and `test/lib/`) when that test exists, at the
+ * repo root or under an engine's own root.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { buildGraph, testsFor } from '../lib/pregate/import-graph';
@@ -56,5 +57,39 @@ describe('import graph: RSpec specs mirror app/ and lib/', () => {
       'spec/models/user_spec.rb': 'RSpec.describe User do; end\n',
     });
     expect(testsFor(buildGraph(repo.work), 'app/models/order.rb').tests).toEqual([]);
+  });
+
+  test('a gem spec directly under spec/ selects the lib/ file it mirrors', () => {
+    const repo = fixture();
+    commit(repo, {
+      'lib/parser.rb': 'class Parser; end\n',
+      'spec/parser_spec.rb': 'RSpec.describe Parser do; end\n',
+    });
+    expect(testsFor(buildGraph(repo.work), 'lib/parser.rb').tests).toEqual(['spec/parser_spec.rb']);
+  });
+});
+
+describe('import graph: Minitest tests mirror app/ and lib/', () => {
+  // Value: protects=a Ruby source in a Rails app, engine or gem selects the Minitest file at its conventional path;
+  //   fails_when=the convention maps RSpec only; why_new=every app/**/*.rb had no test lane in a Minitest repo (#6002);
+  //   seam=none; no_claim=running Minitest (graph only)
+  test('Rails, engine and gem sources select their own test and no other', () => {
+    const repo = fixture();
+    const pairs = [
+      ['app/models/user.rb', 'test/models/user_test.rb'],
+      ['app/models/staging/state.rb', 'test/models/staging/state_test.rb'],
+      ['lib/tasks_helper.rb', 'test/lib/tasks_helper_test.rb'],
+      ['lib/parser.rb', 'test/parser_test.rb'],
+      ['engines/billing/app/models/invoice.rb', 'engines/billing/test/models/invoice_test.rb'],
+      ['engines/billing/lib/billing.rb', 'engines/billing/test/billing_test.rb'],
+    ] as const;
+    commit(repo, {
+      ...Object.fromEntries(pairs.flat().map(f => [f, '# autoloaded\n'])),
+      'app/models/order.rb': 'class Order; end\n',
+      'test/integration/checkout_test.rb': '# names no source file\n',
+    });
+    const g = buildGraph(repo.work);
+    for (const [source, covering] of pairs) expect(testsFor(g, source).tests, source).toEqual([covering]);
+    expect(testsFor(g, 'app/models/order.rb').tests).toEqual([]);
   });
 });
