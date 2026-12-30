@@ -112,7 +112,7 @@ Run them together:
 crew/bin/gstack-crew run --manifest workers.json --concurrency 2
 ```
 
-Before creating any worktree, `gstack-crew` checks every worker's `planned` paths against sibling workers and existing branch diffs (using `crew/lib/lane-ownership.ts`) and refuses to start if two workers claim overlapping files.
+Before creating any worktree, `gstack-crew` checks every worker's `planned` paths against sibling workers and existing branch diffs (using `crew/lib/lane-ownership.ts`) and refuses to start if two workers claim overlapping files. Two patterns overlap when some file name could fit both, whether or not the file exists yet: `add*.py` and `list*.py` can run side by side, `a*` and `*b` can't. A pattern it can't read with certainty counts as overlapping, and upper and lower case count as the same.
 
 ### 3. Check status and recover a crashed or stopped worker
 
