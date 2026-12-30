@@ -39,7 +39,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<never-ask|always-ask|ask-only-for-one-way>': { grammar: oneOf('never-ask', 'always-ask', 'ask-only-for-one-way'), what: 'question preference' },
   '<pref>': { grammar: oneOf('never-ask', 'always-ask', 'ask-only-for-one-way'), what: 'question preference' },
   '<clean|flagged>': { grammar: oneOf('clean', 'flagged'), what: 'semantic review outcome' },
-  '<N|null>': { grammar: /^(?:[0-9]+(?:\.[0-9]+)?|null)$/, what: 'health score or null' },
   '<fix|fp|already-fixed>': { grammar: oneOf('fix', 'fp', 'already-fixed'), what: 'review-bot triage outcome' },
   '<category>': { grammar: oneOf('race-condition', 'null-check', 'error-handling', 'style', 'type-safety', 'security', 'performance', 'correctness', 'other'), what: 'review-bot finding category (CATEGORIES in lib/review-bots.ts)' },
   '<effort-level>': { grammar: /^[a-z]*$/, what: "the request's /codex --effort level, or empty for none (the probe validates the level)", quoted: true },

@@ -51,7 +51,7 @@ describe('/health eval fixtures', () => {
     expect(skill).not.toContain('## Preamble (run first)');
     expect(skill).not.toContain('.claude/skills/gstack');
     expect(skill).toContain('health-history.jsonl');
-    const programs = [...skill.matchAll(/(\/[^\s"'`)]*\/bin\/gstack-[a-z-]+)/g)].map(match => match[1]!);
+    const programs = [...skill.matchAll(/((?:[A-Za-z]:|\/)[^\s"'`)]*[\\/]bin[\\/]gstack-[a-z-]+)/g)].map(match => match[1]!);
     expect(programs.length).toBeGreaterThan(0);
     for (const program of programs) expect(fs.existsSync(program), program).toBe(true);
   });

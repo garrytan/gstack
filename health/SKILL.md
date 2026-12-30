@@ -76,13 +76,13 @@ The overall score is the weighted average of the areas you checked, to one decim
 
 **4. Report.** The overall score first. Then for each area the score, what its check says today, and what is really there. Then what makes the checks look better than the code is, and the three things to fix first, ordered by the harm they can do and not by points, each with its file and line. For a failing check, show the lines that matter.
 
-**5. Compare with last time.** Only if there is a score, add one line to the history; `null` for an area that wasn't checked:
+**5. Compare with last time.** Only if there is a score, add one line to the history, with your numbers in it; `null` for an area that wasn't checked:
 
 ```bash
 GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
 SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) && mkdir -p "$GSTACK_STATE_ROOT/projects/$SLUG" && echo "PROJECT_DIR: $GSTACK_STATE_ROOT/projects/$SLUG"
 H="$GSTACK_STATE_ROOT/projects/$SLUG/health-history.jsonl"; tail -5 "$H" 2>/dev/null || echo "first run"
-echo '{"ts":"<now, UTC>","branch":"<branch>","score":0.0,"typecheck":0,"lint":0,"test":0,"deadcode":0,"shell":0,"gbrain":null}' >> "$H"
+printf '{"ts":"%s","branch":"%s","score":0.0,"typecheck":0,"lint":0,"test":0,"deadcode":0,"shell":0,"gbrain":null}\n' "$(date -u +%FT%TZ)" "$("$HOME/.claude/skills/gstack/bin/gstack-slug" --get BRANCH)" >> "$H"
 ```
 
 If the last line has scores for the same areas, say what went up or down and which change did it. If the areas differ, say that the two scores can't be compared.
