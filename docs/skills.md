@@ -221,7 +221,7 @@ It asks, **"what is the 10-star product hiding inside this request?"**
 
 ### What it does today
 
-It reads your code, docs and history to find out whether the plan is the right thing to build: what is really behind the request, whether something already does it, whether something much smaller is enough, who would lose something that works today, and which rare cases slip past. What it finds changes the plan. Where that differs from what you asked for, it says so first and offers your version as the other choice.
+It reads your code, docs and history to find out whether the plan is the right thing to build: what is really behind the request, whether something already does it, who would lose something that works today, and what its own steps do once they run. Every serious harm it finds changes the plan, or it tells you why the harm stays. Where that differs from what you asked for, it says so first and offers your version as the other choice.
 
 It asks you only what you alone can decide. There is no report, no list of modes and no scoreboard.
 

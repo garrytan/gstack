@@ -62,14 +62,14 @@ Turn a request, design doc or draft plan into one plan the owner can approve. No
 
 ## Which run this is
 
-- **A bug fix:** run `~/.claude/skills/gstack/bin/gstack-autoplan next --kind fix`, say a bug fix needs no plan, and fix it, starting with a failing test.
-- **A person asked for more reviewers** (`--full`, `--ceo-only`, `--crossfire 1|2|3`): follow "When a person asks for more reviewers" in `~/.claude/skills/gstack/autoplan/DRIVER.md`. For one kind, use its own skill, such as `/plan-eng-review`.
+- **A bug fix:** run `~/.claude/skills/gstack/bin/gstack-autoplan next --kind fix`, then fix it, starting with a failing test.
+- **A person asked for more reviewers** (`--full`, `--ceo-only`, `--crossfire 1|2|3`): follow "When a person asks for more reviewers" in `~/.claude/skills/gstack/autoplan/DRIVER.md`. For one kind, use its skill, like `/plan-eng-review`.
 - **`SESSION_KIND: unattended`:** follow "The default run" in that file.
 - **Anything else:** the steps below. Ask nothing on the way; put each choice in the plan with your pick. Stop early only for a fact the owner alone has.
 
 ## 1. Read
 
-Read the request, any plan file, CLAUDE.md or AGENTS.md, TODOS.md and the code the plan touches. Check every claim about the code against the code. For a new feature, integration or risky change, Read "Research first" in `DRIVER.md`. If a design doc exists, start from it:
+Read the request, any plan file, CLAUDE.md or AGENTS.md, TODOS.md and the code the plan touches. For a new feature, integration or risky change, Read "Research first" in `DRIVER.md`. If a design doc exists, start from it:
 
 ```bash
 SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG); BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH)
@@ -79,23 +79,22 @@ DESIGN=$(~/.claude/skills/gstack/bin/gstack-design-doc-find "$SLUG" "$BRANCH")
 
 ## 2. Think it through once
 
-One pass, by you, with no subagent. **First find out whether this is the right thing to build,** from the code, the data, the logs, the docs and the git history:
+One pass, by you, no subagent. **First find out whether this is the right thing to build, and the right way,** from the code, data, logs, docs and git history:
 
-- **What is really behind the request?** Follow what they noticed to its cause. The request may fix the place where it shows, not where it comes from.
-- **What already does it?** Search for the behaviour, not the name, in this project and in the services and libraries it uses. A setting people can already turn that moves the same result counts too. If something does it, tell them, and use or extend it instead of building a second one.
-- **Would a much smaller change be enough?**
-- **Who loses something that works today?** List what the code accepts and does now in the place you change: every form of input, setting, file and command, and what people were promised. Say what happens to each.
-- **Which rare cases slip past?** Follow each kind that passes through, and each step that can fail or stop halfway, to the end.
+- **What is really behind the request?** Follow what they noticed to its cause, and plan the fix there, not where it shows.
+- **What already does it?** Search for the behaviour, not the name, here and in the services and libraries it uses. A setting that already moves the same result counts too. If something does it, tell them, and use or extend it.
+- **Who loses something that works today?** List what the code you change accepts and does now: every form of input, setting, file and command, who else uses it, and what people were promised. What happens to each?
+- **What do your own steps do once they run?** Follow each to the end: real amounts of data, odd values, two at once, stopped halfway, run again, on every system and on what is already stored there. Read what the code or service it relies on really does.
 
-**What you find changes the plan, not only the notes.** People often answer just "do it", so what you recommend has to be right when they do. If the request, taken word for word, would take away something that works, do harm in a rare case or build a second copy, then plan the version that doesn't, and offer the word-for-word version as the other choice, with what it costs. A harm you list as a risk while your own steps still cause it isn't handled. That also goes for a fault in the existing code that your change builds on.
+**Every serious harm you find changes the plan.** Serious means you can say who is hurt and by which step, not a vague worry. People often answer "do it", so your pick has to be right when they do: plan the version that gets them the result without the harm or a second copy, and offer the word-for-word request as the other choice, with its cost. If no version avoids it, leave that part out.
 
-Put it first under `## Big decisions`: a change of direction is their choice: ask it, never take it. Recommend a restriction, or doing less than was asked, only with the concrete harm beside it (data loss, exposed secrets or private data, wider access, spend, an outside effect). Vague caution is not a harm.
+**When the plan is written, go through all you recommend once more:** which step prevents each harm? A risk section, a warning, an error where something used to work, a later check or an off switch doesn't. That they asked for it, it's rare, or the code you build on already does it is no excuse. If no step does, change the plan, and check what you added the same way. A harm may stay only if their own words show they know and want it, or if nothing breaks or gets lost and avoiding it costs more than the harm. Then tell them who it hits and why it stays.
+
+Put any difference from the request first under `## Big decisions`: a change of direction is their choice: ask it, never take it. Recommend a restriction, or doing less than was asked, only with the concrete harm beside it (data loss, exposed secrets or private data, wider access, spend, an outside effect). Vague caution is not a harm.
 
 **Then plan the smallest version.** Do everything the request asks for, tests included. Subtract before you add; cut moving parts and speculative hardening, never a requirement, a safety check or a test. For every new moving part, what simpler thing did you reject, and why? For any LLM step, what would plain code get? Say what people see first, empty or loading; does each error say what broke and how to fix it? If the code already does what was asked and its tests pass, "change nothing" is a complete plan. If a check shows a real bug, plan the root fix and its test.
 
 Think years ahead: what outcome would matter 10x more to this person, and what would it take? Put the best one under `## Big decisions` as `Bigger outcome (recommended off): <what, what it takes>`, or say none is worth it. Optional extras and TODOS.md additions go in the plan as choices, recommended off.
-
-**Go through your picks once more:** if one breaks something people do today, or lets a harm you found happen, and another option avoids that, pick the other one, even when the request says otherwise or it takes a few more lines.
 
 ## 3. Write the plan
 
@@ -110,7 +109,7 @@ Write it to `<ACTIVE_PLAN>`: the file plan mode gave you, else `docs/designs/<na
 ## Why it matters
 ## What caused this work
 ## Big decisions
-<numbered: each choice, your pick, why, and what stops working for someone if they take it>
+<numbered: each choice, your pick, why, and who it hits>
 
 ## Implementation plan
 <open with 3 to 5 plain sentences: the problem, the one idea, the parts added, what can be deleted. then files, steps, failures, tests>
@@ -131,7 +130,7 @@ Under "What can't be undone", judge what happens if the plan is wrong, not wheth
 
 ## 4. One read by another model
 
-Give this tool call its full ten minutes. `<YOUR_MODEL>` is the model you are, so the reader comes from another family:
+Give this tool call its full ten minutes. `<YOUR_MODEL>` is the model you are:
 
 ```bash
 RUN="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/autoplan"; mkdir -p "$RUN"; echo '*' > "$RUN/../.gitignore"
@@ -139,9 +138,9 @@ RUN="$RUN/$(date +%Y%m%d-%H%M%S)"; echo "RUN=$RUN"
 GSTACK_SESSION_KIND=interactive ~/.claude/skills/gstack/bin/gstack-autoplan run --out "$RUN" --plan "<ACTIVE_PLAN>" --native-model "<YOUR_MODEL>"
 ```
 
-Each `POINT:` is something that model would change. Fix what you agree with, then answer every point on one line under `## Review record`: `- F1: fixed: <what changed>` or `- F2: kept: <why>`. Run the printed `revise`. A serious point you keep becomes the owner's choice.
+Fix each `POINT:` you agree with, then answer every one on one line under `## Review record`: `- F1: fixed: <what changed>` or `- F2: kept: <why>`. Run the printed `revise`. A serious point you keep becomes the owner's choice.
 
-If no such model is set up or the call fails, the run goes on to approval and says why. Never read it yourself as the second model.
+If no such model is set up or it fails, the run goes on to approval and says why. Never read it yourself as the second model.
 
 ## 5. One approval step
 
