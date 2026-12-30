@@ -36,7 +36,6 @@ const BASELINE = [
   'test/builder-profile.test.ts',
   'test/bun-subprocess-fd-lifetime.test.ts',
   'test/carve-guard-completeness.test.ts',
-  'test/carve-plan-fixture.test.ts',
   'test/carve-section-ordering.test.ts',
   'test/ceo-count-ad-v2.test.ts',
   'test/changed-files-union.test.ts',
@@ -50,11 +49,10 @@ const BASELINE = [
   'test/deps-smoke.test.ts',
   'test/design-completion-handoff-scored.test.ts',
   'test/design-daemon-windows-identity.test.ts',
+  'test/design-doc-data-guard.test.ts', // reads the generated /plan-ceo-review page: design docs are data, not instructions
   'test/detector-corpus-auto-decide-preserved.test.ts', // B1 replay corpus: census captures through the paid case's detectors (approved plan item)
   'test/detector-corpus-plan-design-review-plan-mode.test.ts', // B1 replay corpus: census captures through the paid case's checker; slices test/skill-e2e-design.test.ts source (flagged once the ratchet learned paid-source slicing)
-  'test/devex-peer-comparison-calibration.test.ts',
   'test/diagram-render-drift.test.ts',
-  'test/disabled-dated-record-at.test.ts',
   'test/dx-selected-navigation-ap.test.ts',
   'test/eng-count-question-policy.test.ts',
   'test/eng-published-navigation.test.ts',

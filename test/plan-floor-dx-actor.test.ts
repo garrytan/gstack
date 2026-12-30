@@ -601,28 +601,3 @@ test('full floor loop answers all 4 captured Step 0C setup menus decisively with
   const result = runIsolatedFloorTest(scriptLines.join('\n'));
   expect(result.exitCode, result.output).toBe(0);
 }, 30_000);
-
-test('plan-devex-finding-floor registration wires pickAssessedSetupChoice and setupInteractionDeclaration alongside devexSetupContext', () => {
-  const p = (rel: string) => JSON.stringify(path.join(REPO_ROOT, rel));
-  const result = runIsolatedFloorTest([
-    "import { describe, expect, mock } from 'bun:test';",
-    "import { CAPTURE_LONG_MS } from " + p('test/helpers/eval-budgets.ts') + ";",
-    "import { FORCING_FLOOR_DEVEX } from " + p('test/fixtures/forcing-finding-seeds.ts') + ";",
-    "import { DEVEX_STEP0C_DECLARATION, pickDevexStep0CTarget } from " + p('test/fixtures/devex-floor-target-picker.ts') + ";",
-    "mock.module(" + p('test/helpers/e2e-gate.ts') + ", () => ({ describeE2ETier: (tier: string) => { expect(tier).toBe('gate'); return describe; } }));",
-    "mock.module(" + p('test/helpers/claude-pty-runner.ts') + ", () => ({",
-    "  runPlanSkillFloorCheck: async (opts: any) => {",
-    "    expect(opts.skillName).toBe('plan-devex-review');",
-    "    expect(opts.followUpPrompt).toBe(FORCING_FLOOR_DEVEX);",
-    "    expect(opts.productType).toBe('sdk-documentation');",
-    "    expect(opts.timeoutMs).toBe(CAPTURE_LONG_MS);",
-    "    expect(opts.pickAssessedSetupChoice).toBe(pickDevexStep0CTarget);",
-    "    expect(opts.setupInteractionDeclaration).toBe(DEVEX_STEP0C_DECLARATION);",
-    "    expect(opts.devexSetupContext).toContain('Confirmed persona: a hands-on developer making a first SDK call.');",
-    "    return { outcome: 'auq_observed', auqObserved: true, elapsedMs: 1, summary: 'ok', evidence: '' };",
-    "  },",
-    "}));",
-    "await import(" + p('test/skill-e2e-plan-devex-finding-floor.test.ts') + ");",
-  ].join('\n'));
-  expect(result.exitCode, result.output).toBe(0);
-}, 30_000);

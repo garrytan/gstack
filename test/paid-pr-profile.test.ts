@@ -19,10 +19,10 @@ import { resolveModuleSelection } from './helpers/e2e-helpers';
 const ROOT = path.resolve(import.meta.dir, '..');
 const PROFILE_FILES = [
   'test/skill-e2e-plan.test.ts', 'test/skill-e2e-ask-user-question-format-compliance.test.ts',
-  'test/skill-e2e-retro.test.ts', 'test/skill-e2e-office-hours-auto-mode.test.ts',
+  'test/skill-e2e-retro.test.ts', 'test/skill-e2e-office-hours-auto-mode.test.ts', 'test/skill-e2e-design.test.ts',
 ];
 const profileManifest = () => buildRunManifest({ tier: 'gate', profile: 'pr', sliceCount: 1,
-  evalsAll: false, env: {}, changedFiles: ['plan-devex-review/SKILL.md.tmpl', 'office-hours/SKILL.md.tmpl', 'retro/SKILL.md'], discovered: PROFILE_FILES });
+  evalsAll: false, env: {}, changedFiles: ['plan-design-review/SKILL.md.tmpl', 'office-hours/SKILL.md.tmpl', 'retro/SKILL.md'], discovered: PROFILE_FILES });
 
 describe('PR profile paid-runner integration', () => {
   test('CLI defaults remain full, explicit PR profile is gated and validated', () => {
@@ -154,8 +154,8 @@ describe('PR profile paid-runner integration', () => {
     expect(pick([], 'plan-design-review-no-ui-scope,no-such-case')).toEqual(['plan-design-review-no-ui-scope']);
     const testOnly = pick(['test/skill-e2e-safety-ship-evidence.test.ts'], 'plan-design-review-no-ui-scope');
     expect(testOnly).toEqual(['plan-design-review-no-ui-scope', 'safety-ship-stale-evidence']);
-    const product = pick(['plan-devex-review/SKILL.md.tmpl'])!;
-    const uses = gate.filter(id => E2E_TOUCHFILES[id]!.some(f => f.startsWith('plan-devex-review/')));
+    const product = pick(['plan-design-review/SKILL.md.tmpl'])!;
+    const uses = gate.filter(id => E2E_TOUCHFILES[id]!.includes('plan-design-review/**'));
     expect(uses.length).toBeGreaterThan(PR_PROFILE_CASE_IDS.filter(id => uses.includes(id)).length);
     expect(uses.filter(id => !product.includes(id))).toEqual([]);
     expect(product.length).toBeLessThan(gate.length);
@@ -204,8 +204,8 @@ describe('PR profile paid-runner integration', () => {
   test('name filters handle literal labels and never select broad raw tests', () => {
     const selection = { e2e: ['office-hours-auto-mode', 'auq-format-gate'], judges: ['plan-ceo-review/SKILL.md modes'] };
     const auq = new RegExp(prProfileTestNamePattern('test/skill-e2e-ask-user-question-format-compliance.test.ts', selection));
-    expect(auq.test("AskUserQuestion format compliance (gate) /plan-devex-review's first AskUserQuestion is a compliant decision brief")).toBe(true);
-    expect(auq.test('AskUserQuestion format compliance (gate) plan-devex-review')).toBe(false);
+    expect(auq.test("AskUserQuestion format compliance (gate) /plan-design-review's first AskUserQuestion is a compliant decision brief")).toBe(true);
+    expect(auq.test('AskUserQuestion format compliance (gate) plan-design-review')).toBe(false);
     const judge = new RegExp(prProfileTestNamePattern('test/skill-llm-eval.test.ts', selection));
     expect(judge.test('LLM-as-judge plan-ceo-review/SKILL.md modes')).toBe(true);
     expect(judge.test('LLM-as-judge plan-ceo-review/SKILLxmd modes')).toBe(false);

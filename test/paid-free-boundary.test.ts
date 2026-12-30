@@ -241,7 +241,7 @@ describe('paid/free dependency boundary', () => {
       expect(result.judges).toEqual(category === 'e2e' ? [] : ['quality']);
     }
     const real = computePaidCaseSelection({ profile: 'pr', env: {},
-      changedFiles: [file, 'plan-devex-review/SKILL.md.tmpl', 'retro/SKILL.md'] });
+      changedFiles: [file, 'plan-design-review/SKILL.md.tmpl', 'retro/SKILL.md'] });
     expect(real.coverage?.mode).toBe('pr');
     expect(real.selection.e2e).toContain('auq-format-gate');
     expect(real.selection.e2e?.every(id => PR_PROFILE_CASE_IDS.includes(id as typeof PR_PROFILE_CASE_IDS[number]))).toBe(true);

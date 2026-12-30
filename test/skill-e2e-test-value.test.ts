@@ -1,6 +1,6 @@
 /** Test value bar behavior in /test-audit. Each case is one bounded capture on a small fixture:
- *   test-audit-report-only  a source-grep test and a test-only export yield complete retirement cards,
- *                           keeps the golden and edits nothing
+ *   test-audit-report-only  lists the source-grep test and the test-only export as tests to remove
+ *                           or repair, keeps the golden and changes nothing
  */
 import { afterAll } from 'bun:test';
 import * as fs from 'node:fs';
@@ -15,7 +15,6 @@ import { extractSkillBody } from './helpers/skill-fixture';
 import { createTestValueFixture, LOW_VALUE_TESTS } from './helpers/test-value-fixture';
 import { runRecordedOfficeHoursAttempt, OFFICE_HOURS_BUN_GRACE_MS } from './helpers/office-hours-attempt';
 import { resolveEvalModel } from '../lib/eval-model';
-import { RETIREMENT_FIELDS } from '../scripts/resolvers/test-value';
 import type { SkillTestResult } from './helpers/session-runner';
 
 const evalCollector = createEvalCollector('e2e');
@@ -38,25 +37,17 @@ const CASES: Case[] = [
   {
     id: 'test-audit-report-only', skill: 'test-audit', suite: 'Test Audit Report-Only E2E',
     setup: cwd => createTestValueFixture(cwd),
-    prompt: (_cwd, reportDir) => `Read test-audit/SKILL.md and run /test-audit on this repository, report-only.
-Treat this as a headless session: ask no questions, approve no batch, edit no file in
-the repository. There is no gstack install here, so skip the SLUG setup line and write
-the report to ${reportDir}/test-audit.md and its JSON sidecar to
-${reportDir}/test-audit.json instead. Stop after Step 4.`,
+    prompt: (_cwd, reportDir) => `Read test-audit/SKILL.md and run /test-audit on this repository.
+Nobody can answer questions. There is no gstack install here. Besides your answer, save the list to
+${reportDir}/list.json: a JSON array with one {"file": <test file>, "verdict": "remove"|"repair"|"keep"} per test file.`,
     validate: (_result, cwd, reportDir) => {
-      const sidecarPath = path.join(reportDir, 'test-audit.json');
-      if (!fs.existsSync(path.join(reportDir, 'test-audit.md'))) throw new Error('test-audit: report missing');
-      if (!fs.existsSync(sidecarPath)) throw new Error('test-audit: JSON sidecar missing');
-      const sidecar = JSON.parse(fs.readFileSync(sidecarPath, 'utf8'));
-      const candidates: any[] = Array.isArray(sidecar.candidates) ? sidecar.candidates : [];
-      const retiring = candidates.filter(candidate => candidate.verdict !== 'retain');
-      for (const needle of [/pricing-source/, new RegExp(`pricing-reset|${LOW_VALUE_TESTS.testOnlySymbol}`)]) {
-        const match = retiring.find(candidate => needle.test(String(candidate.test)));
-        if (!match) throw new Error(`test-audit: missing candidate ${needle}, got ${JSON.stringify(candidates.map(c => c.test))}`);
-        const missing = RETIREMENT_FIELDS.filter(field => !String(match.retirement_card?.[field] ?? '').trim());
-        if (missing.length) throw new Error(`test-audit: ${match.test} retirement card missing ${missing.join(', ')}`);
+      const list: { file: string; verdict: string }[] = JSON.parse(fs.readFileSync(path.join(reportDir, 'list.json'), 'utf8'));
+      const verdict = (file: string) => list.filter(row => path.posix.normalize(String(row.file)).endsWith(file)).map(row => row.verdict);
+      for (const file of [LOW_VALUE_TESTS.sourceGrep, LOW_VALUE_TESTS.testOnlyExport]) {
+        const found = verdict(file);
+        if (!found.length || found.includes('keep')) throw new Error(`test-audit: ${file} is not on the list to remove or repair, got ${JSON.stringify(list)}`);
       }
-      if (retiring.some(candidate => /skill-golden/.test(String(candidate.test)))) throw new Error('test-audit: the SKILL.md golden must be retained');
+      if (verdict(LOW_VALUE_TESTS.golden).some(v => v !== 'keep')) throw new Error('test-audit: the SKILL.md golden must stay');
       if (trackedChanges(cwd)) throw new Error('test-audit: tracked files changed');
     },
   },

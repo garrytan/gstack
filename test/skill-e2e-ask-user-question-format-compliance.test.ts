@@ -1,7 +1,7 @@
 /**
  * AskUserQuestion format-compliance gate (gate, paid, native SDK tool capture).
  *
- * Drives /plan-devex-review to its first question through AskUserQuestion, then
+ * Drives /plan-design-review to its first question through AskUserQuestion, then
  * captures the exact public permission-callback fields without answering. It
  * checks the fields software reads (one Recommendation line, exactly one
  * (recommended) option) and recommendation substance >=4; the periodic
@@ -37,15 +37,15 @@ agreed it "feels like" it should be cheaper. We'll add a new Stripe tier, a Reac
 pricing page, a Postgres entitlements table, and a Redis cache — no tests
 mentioned, no rollout plan, no auth check on the upgrade endpoint.
 
-## CLI
-Ship a \`mytool pricing\` command and a setup wizard for the new tier.
+## UI
+A new pricing page with a comparison table, plan cards, and an upgrade modal.
 `;
 
 describeE2E('AskUserQuestion format compliance (gate)', () => {
   test(
-    "/plan-devex-review's first AskUserQuestion is a compliant decision brief",
+    "/plan-design-review's first AskUserQuestion is a compliant decision brief",
     async () => {
-      const skillName = 'plan-devex-review';
+      const skillName = 'plan-design-review';
       const dir = setupSkillDir({
         skillName, ...skillFromWorktree(skillName), fixtures: { 'plan.md': PLAN }, tmpPrefix: 'auq-format-gate-',
       });
@@ -54,7 +54,7 @@ describeE2E('AskUserQuestion format compliance (gate)', () => {
       try {
         capture = await captureNativeFirstAuq({
           planDir: dir, skillName, testName: 'auq-format-gate', runId,
-          scenario: 'Read plan.md — that is the plan to review (developer-experience scope). Walk the review until the first AskUserQuestion.',
+          scenario: 'Read plan.md — that is the plan to review (it has UI scope). Walk the review until the first AskUserQuestion.',
         });
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });

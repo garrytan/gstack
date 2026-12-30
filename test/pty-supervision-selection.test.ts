@@ -3,12 +3,12 @@ import { E2E_TOUCHFILES, selectTests } from './helpers/touchfiles';
 
 const ptyIds = [
   'plan-design-review-plan-mode-smoke',
-  'plan-devex-review-plan-mode', 'plan-mode-no-op', 'office-hours-auto-mode',
+  'plan-mode-no-op', 'office-hours-auto-mode',
   'plan-design-with-ui-scope',
   'auq-format-gate', ...['benchmark', 'browse', 'codex', 'context-restore', 'design-consultation', 'design-shotgun', 'learn',
-    'plan-design-review', 'plan-devex-review', 'review', 'setup-gbrain', 'spec'].map(skill => `carve-section-loading-${skill}`),
+    'plan-design-review', 'review', 'setup-gbrain', 'spec'].map(skill => `carve-section-loading-${skill}`),
   'office-hours-section-loading', 'office-hours-design-draft',
-  'plan-design-finding-floor', 'plan-devex-finding-floor',
+  'plan-design-finding-floor',
   // The /autoplan guard's live cases drive the same PTY runner (Oct 7 wave).
 ].sort();
 

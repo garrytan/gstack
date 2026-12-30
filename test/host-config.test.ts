@@ -410,7 +410,6 @@ describe('host-config-export.ts CLI', () => {
     expect(lines).toContain('browse/bin');
     expect(lines).toContain('review/greptile-triage.md');
     expect(lines).toContain('review/specialists');
-    expect(lines).toContain('plan-devex-review/dx-hall-of-fame.md');
   });
 
   test('symlinks with missing host exits 1', () => {
@@ -620,7 +619,7 @@ describe('host config correctness', () => {
   });
 
   test('codex renders both code reviewers', () => {
-    for (const resolver of ['REVIEW_ARMY', 'CODEX_SECOND_OPINION', 'ADVERSARIAL_STEP', 'CODEX_PLAN_REVIEW', 'DESIGN_OUTSIDE_VOICES']) {
+    for (const resolver of ['REVIEW_ARMY', 'CODEX_SECOND_OPINION', 'ADVERSARIAL_STEP', 'DESIGN_OUTSIDE_VOICES']) {
       expect(codex.suppressedResolvers).not.toContain(resolver);
     }
   });

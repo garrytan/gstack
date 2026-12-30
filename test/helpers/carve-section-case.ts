@@ -29,7 +29,6 @@ import { spawnSync } from 'node:child_process';
 import { CAPTURE_LONG_MS } from './eval-budgets';
 import { setupSkillDir, skillFromWorktree, captureSectionReads } from './auq-sdk-capture';
 import { CARVE_GUARDS } from './carve-guards';
-import { repositoryPlanFixtures } from './carve-plan-fixture';
 
 const runId = `carve-section-loading-${process.env.EVALS_RUN_ID ?? 'local'}`;
 
@@ -72,8 +71,7 @@ export async function runCarveSectionCase(skill: string): Promise<void> {
     '}',
     '',
   ].join('\n');
-  const fixtures = guard.skill === 'plan-devex-review' ? repositoryPlanFixtures(PLAN_MD)
-    : guard.behavioral === 'plan' ? { 'PLAN.md': PLAN_MD }
+  const fixtures: Record<string, string> = guard.behavioral === 'plan' ? { 'PLAN.md': PLAN_MD }
     : guard.skill === 'codex' ? { 'src/invoice-access.ts': invoiceSource } : {};
   const planDir = setupSkillDir({
     skillName: guard.skill,
@@ -100,11 +98,9 @@ export async function runCarveSectionCase(skill: string): Promise<void> {
     planDir,
     skillName: guard.skill,
     scenario: guard.scenario,
-    // The developer-experience review persists its required report in the reviewed plan.
     // design-consultation's final output is DESIGN.md itself; a second
     // REPORT.md only duplicated the proposal (census 36641820398 timeout).
-    reportFile: guard.skill === 'plan-devex-review' ? 'PLAN.md'
-      : guard.skill === 'design-consultation' ? 'DESIGN.md' : undefined,
+    reportFile: guard.skill === 'design-consultation' ? 'DESIGN.md' : undefined,
     reportMarker: guard.skill === 'design-consultation' ? /^# gstack: design-md-format=spec$/m
       : /report|review|summary|design doc|handoff/i,
     testName: `${guard.skill} section-loading`,

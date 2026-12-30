@@ -10,7 +10,6 @@
         "carve-section-loading-design-consultation",
         "carve-section-loading-design-shotgun",
         "carve-section-loading-plan-design-review",
-        "carve-section-loading-plan-devex-review",
         "carve-section-loading-review",
         "carve-section-loading-setup-gbrain",
         "carve-section-loading-spec",
@@ -19,8 +18,6 @@
         "plan-design-finding-floor",
         "plan-design-review-plan-mode",
         "plan-design-with-ui-scope",
-        "plan-devex-finding-floor",
-        "plan-devex-review-plan-mode",
         "plan-mode-no-op"
       ],
       "llmJudge": []
@@ -33,7 +30,6 @@
         "carve-section-loading-design-consultation",
         "carve-section-loading-design-shotgun",
         "carve-section-loading-plan-design-review",
-        "carve-section-loading-plan-devex-review",
         "carve-section-loading-review",
         "carve-section-loading-setup-gbrain",
         "carve-section-loading-spec",
@@ -42,8 +38,6 @@
         "plan-design-finding-floor",
         "plan-design-review-plan-mode",
         "plan-design-with-ui-scope",
-        "plan-devex-finding-floor",
-        "plan-devex-review-plan-mode",
         "plan-mode-no-op"
       ],
       "llmJudge": []

@@ -92,7 +92,7 @@ explicitly, never as CLEAR. Display a fresh \`clean\` result as CLEAR and
 }
 
 export function generatePlanFileReviewReport(ctx: TemplateContext): string {
-  const beforeLog = ['plan-design-review', 'plan-devex-review'].includes(ctx.skillName);
+  const beforeLog = ctx.skillName === 'plan-design-review';
   return `## Plan File Review Report
 
 ${beforeLog ? 'Save the accepted plan changes and full review output, including the report below, before logging or announcing completion.' : `After displaying the Review Readiness Dashboard in conversation output, also update the
@@ -107,7 +107,7 @@ ${beforeLog ? `Use an explicitly requested output/report file first. Otherwise u
 ### Generate the report
 
 ${beforeLog ? `Run \`~/.claude/skills/gstack/bin/gstack-review-read\` for prior review entries.
-Use the current Completion Summary or DX Scorecard for this review's status and findings;
+Use the current Completion Summary for this review's status and findings;
 apply the Review Log field rules below and add exactly one to its prior run count.
 Do not pre-log this run to populate the report.
 Use prior entries for other reviews, retaining their status, attribution and freshness.` : `Read the review log output you already have from the Review Readiness Dashboard step above.`}
@@ -123,10 +123,12 @@ Each skill logs different fields:
   → Findings: "{issues_found} issues, {critical_gaps} critical gaps"
 - **plan-design-review**: \\\`status\\\`, \\\`initial_score\\\`, \\\`overall_score\\\`, \\\`unresolved\\\`, \\\`decisions_made\\\`, \\\`commit\\\`
   → Findings: "score: {initial_score}/10 → {overall_score}/10, {decisions_made} decisions"
-- **plan-devex-review**: \\\`status\\\`, \\\`initial_score\\\`, \\\`overall_score\\\`, \\\`product_type\\\`, \\\`tthw_current\\\`, \\\`tthw_target\\\`, \\\`mode\\\`, \\\`persona\\\`, \\\`competitive_tier\\\`, \\\`unresolved\\\`, \\\`commit\\\`
-  → Findings: "score: {initial_score}/10 → {overall_score}/10, TTHW: {tthw_current} → {tthw_target}"
-- **devex-review**: \\\`status\\\`, \\\`overall_score\\\`, \\\`product_type\\\`, \\\`tthw_measured\\\`, \\\`dimensions_tested\\\`, \\\`dimensions_inferred\\\`, \\\`boomerang\\\`, \\\`commit\\\`
-  → Findings: "score: {overall_score}/10, TTHW: {tthw_measured}, {dimensions_tested} tested/{dimensions_inferred} inferred"
+- **plan-devex-review**: \\\`status\\\`, \\\`unresolved\\\`, \\\`issues_found\\\`, \\\`commit\\\`
+  → Findings: "{issues_found} issues"
+  → Older rows carry \\\`initial_score\\\`, \\\`overall_score\\\`, \\\`tthw_current\\\`, \\\`tthw_target\\\` instead: "score: {initial_score}/10 → {overall_score}/10, TTHW: {tthw_current} → {tthw_target}"
+- **devex-review**: \\\`status\\\`, \\\`issues_found\\\`, \\\`commit\\\`
+  → Findings: "{issues_found} issues"
+  → Older rows carry \\\`overall_score\\\`, \\\`tthw_measured\\\` instead: "score: {overall_score}/10, TTHW: {tthw_measured}"
 - **codex-review**: \\\`status\\\`, \\\`gate\\\`, \\\`findings\\\`, \\\`findings_fixed\\\`
   → Findings: "{findings} findings, {findings_fixed}/{findings} fixed"
 

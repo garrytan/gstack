@@ -63,7 +63,7 @@ export const CASE_SHARDED_FILES: readonly string[] = [
 
 /** Bun test names that differ from their E2E id. */
 export const CASE_TEST_NAMES: Record<string, string> = {
-  'auq-format-gate': "/plan-devex-review's first AskUserQuestion is a compliant decision brief",
+  'auq-format-gate': "/plan-design-review's first AskUserQuestion is a compliant decision brief",
 };
 
 export const CASE_KEY_SEPARATOR = '#';
@@ -262,7 +262,6 @@ export const CODEX_CI_FILES: readonly string[] = [
   'test/codex-e2e-shared-libs.test.ts',
   'test/codex-e2e-recommendation-substance.test.ts',
   'test/skill-e2e-outside-voice.test.ts',
-  'test/skill-e2e-outside-plan-disabled.test.ts',
   'test/skill-e2e-safety-codex-boundary.test.ts',
   'test/codex-e2e-multiblock-live.test.ts',
 ];

@@ -152,7 +152,7 @@ describe('tier lane skip (B5)', () => {
   });
 
   test('census files whose computed names hold only other-tier cases never take a runner (2026-10-03 census)', () => {
-    const lanes = { gate: ['test/skill-e2e-plan-decision-classification.test.ts', 'test/skill-e2e-plan-devex-peer-comparison-classification.test.ts',
+    const lanes = { gate: ['test/skill-e2e-plan-decision-classification.test.ts',
       'test/skill-routing-e2e.test.ts'], periodic: ['test/skill-e2e-test-value.test.ts'] };
     for (const [tier, files] of Object.entries(lanes) as Array<['gate' | 'periodic', string[]]>) {
       const { selected, excluded } = selectPaidTestFiles(collectPaidTestFiles(), tier, ROOT);
@@ -236,7 +236,7 @@ describe('PR-lane shard wall (I5)', () => {
 
   test('no planned gate shard has a recorded wall over 600 s (committed seed and the last gate census)', () => {
     const keys = gateKeys();
-    expect(keys.length).toBeGreaterThan(30);
+    expect(keys.length).toBeGreaterThan(25);
     expect(shardDurationViolations(keys, loadPaidTestDurations(ROOT, 'gate'))).toEqual([]);
     expect(shardDurationViolations(keys, census)).toEqual([]);
   });

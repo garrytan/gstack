@@ -824,21 +824,6 @@ describe('Codex skill', () => {
     expect(readCodexSkillUnion('ship')).not.toMatch(/codex\s+(?:exec|review)\s|gstack-review-log --start/);
   });
 
-  // D5 regression guard: the Codex outside voice is default-on, not opt-in. A future
-  // gen-skill-docs change must not silently reintroduce the "Want an outside voice?"
-  // AskUserQuestion. The CODEX_PLAN_REVIEW content renders into each skill's
-  // sections/review-sections.md (the skeleton points at it). plan-design-review uses
-  // DESIGN_OUTSIDE_VOICES, not CODEX_PLAN_REVIEW, so it is excluded here.
-  test('plan reviews run the Codex outside voice default-on (no opt-in question)', () => {
-    for (const skill of ['plan-devex-review']) {
-      const content = fs.readFileSync(
-        path.join(ROOT, skill, 'sections', 'review-sections.md'), 'utf-8');
-      expect(content).not.toContain('Want an outside voice');
-      expect(content).toContain('CODEX_MODE');
-      expect(content).toContain('command -v codex'); // preflight install check (e2e relies on it)
-    }
-  });
-
   test('codex review invocations avoid the prompt plus --base argument shape', () => {
     // The real invariant is "never pass a positional [PROMPT] together with a
     // scope flag" — the CLI rejects that combination at argv parse time

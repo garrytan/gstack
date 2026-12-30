@@ -24,14 +24,12 @@ import { generateSkillPreamble } from './preamble-hoist';
 import { generateDesignHardRules, generateDesignOutsideVoices, generateDesignSketch, generateDesignSetup, generateDesignMockup, generateDesignShotgunGeneration, generateDesignShotgunLoop, generateTasteProfile, generateUXPrinciples, generateOverusedFonts, generateDesignSlopBullets, generateDesignMdCheck } from './design';
 import { generateReviewDashboard, generatePlanFileReviewReport } from './review-dashboard';
 import { generateExitPlanModeGate } from './plan-gates';
-import { generateAntiShortcutClause, generateSpecReviewLoop, generateBenefitsFrom } from './spec-review';
-import { generateCodexSecondOpinion, generateAdversarialStep, generateCodexPlanReview } from './outside-voice-steps';
+import { generateAntiShortcutClause, generateSpecReviewLoop } from './spec-review';
+import { generateCodexSecondOpinion, generateAdversarialStep } from './outside-voice-steps';
 import { generateImplementationModelHandoff } from './plan-review';
 import { generateSlugEval, generateSlugSetup, generateBaseBranchDetect, generateDeployBootstrap, generateCoAuthorTrailer, generateCodexWebSearchFlag, generateCodexModelConfigFlag, generateCodexReviewModelConfigFlag, generateClaudeModelFlag, generateSetupCommand } from './utility';
 import { generateLearningsSearch, generateLearningsLog } from './learnings';
-import { generateInvokeSkill } from './composition';
 import { generateReviewArmy } from './review-army';
-import { generateDxFramework, generateDxErrorCompact, generateDxErrorItems } from './dx';
 import { generateGBrainContextLoad, generateGBrainSaveResults, generateBrainPreflight, generateBrainCacheRefresh } from './gbrain';
 import { generateTasksSectionEmit } from './tasks-section';
 import { SECTION, SECTION_INDEX } from './sections';
@@ -43,7 +41,6 @@ import { generateThirdPartyActions } from './third-party-actions';
 import { ASIDE_LOCAL_HOST_RULE, generateAsideSetup, generateAsideCookbook, generateAsideResearch, generateUntrustedContentWarning, asideExecPrelude, asideResearchSend } from './aside';
 import { generateCommandReference, generateSnapshotFlags, generateBrowseSetup, generateBrowseFallback } from './browse';
 import { generateDesignDocDiscovery } from './design-doc-discovery';
-import { generateTestValueBar } from './test-value';
 import { generateImplementerDispatchRules } from './dispatch-rules';
 import { generateCoordinatorContract, generateSpecWorker } from './coordinator-contract';
 import { generateAutoplanDisclosures, generateAutoplanDriverCodes, generateAutoplanDriverCommands, generateAutoplanDriverFiles, generateAutoplanDriverGate, generateAutoplanDriverPhases, generateAutoplanDriverResultFormat, generateAutoplanUnattendedGate, generateAutoplanUnattendedVoice } from './autoplan-driver';
@@ -51,7 +48,6 @@ import { generateVoiceTriggerRouting } from './voice-triggers';
 import { generateTranscriptDiscovery, generateTranscriptSources } from './transcripts';
 import { generateContractDoneMeans } from './contract-done-means';
 import { generateShortReview } from './short-review';
-import { generateFlowAudit } from './flow-audit';
 import { generateRightThing } from './right-thing';
 import { USER_TEXT_RULE } from '../../lib/user-text-rule';
 
@@ -109,7 +105,6 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   PLAN_FILE_REVIEW_REPORT: generatePlanFileReviewReport,
   EXIT_PLAN_MODE_GATE: generateExitPlanModeGate,
   ANTI_SHORTCUT_CLAUSE: generateAntiShortcutClause,
-  TEST_VALUE_BAR: generateTestValueBar,
   IMPLEMENTER_DISPATCH_RULES: generateImplementerDispatchRules,
   SPEC_REVIEW_LOOP: generateSpecReviewLoop,
   DESIGN_SKETCH: generateDesignSketch,
@@ -117,22 +112,16 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   DESIGN_MOCKUP: generateDesignMockup,
   DESIGN_SHOTGUN_GENERATION: generateDesignShotgunGeneration,
   DESIGN_SHOTGUN_LOOP: generateDesignShotgunLoop,
-  BENEFITS_FROM: generateBenefitsFrom,
   CODEX_SECOND_OPINION: generateCodexSecondOpinion,
   ADVERSARIAL_STEP: generateAdversarialStep,
   DEPLOY_BOOTSTRAP: generateDeployBootstrap,
-  CODEX_PLAN_REVIEW: generateCodexPlanReview,
   IMPLEMENTATION_MODEL_HANDOFF: generateImplementationModelHandoff,
   CO_AUTHOR_TRAILER: generateCoAuthorTrailer,
   SETUP_COMMAND: generateSetupCommand,
   LEARNINGS_SEARCH: generateLearningsSearch,
   LEARNINGS_LOG: generateLearningsLog,
-  INVOKE_SKILL: generateInvokeSkill,
   REVIEW_ARMY: generateReviewArmy,
   SHORT_REVIEW: generateShortReview,
-  DX_FRAMEWORK: generateDxFramework,
-  DX_ERROR_ITEMS: generateDxErrorItems,
-  DX_ERROR_COMPACT: generateDxErrorCompact,
   TASTE_PROFILE: generateTasteProfile,
   BIN_DIR: (ctx) => ctx.paths.binDir,
   // Quotable runtime root for paths under gstack's install (freeze/bin, bin, lib):
@@ -165,5 +154,4 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   TRANSCRIPT_SOURCES: generateTranscriptSources,
   TRANSCRIPT_DISCOVERY: generateTranscriptDiscovery,
   CONTRACT_DONE_MEANS: generateContractDoneMeans,
-  FLOW_AUDIT: generateFlowAudit,
 };

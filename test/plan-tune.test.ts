@@ -197,7 +197,6 @@ describe('registry breadth', () => {
       'plan-ceo-review',
       'plan-eng-review',
       'plan-design-review',
-      'plan-devex-review',
       'land-and-deploy',
     ];
     for (const skill of highVolume) {
@@ -316,7 +315,7 @@ describe('option label → registered key (#2623)', () => {
     expect(resolveOptionKey('plan-eng-review-ci-typecheck', 'Fix now')).toBeUndefined();
     expect(resolveOptionKey('hook-0123456789', 'Accept')).toBeUndefined();
     // Registered question with no options list.
-    expect(resolveOptionKey('plan-devex-review-persona', 'Accept')).toBeUndefined();
+    expect(resolveOptionKey('NOOPTIONS', 'Accept')).toBeUndefined();
     // A label that names none of the question's options.
     expect(resolveOptionKey('plan-eng-review-arch-finding', 'Restore the parallel typecheck job')).toBeUndefined();
     // Cues anchor at the start of the label, never mid-sentence.

@@ -892,7 +892,7 @@ function resolvePlaceholders(
 /**
  * Build the TemplateContext from a template's frontmatter. Shared by SKILL.md
  * and section generation so sections inherit the SAME context the parent skill
- * resolves with (skillName, tier, benefitsFrom, interactive) — enforced by
+ * resolves with (skillName, tier, interactive) — enforced by
  * test/template-context-parity.test.ts. skillNameOverride lets section
  * generation pin the parent skill's name instead of deriving "sections".
  */
@@ -906,16 +906,12 @@ function buildContext(
   const { name: extractedName } = extractNameAndDescription(tmplContent);
   const dirName = path.basename(path.dirname(tmplPath));
   const skillName = PREFIXED_SKILLS.includes(dirName) ? dirName : skillNameOverride || extractedName || dirName;
-  const benefitsMatch = tmplContent.match(/^benefits-from:\s*\[([^\]]*)\]/m);
-  const benefitsFrom = benefitsMatch
-    ? benefitsMatch[1].split(',').map(s => s.trim()).filter(Boolean)
-    : undefined;
   const tierMatch = tmplContent.match(/^preamble-tier:\s*(\d+)$/m);
   const preambleTier = tierMatch ? parseInt(tierMatch[1], 10) : undefined;
   const interactiveMatch = tmplContent.match(/^interactive:\s*(true|false)\s*$/m);
   const interactive = interactiveMatch ? interactiveMatch[1] === 'true' : undefined;
   return {
-    skillName, tmplPath, benefitsFrom, host, paths: HOST_PATHS[host],
+    skillName, tmplPath, host, paths: HOST_PATHS[host],
     preambleTier, model: options.model ?? getHostConfig(host).defaultModel, explicitModel: options.model != null && !options.implicitModel, interactive, explainLevel: options.explainLevel, installRoot: options.installRoot, planMode: options.planMode, operationalLearnings: options.operationalLearnings,
     ...(options.modules ? { modules: options.modules } : {}),
   };
@@ -1150,7 +1146,7 @@ function processSectionTemplate(
   const hostConfig = getHostConfig(host);
 
   // Read the owning SKILL.md.tmpl so the section inherits the parent's name +
-  // tier + benefits-from (TemplateContext parity). Fall back to the dir name.
+  // tier (TemplateContext parity). Fall back to the dir name.
   const parentTmplPath = path.join(ROOT, skillDir, 'SKILL.md.tmpl');
   const parentContent = fs.existsSync(parentTmplPath) ? fs.readFileSync(parentTmplPath, 'utf-8') : '';
   const parentName = (parentContent && extractNameAndDescription(parentContent).name) || skillDir;

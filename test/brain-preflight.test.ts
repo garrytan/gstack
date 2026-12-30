@@ -76,7 +76,7 @@ describe('generateBrainPreflight', () => {
   });
 
   test('per-project entities are loaded WITH --project "$SLUG"', () => {
-    const out = generateBrainPreflight(buildCtx('plan-devex-review'));
+    const out = generateBrainPreflight(buildCtx('plan-design-review'));
     expect(out).toContain('--project "$SLUG"');
   });
 });

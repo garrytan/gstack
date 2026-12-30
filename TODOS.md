@@ -1593,7 +1593,7 @@ installs a pinned Codex CLI off PATH (`GSTACK_CI_CODEX_BIN_DIR`), paid lanes log
 it in under a CI-only home, and `scopeCodexAccess()` in `scripts/lib/paid-cases.ts`
 exposes it only to the Codex files (`codex-e2e`, `codex-e2e-sol-scope`,
 `codex-e2e-shared-libs`, `codex-e2e-recommendation-substance`,
-`skill-e2e-outside-voice`, `skill-e2e-outside-plan-disabled`) and the
+`skill-e2e-outside-voice`) and the
 `codex-review` case. Those five excluded files left `PERIODIC_CI_EXCLUDE`;
 `test/codex-ci-access.test.ts` pins the scoping.
 
@@ -2074,8 +2074,7 @@ deletes the FIRST line matching `^<field>:` anywhere in the file, not just insid
 the frontmatter block, and would orphan continuation lines of a block-style YAML
 value. Slice the frontmatter, strip within it, reassemble.
 
-**Why:** Latent mis-strip class: a skill body line beginning `interactive:` or
-`benefits-from:` (e.g. a skill documenting the frontmatter contract) would be
+**Why:** Latent mis-strip class: a skill body line beginning `interactive:` (e.g. a skill documenting the frontmatter contract) would be
 silently deleted from the render. Zero live collisions today (verified across all
 tracked SKILL.md bodies during the v1.69.x token-reduction Phase 0 review), but
 each new stripFields entry widens the exposure.

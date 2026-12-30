@@ -638,7 +638,8 @@ await Bun.write(${JSON.stringify(resultPath)}, JSON.stringify({ results, onboard
           expect(startup.design).toBe(item.files?.['DESIGN.md'] ?? null);
           expect(startup.inheritedTodos).toBe(false);
           expect(startup.skill).toContain(`name: ${item.skillName}`);
-          expect(startup.sections).toBe(fs.readFileSync(path.join(ROOT, item.skillName, 'sections/review-sections.md'), 'utf8'));
+          const sections = path.join(ROOT, item.skillName, 'sections/review-sections.md');
+          expect(startup.sections).toBe(fs.existsSync(sections) ? fs.readFileSync(sections, 'utf8') : null);
           expect(events.filter((event) => event.type === 'input').map((event) => event.data).join(''))
             .toBe(`/${item.skillName}${item.namedTarget ? ' PLAN.md' : ''}\r` + (item.mode === 'prerequisite' ? `${item.custom ? '1\r' : '2'}${item.skipIndex}`
               : item.mode === 'permission-lifecycle' ? '1\r1\r2'

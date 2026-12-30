@@ -292,9 +292,10 @@ plan, and `plan-ceo-review-prosons-cadence` checks how it asks. The cases for wh
 (`plan-ceo-mode-routing`, `plan-ceo-review-selective`, `plan-ceo-review-format-mode`, `auto-decide-preserved`),
 the approaches menu (`plan-ceo-review-format-approach`), the eleven sections (`plan-ceo-section-loading`), one
 question per finding or idea (`plan-ceo-finding-floor`, `plan-ceo-split-overflow`), its plan-mode handshake
-(`plan-ceo-review-plan-mode`; the DX case keeps the shared one) and two comparisons of its long and carved text
+(`plan-ceo-review-plan-mode`; `plan-mode-no-op` keeps the shared one) and two comparisons of its long and carved text
 (`auq-consistency`, `auq-verbose-vs-carved-ab`). The question format gate `auq-format-gate` now runs on
-`/plan-devex-review`.
+`/plan-design-review`. `outside-plan-disabled-no-fallback` went too: no page runs the shared outside plan
+review any more, so there is nothing to switch off.
 
 ## Remaining work, not claimed savings
 

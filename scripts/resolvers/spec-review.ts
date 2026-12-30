@@ -1,13 +1,11 @@
 /**
- * Spec review loops, benefits-from, and the anti-shortcut clause.
+ * Spec review loop and the anti-shortcut clause.
  *
  * Moved from scripts/resolvers/review.ts.
  */
 import { type TemplateContext } from './types';
-import { generateInvokeSkill } from './composition';
 import { CC_BACKGROUND_DEFAULT_SINCE, FOREGROUND_IF_AVAILABLE, BACKGROUND_RECOVERY } from './constants';
 import { CODEX_SUBAGENT_DISPATCH } from '../../hosts/codex';
-import { DESIGN_DOC_DISCOVERY_BLOCK } from './design-doc-discovery';
 
 export function generateAntiShortcutClause(_ctx: TemplateContext): string {
   if (_ctx.skillName === 'plan-design-review') return `**Anti-shortcut clause:** Review every section and outside voice finding. The plan records the review; writing a finding into it is not approval. For each finding:
@@ -17,7 +15,6 @@ export function generateAntiShortcutClause(_ctx: TemplateContext): string {
 - **Factual correction:** Correct descriptions against source evidence without authorizing behavior changes.
 
 Never skip sections or the terminal report. Do not invent a question merely because a finding came from another section or reviewer.`;
-  if (_ctx.skillName === 'plan-devex-review') return `**Anti-shortcut clause:** Evaluate every section and outside voice finding through the decision gate below. The plan records the interactive review; writing findings into it never substitutes for approval. Ask once per new or reopened independent decision, wait for the actual answer, and apply only its accepted scope. Necessary code, tests and docs for an exact previously selected contract do not reopen it: cite that selected answer and scope, retain the finding and proof, and disclose the follow-through. Correct factual descriptions against source evidence without authorizing behavior changes. A broad approach or recommendation does not approve independent remedies or optional verification depth. Concrete new risks or changed assumptions may reopen a decision and must be presented. Never skip sections or the terminal report, or invent a question merely because a finding came from another section or reviewer.`;
   return `**Anti-shortcut clause:** The plan file records the interactive review; it cannot replace it. Take each non-trivial finding through AskUserQuestion, wait for the answer, and apply only the accepted choice before writing it into the plan. Only a review with zero findings in every section reaches ExitPlanMode without asking. Never skip sections or the terminal report.`;
 }
 
@@ -139,53 +136,4 @@ reviewer-confirmed resolutions. An unavailable score is null, never invented.`;
 
 export function generateSpecReviewLoop(ctx: TemplateContext): string {
   return generateOfficeHoursSpecReviewLoop(ctx.host);
-}
-
-export function generateBenefitsFrom(ctx: TemplateContext): string {
-  if (!ctx.benefitsFrom || ctx.benefitsFrom.length === 0) return '';
-
-  const skillList = ctx.benefitsFrom.map(s => `\`/${s}\``).join(' or ');
-  const first = ctx.benefitsFrom[0];
-
-  // Reuse the INVOKE_SKILL resolver for the actual loading instructions
-  const invokeBlock = generateInvokeSkill(ctx, [first]);
-
-  return `## Prerequisite Skill Offer
-
-When the design doc check above prints "No design doc found," offer the prerequisite
-skill before proceeding.
-
-Skip the offer and proceed with the standard review when the preamble echoed \`SESSION_KIND\` \`spawned\` or \`headless\`.
-
-Say to the user via AskUserQuestion:
-
-> "No design doc found for this branch. ${skillList} produces a structured problem
-> statement, premise challenge, and explored alternatives — it gives this review much
-> sharper input to work with. Takes about 10 minutes. The design doc is per-feature,
-> not per-product — it captures the thinking behind this specific change."
-
-Options:
-- A) Run /${first} now (we'll pick up the review right after)
-- B) Skip — proceed with standard review
-
-If they skip: "No worries — standard review. If you ever want sharper input, try
-/${first} first next time." Then proceed normally. Do not re-offer later in the session.
-
-If they choose A:
-
-Say: "Running /${first} inline. Once the design doc is ready, I'll pick up
-the review right where we left off."
-
-${invokeBlock}
-
-After /${first} completes, re-run the design doc check:
-\`\`\`bash
-setopt +o nomatch 2>/dev/null || true  # zsh compat
-SLUG=$(~/.claude/skills/gstack/browse/bin/remote-slug 2>/dev/null || basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
-BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null | tr '/' '-' || echo 'no-branch')
-${DESIGN_DOC_DISCOVERY_BLOCK}
-\`\`\`
-
-If a design doc is now found, read it and continue the review.
-If none was produced (user may have cancelled), proceed with standard review.`;
 }

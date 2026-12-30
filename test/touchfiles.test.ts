@@ -149,7 +149,7 @@ describe('selectTests', () => {
   ])('live runtime dependency selects PTY consumers: %s', (file) => {
     const result = selectTests([file], E2E_TOUCHFILES);
     expect(result.reason).toBe('diff');
-    expect(result.selected).toContain('plan-devex-review-plan-mode');
+    expect(result.selected).toContain('plan-mode-no-op');
     expect(result.selected).not.toContain('retro');
   });
 

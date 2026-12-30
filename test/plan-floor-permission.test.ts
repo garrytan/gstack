@@ -539,7 +539,7 @@ test('duplicate declarations and existing fixture files cannot be rewritten into
 test.each(['auq_observed','timeout','throw'])('both actual floor registrations keep the declared actor and %s outcome', outcome => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'floor-registration-free-'));
   const worker = path.join(dir,'registrations.test.ts'), facts = path.join(dir,'calls.jsonl');
-  const files = ['design','devex'].map(kind => path.join(ROOT,`test/skill-e2e-plan-${kind}-finding-floor.test.ts`));
+  const files = [path.join(ROOT,'test/skill-e2e-plan-design-finding-floor.test.ts')];
   try {
     for (const file of files) expect(fs.statSync(file).isFile()).toBe(true);
     fs.writeFileSync(worker, `
@@ -548,19 +548,14 @@ import fs from 'node:fs';
 import {CAPTURE_LONG_MS} from ${JSON.stringify(path.join(ROOT,'test/helpers/eval-budgets.ts'))};
 mock.module(${JSON.stringify(path.join(ROOT,'test/helpers/e2e-gate.ts'))},()=>({describeE2ETier:()=>describe}));
 mock.module(${JSON.stringify(path.join(ROOT,'test/helpers/claude-pty-runner.ts'))},()=>({runPlanSkillFloorCheck:async opts=>{
-  const kind=/^plan-(design|devex)-review$/.exec(opts.skillName)?.[1];
+  const kind=/^plan-(design)-review$/.exec(opts.skillName)?.[1];
   expect(kind).toBeDefined();
   expect(opts.requestedPlanPath).toBe('/tmp/gstack-test-plan-'+kind+'-floor.md');
   expect(opts.followUpPrompt.split(opts.requestedPlanPath)).toHaveLength(2);
   expect(opts.timeoutMs).toBe(CAPTURE_LONG_MS);
-  expect(opts.productType).toBe(kind==='devex'?'sdk-documentation':undefined);
+  expect(opts.productType).toBeUndefined();
   expect(opts.env).toEqual({QUESTION_TUNING:'false',EXPLAIN_LEVEL:'default'});
-  if(kind==='devex'){
-    expect(opts.devexSetupContext).toContain('Confirmed persona: a hands-on developer making a first SDK call.');
-    expect(opts.devexSetupContext).toContain(opts.followUpPrompt.split('## Onboarding flow\\n')[1].replace(/\\s+/g,' '));
-    expect(opts.devexSetupContext).toContain('proposed fixes and scope changes remain undecided');
-    expect(opts.devexSetupContext).toContain("Follow the skill's normal interactive decision workflow for target, magical moment, and remedy choices.");
-  }else expect(opts.devexSetupContext).toBeUndefined();
+  expect(opts.devexSetupContext).toBeUndefined();
   fs.appendFileSync(${JSON.stringify(facts)},JSON.stringify({kind,path:opts.requestedPlanPath})+'\\n');
   if(${JSON.stringify(outcome)}==='throw')throw Error('controlled runner failure');
   return {outcome:${JSON.stringify(outcome)},auqObserved:${outcome === 'auq_observed'},elapsedMs:1,summary:'controlled outcome',evidence:'fixture'};
@@ -573,7 +568,7 @@ ${files.map(file => `await import(${JSON.stringify(file)});`).join('\n')}
     const output = result.stdout.toString()+result.stderr.toString();
     expect(result.exitCode,output).toBe(outcome === 'auq_observed' ? 0 : 1);
     expect(fs.readFileSync(facts,'utf8').trim().split('\n').map(line=>JSON.parse(line).kind).sort())
-      .toEqual(['design','devex']);
+      .toEqual(['design']);
     if(outcome !== 'auq_observed') expect(output).toContain(outcome === 'throw' ? 'controlled runner failure' : 'floor test FAILED: outcome=timeout');
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
 },25_000);

@@ -247,7 +247,7 @@
       "name": "devex-review",
       "dir": "devex-review",
       "pack": "dev-tools",
-      "description": "Live developer experience audit. Use for: live dx audit, test developer experience. (gstack)",
+      "description": "Follows a tool's docs as a newcomer in an empty folder and reports what breaks. Use for: live dx audit, test developer experience. (gstack)",
       "path": "devex-review/SKILL.md",
       "template_path": "devex-review/SKILL.md.tmpl"
     },
@@ -399,7 +399,7 @@
       "name": "modernize",
       "dir": "modernize",
       "pack": "release",
-      "description": "Bring an aging PR onto its current base and decide: MODERNIZE, REWORK or CLOSE. Use for: modernize this pr, rebase this old pr. (gstack)",
+      "description": "Is an old pull request still worth landing? Use for: modernize this pr, rebase this old pr. (gstack)",
       "path": "modernize/SKILL.md",
       "template_path": "modernize/SKILL.md.tmpl"
     },
@@ -431,7 +431,7 @@
       "name": "plan-devex-review",
       "dir": "plan-devex-review",
       "pack": "dev-tools",
-      "description": "Interactive developer experience plan review. Use for: developer experience review, dx plan review. (gstack)",
+      "description": "Fixes a plan so that developers can use the result: API, CLI, SDK, docs. Use for: developer experience review, dx plan review. (gstack)",
       "path": "plan-devex-review/SKILL.md",
       "template_path": "plan-devex-review/SKILL.md.tmpl"
     },
@@ -527,7 +527,7 @@
       "name": "test-audit",
       "dir": "test-audit",
       "pack": "dev-tools",
-      "description": "Find low-value or duplicate tests and the test-only code they keep alive. Report-only unless you approve a batch. Use for: audit the test suite. (gstack)",
+      "description": "Find tests that prove nothing or only repeat another one, and code that only tests still use. Use for: audit the test suite, find low-value tests. (gstack)",
       "path": "test-audit/SKILL.md",
       "template_path": "test-audit/SKILL.md.tmpl"
     },
