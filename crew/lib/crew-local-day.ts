@@ -63,7 +63,7 @@ const codexFiles = (env: NodeJS.ProcessEnv) =>
   under(path.join(env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex'), 'sessions')).flatMap(under).flatMap(under).flatMap(under).filter((f) => f.endsWith('.jsonl'));
 
 /** What it usually takes to land what the workers finished, tell the owner, and say no to one more job. */
-const ANSWERS_KEPT_BACK = 6;
+const ANSWERS_KEPT_BACK = 4;
 const TURNS_KEPT_BACK = 2;
 /** One Captain's answer: the mean of 200 in 24 of its sessions. */
 const USUAL_ANSWER = { fresh: 2_200, output: 675 };
