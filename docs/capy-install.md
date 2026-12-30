@@ -516,7 +516,7 @@ records. `UBI_OWNER` and lane ownership records take the same full id.
 
 ## Browser
 
-`bin/gstack-capy-install` passes `--pack full` to `./setup` on Capy cloud machines so opt-in skills such as `/browse` (`browser`), `/design-html` (`design`), and `/captain` (`ops`) are available automatically; on a standalone non-Capy install, bare `./setup` installs core only, so add opt-in skills with `./setup --add-include browse,design-html` (or set your active pack list with `./setup --pack browser,design`).
+`bin/gstack-capy-install` passes `--pack full` to `./setup` on Capy cloud machines so opt-in skills such as `/browse` (`browser`), `/design-html` (`design`), and `/retro` (`ops`) are available automatically; on a standalone non-Capy install, bare `./setup` installs core only, so add opt-in skills with `./setup --add-include browse,design-html` (or set your active pack list with `./setup --pack browser,design`).
 
 The default Capy install prints `SKIP browser (lazy; gstack-browser-ensure
 installs on first use)` and downloads nothing. The first browser skill run
