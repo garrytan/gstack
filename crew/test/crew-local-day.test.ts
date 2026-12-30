@@ -185,6 +185,17 @@ describe('the daily limit', () => {
     expect(start('one', 0.05, 'go', cap.env).status).toBe(2);
   }, 60_000);
 
+  test('status says how much of what is left a new worker can have, and that is what start allows', () => {
+    const cap = session('s-1');
+    crew(['limit', '--day', '0.5'], cap.env);
+    real('s-1', [[2, 13121, 10127, 254], [2, 23248, 1863, 1357], [2, 25111, 1886, 290], [2, 26997, 447, 36, 'end']]);
+    const room = Number(/New workers can have \$(\d\.\d\d) of that/.exec(crew(['status'], cap.env).stdout)?.[1]);
+    expect(room).toBeGreaterThan(0.05);
+    expect(start('one', room + 0.01, 'go', cap.env).status).toBe(2);
+    expect(start('two', room - 0.01, 'go', cap.env).status).toBe(0);
+    crew(['wait']);
+  }, 60_000);
+
   test('a limit file nobody can read stops the start, and no limit at all is said, not enforced', () => {
     const go = start('one', 2, 'go');
     expect(go.status, go.stderr).toBe(0);
