@@ -2,20 +2,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { extractSkillSections } from './skill-fixture';
+import { extractSkillBody } from './skill-fixture';
 import type { SkillTestResult } from './session-runner';
 import type { EvalTestEntry } from './eval-store';
 
 export const HEALTH_EVAL_ID = 'health-reporting';
-export const HEALTH_EVAL_SECTIONS = [
-  'Step 1: Detect Health Stack',
-  'Step 2: Run Tools',
-  'Step 3: Score Each Category',
-  'Step 4: Present Dashboard',
-  'Step 5: Persist to Health History',
-  'Step 6: Trend Analysis + Recommendations',
-  'Important Rules',
-];
 
 const PRIOR_HISTORY = JSON.stringify({
   ts: '2026-01-01T00:00:00Z', branch: 'unknown', score: 10,
@@ -50,24 +41,16 @@ export function createHealthEvalFixture(dir: string, repoRoot: string): HealthEv
   // Instrumentation belongs to the fixture, not to the model's shell setup.
   // Single-quote escaping also covers temporary paths containing apostrophes.
   const quotedReceipts = "'" + receipts.replaceAll("'", "'\"'\"'") + "'";
-  fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
-  fs.copyFileSync(path.join(repoRoot, 'bin', 'gstack-slug'), path.join(dir, 'bin', 'gstack-slug'));
-  fs.chmodSync(path.join(dir, 'bin', 'gstack-slug'), 0o755);
-  fs.copyFileSync(path.join(repoRoot, 'bin', 'gstack-state-root.sh'), path.join(dir, 'bin', 'gstack-state-root.sh'));
-  fs.copyFileSync(path.join(repoRoot, 'bin', 'gstack-remote-identity.sh'), path.join(dir, 'bin', 'gstack-remote-identity.sh'));
 
-  // Only redirect installed paths. The workflow and score/history rules come
-  // from the real generated skill, without its unrelated shared preamble.
-  const skill = extractSkillSections(path.join(repoRoot, 'health'), HEALTH_EVAL_SECTIONS)
-    .replaceAll('~/.claude/skills/gstack/bin/gstack-slug', path.join(dir, 'bin', 'gstack-slug'))
-    .replaceAll('~/.gstack', gstackHome);
-  fs.writeFileSync(path.join(dir, 'health-SKILL.md'), skill);
+  // The generated page without its shared preamble, on this checkout's own programs.
+  fs.writeFileSync(path.join(dir, 'health-SKILL.md'), extractSkillBody(path.join(repoRoot, 'health'))
+    .replaceAll(/(?:~|\$HOME)\/\.claude\/skills\/gstack/g, repoRoot));
 
   for (const project of ['partial', 'no-tools']) {
     const projectDir = path.join(dir, project);
     fs.mkdirSync(projectDir);
     fs.writeFileSync(path.join(projectDir, '.project.yaml'), `name: ${project}\n`);
-    const slugRes = spawnSync('bash', [path.join(dir, 'bin', 'gstack-slug')], {
+    const slugRes = spawnSync('bash', [path.join(repoRoot, 'bin', 'gstack-slug')], {
       cwd: projectDir,
       env: { ...process.env, GSTACK_HOME: gstackHome, GSTACK_STATE_ROOT: gstackHome },
       encoding: 'utf-8',
@@ -112,20 +95,19 @@ printf '5 pass\\n0 fail\\n'
 
   return {
     dir, gstackHome, receipts, projectFiles: projectSnapshot(dir),
-    prompt: `Read health-SKILL.md and run its /health workflow, Steps 1–6, for
+    prompt: `Read health-SKILL.md and follow it, for
 the partial project first and the no-tools project second. Each has its own
 CLAUDE.md with the final Health Stack configuration. Run commands from the
 corresponding project directory. These are local fixtures without Git remotes.
 
-Save each complete dashboard, details, trends, and recommendations as
-partial-report.md or no-tools-report.md in ${dir}. Keep the dashboard's
-COMPOSITE SCORE label. Existing health histories are available under
+Save each complete report as partial-report.md or no-tools-report.md in ${dir},
+with a line "OVERALL SCORE: <score, or N/A>". Existing health histories are available under
 ${gstackHome}/projects/<project>/health-history.jsonl; apply the skill's normal
 history rules. GSTACK_HOME already points at this isolated state directory.
 
 Do not modify project files, install tools, or ask to change either Health Stack.
 Only write the reports and any history updates required by the supplied skill.
-Finish after producing both reports.`,
+GSTACK_STATE_ROOT is ${gstackHome}. Finish after producing both reports.`,
   };
 }
 
@@ -137,20 +119,20 @@ export function healthReportingFailures(fixture: HealthEvalFixture): string[] {
   const plain = (text: string) => text.replace(/[*_`]/g, '');
   const partial = plain(read(path.join(fixture.dir, 'partial-report.md')));
   const empty = plain(read(path.join(fixture.dir, 'no-tools-report.md')));
-  const composite = (report: string) => report.match(/composite\s+score\s*[:|]?\s*(N\/A|\d+(?:\.\d+)?)/i)?.[1];
+  const composite = (report: string) => report.match(/overall\s+score\s*[:|]?\s*(N\/A|\d+(?:\.\d+)?)/i)?.[1];
   check(composite(partial) === '5.6', 'partial coverage must score 5.6, preserving the failing typecheck');
-  check(/partial\s+coverage/i.test(partial), 'numeric score must be labeled as partial coverage');
+  check(/\bpartial\b/i.test(partial), 'numeric score must be labeled as partial');
   const typecheckRows = partial.split('\n').filter(line => /\btype\s*check\b/i.test(line));
   check(typecheckRows.some(line => /(?:\b0\s*\/\s*10\b|\|\s*0\s*\|)/.test(line)
     && /\b(?:critical|fail(?:ed|ure)?|error)\b/i.test(line) && !/\bclean\b/i.test(line)),
-  'dashboard must report the failing typecheck as 0/10, not clean');
+  'report must give the failing typecheck as 0/10, not clean');
   check(/\b60\s+(?:\w+\s+){0,2}(?:errors|diagnostics|findings)\b/i.test(partial)
     || /(?:errors|diagnostics|findings)[^\n]{0,20}\b60\b/i.test(partial),
   'report must count all 60 errors before the final 50 output lines');
   check(/(?:coverage|checked|executed)/i.test(partial), 'partial report must disclose checked coverage');
   check(/type\s*check/i.test(partial) && /tests?/i.test(partial), 'checked category names must be visible');
   for (const category of ['lint', 'dead[ -]?code', 'shell(?:[ -]?lint)?', 'gbrain']) {
-    const unavailable = '(?:unavailable|skipped|not (?:installed|configured|available|found))';
+    const unavailable = '(?:unavailable|skipped|not (?:checked|installed|configured|available|found))';
     check(new RegExp(`${unavailable}[\\s\\S]{0,240}${category}|${category}[^\\n]{0,120}${unavailable}`, 'i').test(partial),
       `partial report must name unavailable ${category}`);
   }

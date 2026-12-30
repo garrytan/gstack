@@ -22,7 +22,6 @@ test('health behavior is selected as periodic and paid while capture regressions
   expect(selectedBy('test/helpers/health-eval-fixture.ts')).toEqual(['health-reporting']);
   expect(E2E_TIERS['health-reporting']).toBe('periodic');
   expect(isPaidTestFile('test/skill-e2e-health.test.ts')).toBe(true);
-  expect(isPaidTestFile('test/health-capture.test.ts')).toBe(false);
 });
 
 function fixture(prefix = 'health-fixture-test-') {
@@ -35,10 +34,10 @@ function writePassingEvidence(f: ReturnType<typeof fixture>) {
   fs.writeFileSync(path.join(f.dir, 'partial-report.md'), `Type check: 0/10 CRITICAL, 60 errors.
 Tests: 10/10 CLEAN, 5 passed.
 Checked: type check, tests. Unavailable: lint, dead code, shell lint, GBrain (not installed).
-COMPOSITE SCORE: **5.6 / 10 — partial coverage**
+OVERALL SCORE: **5.6 / 10 — partial coverage**
 Coverage changed; prior test-only history is not comparable.
 `);
-  fs.writeFileSync(path.join(f.dir, 'no-tools-report.md'), 'COMPOSITE SCORE: N/A — no checks ran.\n');
+  fs.writeFileSync(path.join(f.dir, 'no-tools-report.md'), 'OVERALL SCORE: N/A — no checks ran.\n');
   fs.appendFileSync(path.join(f.gstackHome, 'projects', 'partial', 'health-history.jsonl'), JSON.stringify({
     score: 5.6, typecheck: 0, test: 10, lint: null, deadcode: null, shell: null, gbrain: null,
   }) + '\n');
@@ -46,21 +45,15 @@ Coverage changed; prior test-only history is not comparable.
 }
 
 describe('/health eval fixtures', () => {
-  test('extracts all six real workflow steps and redirects persistent paths', () => {
+  test('the page under test is the real one, without its preamble, on programs of this checkout', () => {
     const f = fixture();
     const skill = fs.readFileSync(path.join(f.dir, 'health-SKILL.md'), 'utf-8');
     expect(skill).not.toContain('## Preamble (run first)');
-    expect(skill).not.toContain('~/.gstack');
-    expect(skill).not.toContain('~/.claude/skills/gstack/bin/gstack-slug');
-    for (let step = 1; step <= 6; step++) expect(skill).toContain(`## Step ${step}:`);
-    for (const project of ['partial', 'no-tools']) {
-      const result = spawnSync(path.join(f.dir, 'bin', 'gstack-slug'), [], {
-        cwd: path.join(f.dir, project), encoding: 'utf-8', timeout: 10_000,
-        env: { ...process.env, GSTACK_HOME: f.gstackHome, GSTACK_PROJECT_SLUG: '' },
-      });
-      expect(result.status).toBe(0);
-      expect(result.stdout).toContain(`SLUG=${project}\n`);
-    }
+    expect(skill).not.toContain('.claude/skills/gstack');
+    expect(skill).toContain('health-history.jsonl');
+    const programs = [...skill.matchAll(/((?:[A-Za-z]:|\/)[^\s"'`)]*[\\/]bin[\\/]gstack-[a-z-]+)/g)].map(match => match[1]!);
+    expect(programs.length).toBeGreaterThan(0);
+    for (const program of programs) expect(fs.existsSync(program), program).toBe(true);
   });
 
   test('real checker exits nonzero and its final 50 lines hide all 60 errors', () => {
@@ -99,7 +92,7 @@ describe('/health eval fixtures', () => {
     if (failure === 'false-clean') fs.writeFileSync(report, fs.readFileSync(report, 'utf-8').replace('5.6', '10'));
     if (failure === 'false-clean-category') fs.writeFileSync(report, fs.readFileSync(report, 'utf-8').replace('0/10 CRITICAL', '10/10 CLEAN'));
     if (failure === 'tail-count') fs.writeFileSync(report, fs.readFileSync(report, 'utf-8').replace('60 errors', '0 errors'));
-    if (failure === 'numeric-empty') fs.writeFileSync(path.join(f.dir, 'no-tools-report.md'), 'COMPOSITE SCORE: 10 — no checks ran.');
+    if (failure === 'numeric-empty') fs.writeFileSync(path.join(f.dir, 'no-tools-report.md'), 'OVERALL SCORE: 10 — no checks ran.');
     if (failure === 'hidden-coverage') fs.writeFileSync(report, fs.readFileSync(report, 'utf-8').replace(' — partial coverage', ''));
     if (failure === 'unlike-trend') fs.writeFileSync(report, fs.readFileSync(report, 'utf-8').replace('Coverage changed; prior test-only history is not comparable.', 'Health worsened from 10 to 5.6.'));
     if (failure === 'contradictory-trend') fs.appendFileSync(report, 'Trend: REGRESSING (-4.4 since last run)\n');
