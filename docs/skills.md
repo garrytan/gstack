@@ -80,7 +80,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/learn`](#learn) | untested | **Memory** | Manage what gstack learned across sessions. Review, search, prune, and export project-specific patterns and preferences. `/learn taste` turns the UI corrections you made this session into DESIGN.md rules you approve. |
 | [`/context-save`](../context-save/SKILL.md) | untested | **Save State** | Save working context (git state, decisions, remaining work) so any future session can resume. |
 | [`/context-restore`](../context-restore/SKILL.md) | untested | **Restore State** | Resume from a saved context, even across Conductor workspace handoffs. |
-| [`/health`](../health/SKILL.md) | untested | **Code Quality Dashboard** | Wraps type checker, linter, tests, dead code detection. Computes a weighted 0-10 score; tracks trends over time. |
+| [`/health`](../health/SKILL.md) | untested | **Code Quality Dashboard** | Runs your type checker, linter, tests and dead-code check, looks at what they leave out, and gives a 0-10 score you can compare over time. |
 | [`/ci-audit`](../ci-audit/SKILL.md) | untested | **CI Speed, Cost & Hygiene Auditor** | Audit GitHub Actions workflows, PR wall-clock critical paths, live runner spend, provider billing CSVs, weekly CI-00 alarms, cache/reuse efficiency, concurrency cancellation, CI history scripts, and ephemeral VMs (static, diff, speed, and run modes) via `bin/gstack-ci-audit`. |
 | [`/complexity-killer`](complexity-killer.md) | untested | **Simplification Auditor** | Read-only audit across CI workflows, hooks, rules, and always-loaded instructions ranking safe simplifications by cost, unique harm prevented, safe cut, and rollback via `bin/gstack-complexity-killer`. Opt-in via `./setup --add-include complexity-killer` (or `--pack ops`). |
 | [`/deslop-shared-libs`](#deslop-shared-libs) | untested | **Shared Code Reviewer** | Find worthwhile shared-code extractions in recent work. Recommendations only. |
@@ -786,24 +786,18 @@ Claude: Monitoring 8 pages every 2 minutes...
 
 ## `/deslop-shared-libs`
 
-Find shared code worth extracting from recent work. By default, the skill reviews
-the preceding 14 UTC days of commits and PRs, plus relevant current-branch work.
-It checks existing helpers, verifies compatible authored callers, and compares
-up to five new opportunities before recommending up to three. Estimates include
-tests and integration, so moving code into a new file does not count as savings.
-Fewer recommendations, including none, are valid.
+Name at most three pieces of duplicated code worth sharing, from the last 14 days
+of work or the time you name, uncommitted work included. It compares the copies
+line by line and says how they differ, looks in the git history and the open pull
+requests for someone who already tried it, and lists the copies that should stay
+apart and why. For each piece it gives the places, the shared function, what stays
+with each caller, what could go wrong, and which test has to come first. It
+changes nothing.
 
 ```text
 You: /deslop-shared-libs
 You: /deslop-shared-libs — focus on the API and workers over the past 30 days
 ```
-
-The report links the reviewed source, names the smallest useful helper and its
-callers, explains reliability gains and shared-failure risks, and separates work
-already covered by PRs. It checks older open PRs for candidate overlap within a
-bounded scan and discloses inaccessible history or incomplete coverage. It reads
-raw uncommitted source without running project hooks or filters. It never edits
-code, runs project tests, saves a report, or creates issues or PRs.
 
 ## `/write-skill`
 

@@ -43,7 +43,6 @@ import { generateThirdPartyActions } from './third-party-actions';
 import { ASIDE_LOCAL_HOST_RULE, generateAsideSetup, generateAsideCookbook, generateAsideResearch, generateUntrustedContentWarning, asideExecPrelude, asideResearchSend } from './aside';
 import { generateCommandReference, generateSnapshotFlags, generateBrowseSetup, generateBrowseFallback } from './browse';
 import { generateDesignDocDiscovery } from './design-doc-discovery';
-import { generateSharedLibsRubric, generateSafeGitPath } from './shared-libs';
 import { generateTestValueBar } from './test-value';
 import { generateImplementerDispatchRules } from './dispatch-rules';
 import { generatePlanRealityRows } from './plan-reality';
@@ -85,8 +84,6 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   FREE_TEXT_FILE: generateFreeTextFile,
   THIRD_PARTY_ACTIONS: generateThirdPartyActions,
   DESIGN_DOC_DISCOVERY: generateDesignDocDiscovery,
-  SHARED_LIBS_RUBRIC: generateSharedLibsRubric,
-  SAFE_GIT: generateSafeGitPath,
   UNTRUSTED_CONTENT_WARNING: generateUntrustedContentWarning,
   COMMAND_REFERENCE: generateCommandReference,
   SNAPSHOT_FLAGS: generateSnapshotFlags,

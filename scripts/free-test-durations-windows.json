@@ -657,7 +657,6 @@
     "test/push-destination.test.ts": 82948,
     "test/qa-deadline-publication-observer.test.ts": 50,
     "test/qa-deadline.test.ts": 25698,
-    "test/qa-health-rubric.test.ts": 202,
     "test/qid-marker.test.ts": 39,
     "test/question-tuning-registry-path.test.ts": 41,
     "test/r116-model-defaults.test.ts": 45,

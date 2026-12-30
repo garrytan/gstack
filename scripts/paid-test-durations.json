@@ -52,7 +52,6 @@
       "test/skill-e2e-session-intelligence.test.ts": 53080,
       "test/skill-e2e-shared-libs.test.ts": 658000,
       "test/skill-e2e-shared-libs.test.ts#shared-libs-read-only": 160556,
-      "test/skill-e2e-shared-libs.test.ts#shared-libs-unsupported-git": 87581,
       "test/skill-e2e-skillify.test.ts": 177262,
       "test/skill-e2e-test-value.test.ts": 216843,
       "test/skill-e2e-third-party-actions.test.ts": 71961,
