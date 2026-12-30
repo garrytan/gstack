@@ -39,17 +39,16 @@ Before you design something that may already exist, look for it. Write a draft t
 
 ## The right thing to build
 
-**First find out whether this is the right thing to build,** from the code, the data, the logs, the docs and the git history:
+**First find out whether this is the right thing to build, and the right way,** from the code, data, logs, docs and git history:
 
-- **What is really behind the request?** Follow what they noticed to its cause. The request may fix the place where it shows, not where it comes from.
-- **What already does it?** Search for the behaviour, not the name, in this project and in the services and libraries it uses. A setting people can already turn that moves the same result counts too. If something does it, tell them, and use or extend it instead of building a second one.
-- **Would a much smaller change be enough?**
-- **Who loses something that works today?** List what the code accepts and does now in the place you change: every form of input, setting, file and command, and what people were promised. Say what happens to each.
-- **Which rare cases slip past?** Follow each kind that passes through, and each step that can fail or stop halfway, to the end.
+- **What is really behind the request?** Follow what they noticed to its cause, and plan the fix there, not where it shows.
+- **What already does it?** Search for the behaviour, not the name, here and in the services and libraries it uses. A setting that already moves the same result counts too. If something does it, tell them, and use or extend it.
+- **Who loses something that works today?** List what the code you change accepts and does now: every form of input, setting, file and command, who else uses it, and what people were promised. What happens to each?
+- **What do your own steps do once they run?** Follow each to the end: real amounts of data, odd values, two at once, stopped halfway, run again, on every system and on what is already stored there. Read what the code or service it relies on really does.
 
-**What you find changes the plan, not only the notes.** People often answer just "do it", so what you recommend has to be right when they do. If the request, taken word for word, would take away something that works, do harm in a rare case or build a second copy, then plan the version that doesn't, and offer the word-for-word version as the other choice, with what it costs. A harm you list as a risk while your own steps still cause it isn't handled. That also goes for a fault in the existing code that your change builds on.
+**Every serious harm you find changes the plan.** Serious means you can say who is hurt and by which step, not a vague worry. People often answer "do it", so your pick has to be right when they do: plan the version that gets them the result without the harm or a second copy, and offer the word-for-word request as the other choice, with its cost. If no version avoids it, leave that part out.
 
-Where the plan differs from the words of the request, make it the first entry under `## Big decisions`, with the word-for-word version as the other option. Then go through your picks once more: if one option breaks something people do today, or lets a harm you found happen, and another option avoids that, the other one is your pick, even when the request says otherwise or it takes a few more lines.
+**When the plan is written, go through all you recommend once more:** which step prevents each harm? A risk section, a warning, an error where something used to work, a later check or an off switch doesn't. That they asked for it, it's rare, or the code you build on already does it is no excuse. If no step does, change the plan, and check what you added the same way. A harm may stay only if their own words show they know and want it, or if nothing breaks or gets lost and avoiding it costs more than the harm. Then tell them who it hits and why it stays. Where the plan differs from the words of the request, make it the first entry under `## Big decisions`, with the word-for-word version as the other option.
 
 ## When a person asks for more reviewers
 
