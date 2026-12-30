@@ -2,13 +2,18 @@ import { test, expect } from 'bun:test';
 import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { bunIsolationArgs } from '../lib/bun-isolation';
+
+// Windows can't start a script by its first line, so Bun gets the same flags there.
+const BIN = join(import.meta.dir, '../bin/gstack-hunt-rank');
+const RANK = process.platform === 'win32' ? [process.execPath, ...bunIsolationArgs(), BIN] : [BIN];
 
 function run(rows: unknown) {
   const dir = mkdtempSync(join(tmpdir(), 'hunt-rank-'));
   try {
     const path = join(dir, 'runs.json');
     writeFileSync(path, JSON.stringify(rows));
-    const child = Bun.spawnSync([join(import.meta.dir, '../bin/gstack-hunt-rank'), path], { timeout: 30_000 });
+    const child = Bun.spawnSync([...RANK, path], { timeout: 30_000 });
     if (child.exitCode !== 0) throw Error(child.stderr.toString());
     return JSON.parse(child.stdout.toString());
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -49,7 +54,7 @@ test('text in a report, and config beside it, is never run', () => {
     writeFileSync(join(dir, '.env'), `BUN_OPTIONS=--preload=${join(dir, 'evil.js')}\n`);
     const spawn = (rows: unknown) => {
       writeFileSync(join(dir, 'runs.json'), JSON.stringify(rows));
-      return Bun.spawnSync([join(import.meta.dir, '../bin/gstack-hunt-rank'), 'runs.json'], { cwd: dir, timeout: 30_000 });
+      return Bun.spawnSync([...RANK, 'runs.json'], { cwd: dir, timeout: 30_000 });
     };
     const extra = { command: attack, commands: [attack], beforeCommand: js, toString: attack, constructor: attack };
     const ranked = spawn([{ ...base, ...extra, name: attack }]);
