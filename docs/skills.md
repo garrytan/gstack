@@ -243,7 +243,7 @@ We took six real changes that did what was asked and were later taken back, went
 
 Plain Opus usually saw the harm, wrote it down as a risk and still recommended the plan that causes it. The line that fixed most of that says a finding has to change the plan, not only the notes.
 
-Read this as a small test, not as how often it helps you. We kept these six because plain Opus got them wrong; we dropped nine others that it solved both times, and two that it solved once. We added two lines to the pages after seeing which cases they missed, decided during the test to count only plans that are right as recommended, and shortened a few sentences afterwards. "Think bigger" wasn't tested. On two ordinary requests, every version just planned what was asked.
+Read this as a small test, not as how often it helps you. We kept these six because plain Opus got them wrong; we dropped nine others after it solved them in a single try, and two that it solved in one of two tries. We added two lines to the pages after seeing which cases they missed, decided during the test to count only plans that are right as recommended, and shortened a few sentences afterwards. "Think bigger" wasn't tested. On two ordinary requests, every version just planned what was asked.
 
 ---
 
