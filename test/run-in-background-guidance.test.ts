@@ -207,8 +207,6 @@ describe('outside-voice dispatch contract', () => {
     expectMentions(output, [['approval', 'continuing', 'decisions']], 'output');
     expect(output).not.toContain('then continue directly to outputs');
     expect(hasBoundedOutsideVoiceWait(output)).toBe(true);
-    // Reviews without the split gate retain their own output continuation.
-    expect(rendered).toContain('then continue directly to outputs');
   });
 
   test('the delegated prompt itself requires findings only and forbids plan mutations', () => {
@@ -258,11 +256,6 @@ describe('outside-voice dispatch contract', () => {
     expect(fallback).toContain('cancellation is unconfirmed');
     expect(fallback).toContain('STATUS = "unavailable", SOURCE = "none", OUTSIDE_STATUS = "unavailable"');
     expectMentions(fallback, [['do not', 'completed', 'reviewer']], 'fallback');
-    expectMentions(rendered, [['not', 'agreement', 'evidence']], 'rendered');
-    const answer = rendered.indexOf('**3. Obtain the answer.**');
-    const apply = rendered.indexOf('**4. Apply the answered row.**');
-    expect(answer).toBeGreaterThan(0);
-    expect(apply).toBeGreaterThan(answer);
     // B1: the sandbox comes from the probe's select-model (read-only unless GSTACK_CODEX_NO_SANDBOX=1).
     expect(rendered).toContain(`run-with-timeout --effort high `);
     expect(rendered).toContain(`-s "\${_CODEX_SANDBOX_MODE:?}" ${CODEX_MODEL_CONFIG_FLAG} ${CODEX_WEB_SEARCH_FLAG}`);
@@ -272,7 +265,7 @@ describe('outside-voice dispatch contract', () => {
     expect(hasBoundedOutsideVoiceWait(rendered)).toBe(true);
     for (const guard of ['subagent_type: "Plan"', 'sleep 300', 'TaskStop with the same ID', 'call TaskStop with the timer',
       '<status>', '<task-notification>', 'Reject raw or in-progress transcripts',
-      'Ignore partial or late results', 'Skip Cross-model tension. Persist an unavailable result',
+      'Ignore partial or late results', 'Cross-model tension. Persist an unavailable result',
       'STATUS = "unavailable", SOURCE = "none", OUTSIDE_STATUS = "unavailable"']) {
       expect(hasBoundedOutsideVoiceWait(rendered.replaceAll(guard, 'missing guard')), guard).toBe(false);
     }

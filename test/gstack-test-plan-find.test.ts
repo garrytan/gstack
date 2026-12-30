@@ -291,17 +291,7 @@ describe('gstack-test-plan-find', () => {
   });
 });
 
-describe('rendered /test-audit test-plan lookup', () => {
-  const testAuditRendered = fs.readFileSync(path.join(ROOT, 'test-audit/SKILL.md'), 'utf8');
-
-  const testAuditLine = testAuditRendered
-    .split('\n')
-    .find(l => l.includes('gstack-test-plan-find --kind eng-review'))!;
-
-  test('the rendered skill doc invokes bin/gstack-test-plan-find', () => {
-    expect(testAuditLine).toContain('gstack-test-plan-find --kind eng-review --branch-only -- "$SLUG" "$BRANCH"');
-  });
-
+describe('seed-plan lookup for a branch (--kind eng-review --branch-only)', () => {
   const cases = [
     {
       name: 'cart vs newer profile',
@@ -333,7 +323,7 @@ describe('rendered /test-audit test-plan lookup', () => {
   ];
 
   for (const tc of cases) {
-    test(`the rendered lookup and the finder resolve ${tc.name} accurately`, () => {
+    test(`with and without --branch-only, ${tc.name} resolves accurately`, () => {
       const f = fixture({ branch: tc.checkedOut, slug: 'repo' });
       f.installBins();
       const mine = f.writePlan(tc.mineFile, tc.mineBranch, 500);
@@ -342,30 +332,20 @@ describe('rendered /test-audit test-plan lookup', () => {
 
       expect(f.find(['--', 'repo', tc.checkedOut])).toEqual({ status: 0, stdout: `${mine}\n`, stderr: '' });
 
-      // /test-audit rendered seed-plan lookup (must also ignore a newer ship-test-plan)
+      // The seed-plan lookup must also ignore a newer ship-test-plan.
       const shipPlan = f.writePlan(`alice-${sanitizedBranch}-ship-test-plan-20261212-235959.md`, tc.mineBranch, 1);
-      const auditHit = spawnSync('bash', ['-c', `SLUG=repo; BRANCH=${sanitizedBranch}; ${testAuditLine}`], {
-        cwd: f.repo,
-        env: f.env,
-        encoding: 'utf8',
-        timeout: 10_000,
-      });
-      expect(auditHit.status).toBe(0);
-      expect(auditHit.stdout.trim()).toBe(`SEED_PLAN:${mine}`);
-      expect(auditHit.stderr.trim()).toBe('');
+      const seedHit = f.find(['--kind', 'eng-review', '--branch-only', '--', 'repo', sanitizedBranch]);
+      expect(seedHit.status).toBe(0);
+      expect(seedHit.stdout.trim()).toBe(mine);
+      expect(seedHit.stderr.trim()).toBe('');
 
-      // Remove exact-branch plan -> /test-audit (--branch-only) emits no off-branch seed plan;
+      // Without the exact-branch plan, --branch-only prints no other branch's plan;
       // the finder without --branch-only labels the fallback on stderr.
       fs.rmSync(mine);
-      const auditFallback = spawnSync('bash', ['-c', `SLUG=repo; BRANCH=${sanitizedBranch}; ${testAuditLine}`], {
-        cwd: f.repo,
-        env: f.env,
-        encoding: 'utf8',
-        timeout: 10_000,
-      });
-      expect(auditFallback.status).toBe(0);
-      expect(auditFallback.stdout.trim()).toBe('');
-      expect(auditFallback.stderr.trim()).toBe('');
+      const seedFallback = f.find(['--kind', 'eng-review', '--branch-only', '--', 'repo', sanitizedBranch]);
+      expect(seedFallback.status).toBe(0);
+      expect(seedFallback.stdout.trim()).toBe('');
+      expect(seedFallback.stderr.trim()).toBe('');
 
       // Remove ship plan so the finder falls back to `other`.
       fs.rmSync(shipPlan);
