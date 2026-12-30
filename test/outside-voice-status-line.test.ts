@@ -262,27 +262,6 @@ describe('gstack-outside-voice prints its own OUTSIDE_STATUS line on every outco
     expect(contractIdx).toBeGreaterThan(endIdx);
   });
 
-  test('--diff-from gives the reader what differs from exactly that commit: earlier work left out, new files in, the index untouched', () => {
-    const f = fixture({ FAKE_MODE: 'clean' });
-    const git = (...a: string[]) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd: f.repo, encoding: 'utf8', timeout: 30_000 });
-    git('init', '-q', '-b', 'main');
-    fs.writeFileSync(path.join(f.repo, 'a.txt'), 'one\n');
-    git('add', '.'); git('commit', '-qm', 'base');
-    fs.appendFileSync(path.join(f.repo, 'a.txt'), 'before the repair\n');
-    const before = git('stash', 'create').stdout.trim();
-    fs.appendFileSync(path.join(f.repo, 'a.txt'), 'the repair\n');
-    fs.writeFileSync(path.join(f.repo, 'new.txt'), 'a new file\n');
-    fs.writeFileSync(path.join(f.repo, 'bun.lock'), 'lock noise\n');
-    const was = git('status', '--porcelain').stdout;
-    const sink = path.join(f.dir, 'sent.txt');
-    const r = voice({ ...f, env: { ...f.env, PROMPT_SINK: sink } }, ['--diff-from', before]);
-    expect(r.status, r.stderr).toBe(0);
-    const added = fs.readFileSync(sink, 'utf8').split('\n').filter(l => l.startsWith('+') && !l.startsWith('+++'));
-    expect(added).toEqual(['+the repair', '+a new file']);
-    expect(git('status', '--porcelain').stdout).toBe(was);
-    expect(voice(f, ['--diff-from', 'no-such-commit']).stdout).toContain('OUTSIDE_STATUS: unavailable reason=diff_unreadable');
-  });
-
   test('a completed reading that never answers the security question says so', () => {
     expect(voice(fixture({ FAKE_MODE: 'clean' })).stdout).toContain('SECURITY_QUESTION: not_answered\n');
   });

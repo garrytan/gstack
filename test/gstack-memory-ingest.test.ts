@@ -173,7 +173,7 @@ if (process.env.LIMIT_STAGE_WRITES === '1') {
   }
 
   function resume(body: string, sourcePath?: string): string {
-    const dir = join(env.GSTACK_HOME, ".staging-ingest-fixture");
+    const dir = join(env.GSTACK_HOME, ".staging-ingest-fixture-src-default");
     mkdirSync(join(dir, "nested"), { recursive: true });
     writeFileSync(join(dir, ".gstack-staging"), "fixture");
     let path = join(dir, "nested", "extra.md");
@@ -188,7 +188,7 @@ if (process.env.LIMIT_STAGE_WRITES === '1') {
   }
 
   function interruptedStage(): string {
-    const dir = join(env.GSTACK_HOME, ".staging-ingest-interrupted");
+    const dir = join(env.GSTACK_HOME, ".staging-ingest-interrupted-src-default");
     env.SNAPSHOT_STAGE = dir;
     env.REJECT_IMPORT = "1";
     expect(run(["--scan-secrets"]).status).toBe(1);
@@ -1015,7 +1015,7 @@ while [ $# -gt 0 ]; do [ "$1" = --report-path ] && printf '[]' > "$2"; shift; do
       setConfig({ engine: "pglite", database_path: join(home, "brain") });
       const stage = resume("---\ntype: transcript\ngit_remote: _unattributed\n---\n\nanother conversation\n", source("another conversation"));
       writeFileSync(join(stage, "nested", "extra.md"), `---\ntype: transcript\ngit_remote: example.com/remote\n---\n\n${PRIVATE}\n`);
-      const named = `${stage}-src-gstack-transcripts-fixture`;
+      const named = stage.replace(/-src-default$/, "-src-gstack-transcripts-fixture");
       renameSync(stage, named);
       env.GSTACK_INGEST_RESUME_DIR = named;
       const policy = join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy");

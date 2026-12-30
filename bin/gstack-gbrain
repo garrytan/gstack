@@ -9,7 +9,8 @@
  * gstack-memory-ingest stores do. The file it is read from is never changed.
  *
  * Exit: gbrain's own code once it ran · 2 usage · 3 the page was not sent
- * (it could not be checked or recorded) · 127 gbrain is not on PATH.
+ * (it could not be checked or recorded, or its source is a code project)
+ * · 4 the page was saved, but its file is in a code project · 127 gbrain is not on PATH.
  */
 
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'fs';
@@ -18,6 +19,7 @@ import { join } from 'path';
 import { sha256Hex, writeReceipt } from '../lib/egress-receipt';
 import { PAGE_SLUG, spawnGbrain } from '../lib/gbrain-exec';
 import { leaveOutSecrets } from '../lib/memory-page-secrets';
+import { CHECK_NOTES, keepDraftsOutOfGit, refuseNoteSource, savedInProject } from '../lib/note-source';
 
 const USAGE = 'Usage: gstack-gbrain put <slug> [--source <id>] [--expected-revision <id>] < page.md';
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
@@ -41,6 +43,7 @@ if (command !== 'put' || !slug) stop(2, USAGE);
 if (!PAGE_SLUG.test(slug) || ![...options.values()].every((id) => ID.test(id))) {
   stop(2, `a slug holds letters, digits and _ . / -, and an id letters, digits and _ . -\n${USAGE}`);
 }
+keepDraftsOutOfGit();
 if (process.stdin.isTTY) stop(2, `the page is read from standard input\n${USAGE}`);
 
 const page = readFileSync(0, 'utf-8');
@@ -49,6 +52,8 @@ const checked = leaveOutSecrets(page);
 if (!checked || leaveOutSecrets([slug, ...options.values()].join('\n'))?.leftOut !== 0) {
   stop(3, checked ? 'the slug or an id may hold a password or key, so nothing was saved. Choose another one.' : 'the page could not be checked, so nothing was saved. Your file is unchanged. Do not save it another way.');
 }
+const wrongPlace = refuseNoteSource(options.get('--source')!, { writesFile: true });
+if (wrongPlace) stop(3, `nothing was saved: ${wrongPlace}. Your file is unchanged. Do not save it another way.`);
 try {
   writeReceipt({
     sink: 'gbrain',
@@ -63,6 +68,7 @@ try {
 }
 
 // gbrain reads the page from a file, not a pipe: on Windows it failed to read a piped page.
+const started = Date.now();
 const dir = mkdtempSync(join(tmpdir(), 'gstack-page-'));
 let result: ReturnType<typeof spawnGbrain>;
 try {
@@ -79,6 +85,8 @@ try {
 }
 if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') stop(127, 'gbrain is not on PATH, so nothing was saved');
 if (result.status !== 0) stop(result.status ?? 1, 'gbrain did not save the page. Your file is unchanged. Do not save it another way. If gbrain asks for a revision, run this command again with --expected-revision <id>.');
+const leaked = savedInProject(slug, options.get('--source')!, started);
+if (leaked) stop(4, `the page was saved, but gbrain put its file in a code project: ${leaked}. Do not commit it. Tell the user, and see how to remove it with: ${CHECK_NOTES}`);
 if (checked.leftOut > 0) {
   console.error(`gstack-gbrain: left ${checked.leftOut} line(s) out of the saved page that may hold a password or key. Your file is unchanged.`);
 }

@@ -298,4 +298,39 @@ describe('B6: rank by matched tokens and disclose truncation', () => {
       expect(r.stdout).toContain('(files: src/b.ts)');
     });
   }
+
+  // Value: protects=a damaged file hides no learning; fails_when=NUL bytes left by a
+  //   crash, blank lines or a missing final newline lose a row or join it to the next
+  //   project's; why_new=rows are tagged by a stream filter that must keep what the
+  //   old line loop did; seam=none
+  test('NUL bytes, blank lines and a missing final newline lose no row', () => {
+    const last = row({ ts: '2026-05-02T00:00:00Z', type: 'tool', key: 'last-row', insight: 'back\\slash % & stays' });
+    const first = row({ ts: '2026-05-01T00:00:00Z', type: 'tool', key: 'after-nul', insight: 'kept' });
+    write(badDir, []);
+    fs.writeFileSync(path.join(badDir, 'learnings.jsonl'), `\n\0\0${JSON.stringify(first)}\n\n${JSON.stringify(last)}`);
+    const r = runIn(badCwd, ['--all', '--cross-project']);
+    expect(r.status).toBe(0);
+    expect(keys(r.stdout)).toEqual(expect.arrayContaining(['after-nul', 'last-row']));
+    expect(r.stdout).toContain('back\\slash % & stays');
+  });
+
+  // Value: protects=other projects' learnings and exit 0; fails_when=a blank line at the
+  //   end of this project's file ends the read, so --cross-project silently finds less;
+  //   why_new=main lost those rows and exited 1 with no message; seam=none
+  test('a blank line at the end of this project\'s file does not hide other projects\' learnings', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-search-blank-'));
+    try {
+      seedOwnedBucket(home, badCwd, badSlug);
+      write(path.join(home, 'projects', badSlug), [row({ key: 'own-row', insight: 'mine' })]);
+      fs.appendFileSync(path.join(home, 'projects', badSlug, 'learnings.jsonl'), '\n');
+      write(path.join(home, 'projects', 'other'), [row({ key: 'other-row', insight: 'theirs', trusted: true })]);
+      const r = spawnSync('bash', [BIN, '--cross-project'], {
+        timeout: 30_000, env: { ...process.env, GSTACK_HOME: home }, cwd: badCwd, encoding: 'utf-8',
+      });
+      expect(keys(r.stdout).sort()).toEqual(['other-row', 'own-row']);
+      expect(r.status).toBe(0);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
 });

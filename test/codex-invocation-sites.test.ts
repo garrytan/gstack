@@ -63,7 +63,7 @@ describe('every rendered Codex invocation is classified by the shared validator'
   test('the Claude /review render runs Codex only through gstack-outside-voice, which classifies with the shared validator', () => {
     expect(rendered.claude!.filter(s => s.file.startsWith('claude/review/'))).toEqual([]);
     const section = fs.readFileSync(path.join(TMP, 'claude', 'review', 'SKILL.md'), 'utf8');
-    expect(section.match(/gstack-outside-voice run --runner codex-cli --pass \S+ /g)).toEqual(['gstack-outside-voice run --runner codex-cli --pass change ']);
+    expect(section.match(/gstack-outside-voice run --runner codex-cli --pass \S+ /g)).toEqual(['gstack-outside-voice run --runner codex-cli --pass repair ']);
     expect(fs.readFileSync(path.join(ROOT, 'lib', 'outside-voice-runner.ts'), 'utf8')).toMatch(VALIDATOR);
   });
 

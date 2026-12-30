@@ -74,6 +74,15 @@ function answered(id: string, at: string, msg: string) {
   fs.appendFileSync(path.join(dir, `${id}.jsonl`), JSON.stringify({ type: 'assistant', timestamp: at, message: { id: msg, model: 'claude-opus-5-6', usage: { input_tokens: 1_000_000, output_tokens: 0 } } }) + '\n');
 }
 
+const say = (id: string, row: object) => {
+  const dir = path.join(home, '.claude', 'projects', '-repo');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.appendFileSync(path.join(dir, `${id}.jsonl`), JSON.stringify(row) + '\n');
+};
+/** Answers as Claude Code writes them: fresh input, read from cache, written to cache, output, and whether the turn ended there. */
+const real = (id: string, answers: Array<[number, number, number, number, 'end'?]>, name = 'a') => answers.forEach(([input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens, end], i) =>
+  say(id, { type: 'assistant', timestamp: new Date(Date.now() + 1_000 + i).toISOString(), message: { id: `${name}-${i}`, model: 'claude-opus-5-6', content: [], stop_reason: end ? 'end_turn' : 'tool_use', usage: { input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens } } }));
+
 describe('the daily limit', () => {
   test('a worker that the rest of the day cannot cover is not started, and the words say how to go on', () => {
     expect(crew(['limit', '--day', '3']).stdout).toContain('Left of the $3.00 for today: $3.00.');
@@ -135,6 +144,58 @@ describe('the daily limit', () => {
     expect(near).toContain('STOP: ');
   }, 60_000);
 
+  test('what Claude Code spends on its own calls counts too, and its own total once the session is closed', () => {
+    const cap = session('s-1');
+    const today = () => JSON.parse(crew(['limit', '--json'], cap.env).stdout).captain;
+    crew(['limit', '--day', '6'], cap.env);
+    // A real session of three turns: Claude Code's /cost said $0.2305, its answers alone come to $0.1974.
+    real('s-1', [[2, 0, 28569, 102], [2, 28569, 298, 49, 'end'], [4, 28916, 11, 101], [2, 28927, 299, 267, 'end'], [4, 29493, 40, 223], [2, 29533, 448, 256, 'end']]);
+    expect(Math.abs(today() - 0.2305)).toBeLessThan(0.01);
+    fs.writeFileSync(path.join(home, '.claude', 'settings.json'), '{"promptSuggestionEnabled":false}');
+    expect(today()).toBeCloseTo(0.1974, 3);
+    fs.rmSync(path.join(home, '.claude', 'settings.json'));
+    say('s-1', { type: 'cost-state', totalCostUSD: 0.2475 });
+    expect(today()).toBeCloseTo(0.2475, 6);
+  }, 60_000);
+
+  test('the answer that runs the command counts, even when it is written down a moment later', async () => {
+    const cap = session('s-1');
+    const uses = [{ type: 'tool_use', id: 't', name: 'Bash' }];
+    say('s-1', { type: 'assistant', timestamp: new Date(Date.now() - 1_000).toISOString(), message: { id: 'first', model: 'claude-opus-5-6', content: uses, usage: { input_tokens: 1_000_000, output_tokens: 0 } } });
+    crew(['limit', '--day', '60'], cap.env);
+    const now = () => new Date().toISOString();
+    say('s-1', { type: 'user', timestamp: now(), message: { content: [{ type: 'tool_result', tool_use_id: 't' }] } });
+    const file = path.join(home, '.claude', 'projects', '-repo', 's-1.jsonl');
+    const row = JSON.stringify({ type: 'assistant', timestamp: now(), message: { id: 'second', model: 'claude-opus-5-6', content: uses, usage: { input_tokens: 1_000_000, output_tokens: 0 } } });
+    const late = spawn('bash', ['-c', 'sleep 1; printf "%s\\n" "$1" >> "$2"', '_', row, file], { stdio: 'ignore' });
+    expect(JSON.parse(crew(['limit', '--json'], cap.env).stdout).captain).toBeCloseTo(8, 1);
+    late.kill();
+  }, 60_000);
+
+  test('STOP comes while there is still money to land, tell the owner and say no to one more job', () => {
+    const cap = session('s-1');
+    crew(['limit', '--day', '0.5'], cap.env);
+    // Usage of a real 50-cent day that ended at $0.57 for the Captain alone: it heard STOP only when it had to say no.
+    real('s-1', [[2, 13121, 10127, 254], [2, 23248, 1863, 1357], [2, 25111, 1886, 290], [2, 26997, 447, 36, 'end'], [4, 27480, 362, 649], [2, 27842, 4036, 479], [2, 31878, 742, 58, 'end'], [4, 32678, 368, 226], [2, 33046, 1340, 405]]);
+    expect(crew(['status'], cap.env).stdout).not.toContain('STOP: ');
+    real('s-1', [[2, 34386, 811, 506, 'end'], [4, 35703, 2470, 2146]], 'second-job');
+    const out = crew(['status'], cap.env).stdout;
+    expect(out).toContain('STOP: ');
+    expect(out).toContain('say no in two or three lines');
+    expect(start('one', 0.05, 'go', cap.env).status).toBe(2);
+  }, 60_000);
+
+  test('status says how much of what is left a new worker can have, and that is what start allows', () => {
+    const cap = session('s-1');
+    crew(['limit', '--day', '0.5'], cap.env);
+    real('s-1', [[2, 13121, 10127, 254], [2, 23248, 1863, 1357], [2, 25111, 1886, 290], [2, 26997, 447, 36, 'end']]);
+    const room = Number(/New workers can have \$(\d\.\d\d) of that/.exec(crew(['status'], cap.env).stdout)?.[1]);
+    expect(room).toBeGreaterThan(0.05);
+    expect(start('one', room + 0.01, 'go', cap.env).status).toBe(2);
+    expect(start('two', room - 0.01, 'go', cap.env).status).toBe(0);
+    crew(['wait']);
+  }, 60_000);
+
   test('a limit file nobody can read stops the start, and no limit at all is said, not enforced', () => {
     const go = start('one', 2, 'go');
     expect(go.status, go.stderr).toBe(0);
@@ -163,6 +224,28 @@ describe('one Captain per project', () => {
     expect(start('two', 2, 'go', first.env).stderr).toContain('Another open Claude Code session');
     letGo();
     crew(['wait']);
+  }, 60_000);
+
+  test('the second one recommends taking over only when the first has gone quiet', () => {
+    const first = session('s-1'), second = session('s-2');
+    const advice = () => /Recommend .*/.exec(crew(['captain'], second.env).stderr)?.[0];
+    crew(['captain'], first.env);
+    say('s-1', { type: 'user' });
+    expect(advice()).toContain('leaving the job to the other one');
+    const file = path.join(home, '.claude', 'projects', '-repo', 's-1.jsonl');
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    const saved = JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8'));
+    saved.captain.last_at = saved.captain_sessions[0].last_at = hourAgo.toISOString();
+    fs.writeFileSync(path.join(state, 'state.json'), JSON.stringify(saved));
+    expect(advice()).toContain('leaving the job to the other one');
+    fs.utimesSync(file, hourAgo, hourAgo);
+    expect(advice()).toContain('taking over here');
+    const live = path.join(home, '.claude', 'sessions', `${first.env.CLAUDE_PID}.json`);
+    fs.mkdirSync(path.dirname(live), { recursive: true });
+    fs.writeFileSync(live, '{"status":"busy"}');
+    expect(advice()).toContain('leaving the job to the other one');
+    fs.writeFileSync(live, '{"status":"idle"}');
+    expect(advice()).toContain('taking over here');
   }, 60_000);
 
   test('after the first session was killed, the next one carries on and sees where the crew stands', async () => {

@@ -153,9 +153,9 @@ describe('reviewer briefs stay at their no-loss-tested bytes (GSTA-167)', () => 
       const pin = (file: string, value: unknown) => fs.writeFileSync(path.join(pins, 'files', `${file}.json`), `${JSON.stringify(value)}\n`);
       pin('review/gate-integrity.md', { sha: PINNED.files['review/gate-integrity.md']!.sha, replay: 'GST-0000' });
       fs.mkdirSync(path.join(pins, 'files', 'review/sections'));
-      pin('review/sections/change-check.md', { sha: 'a'.repeat(64), replay: 'toString' });
+      pin('review/sections/repair-check.md', { sha: 'a'.repeat(64), replay: 'toString' });
       fs.writeFileSync(path.join(pins, 'replays', 'GST-0001.json'), `${JSON.stringify({ replay: 'GST-0001', justification: 'reviewed by hand' })}\n`);
-      expect(unadmitted(readPins(pins))).toEqual(['review/gate-integrity.md names unknown replay GST-0000', 'review/sections/change-check.md names unknown replay toString',
+      expect(unadmitted(readPins(pins))).toEqual(['review/gate-integrity.md names unknown replay GST-0000', 'review/sections/repair-check.md names unknown replay toString',
         'replay GST-0001 is not a no-loss replay or re-score']);
 
       expect(unpinned(readPins(pins), ROOT)).toEqual([]);
@@ -184,7 +184,7 @@ describe('reviewer briefs stay at their no-loss-tested bytes (GSTA-167)', () => 
       fs.writeFileSync(path.join(root, 'files', `${file}.json`), `${JSON.stringify({ sha, replay })}\n`);
       fs.writeFileSync(path.join(root, 'replays', `${replaySlug(replay)}.json`), `${JSON.stringify({ replay, justification: `${replay} no-loss replay` })}\n`);
     };
-    const army = 'review/gate-integrity.md', reader = 'review/sections/change-check.md';
+    const army = 'review/gate-integrity.md', reader = 'review/sections/repair-check.md';
     const seed = (root: string) => {
       fs.cpSync(PINS, root, { recursive: true });
       fs.mkdirSync(path.join(root, 'files', 'review/sections'));

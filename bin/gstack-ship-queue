@@ -69,7 +69,7 @@ const HELP = `gstack-ship-queue — the shared merge queue's protocol steps (doc
   verify --pr <n> --screen                 (train policy) the PR head's screen verdict read from its run (SCREEN_VERDICT)
   verify --post-merge <sha> [--timeout <s>] wait for every check run at a merged commit to settle: POST_MERGE: green|red|pending
                                            and one CHECK: line per workflow; resumable, default timeout 2700 s
-  land --pr <n> --pin <sha> [--repair] [--dry-run] [--allow-repo-commands] [--break-lock] [--body-file <f>]
+  land --pr <n> --pin <sha> [--repair] [--dry-run] [--allow-repo-commands] [--break-lock] [--docs-only] [--body-file <f>]
                                            merge: direct: merge the PR at its own green head (the land check says yes at the pin, no stamp
                                            files, checks green, mergeable clean), verify the tree, write a land note; a stale base
                                            runs land.merged_checks, repo commands, only with --allow-repo-commands (never --dry-run);
@@ -81,6 +81,8 @@ const HELP = `gstack-ship-queue — the shared merge queue's protocol steps (doc
                                            Both forms merge as one commit titled "<PR title> (#n)" whose body is the PR body's opening
                                            lines (at most 3) plus the branch's trailers; --body-file replaces the opening lines; METHOD,
                                            SUBJECT and BODY lines show it first (docs/writing-prs.md#the-commit-on-main)
+  land ... --docs-only                     land a change to documentation only on which no check ran or every one was skipped; refused
+                                           when the change touches anything else, code on the base reads it, or the policy names a check for it
   land --pr <n> --repair                   after QUEUE_LAND_DRIFT: open the PR that gives the merge outside land its own
                                            release; /ship and land it, which releases the lock
   land --census                            what land would do with every open PR (read-only)
@@ -281,10 +283,10 @@ async function main(argv: string[]): Promise<number> {
     if (args.includes('--pin')) {
       const pin = flag(args, '--pin') ?? '';
       if (!/^[0-9a-f]{40,64}$/.test(pin)) return usage('--pin needs the full head sha the READY names');
-      return finish('land', (await import('../lib/ship-queue-land-direct')).landDirect(ctx, { pr, pin, body: body.text, dryRun: args.includes('--dry-run'), allowRepoCommands: args.includes('--allow-repo-commands'), breakLock: args.includes('--break-lock'), repair: args.includes('--repair') }));
+      return finish('land', (await import('../lib/ship-queue-land-direct')).landDirect(ctx, { pr, pin, body: body.text, dryRun: args.includes('--dry-run'), allowRepoCommands: args.includes('--allow-repo-commands'), breakLock: args.includes('--break-lock'), repair: args.includes('--repair'), docsOnly: args.includes('--docs-only') }));
     }
     const timeout = flag(args, '--timeout');
-    return finish('land', l.land(ctx, { pr, body: body.text, repair: args.includes('--repair'), dryRun: args.includes('--dry-run'), noWait: args.includes('--no-wait'), breakLock: args.includes('--break-lock'), breakTrainLock: args.includes('--break-train-lock'), allowRepoCommands: args.includes('--allow-repo-commands'), waitTimeoutMin: timeout && /^\d+$/.test(timeout) ? Number(timeout) : undefined }));
+    return finish('land', l.land(ctx, { pr, body: body.text, docsOnly: args.includes('--docs-only'), repair: args.includes('--repair'), dryRun: args.includes('--dry-run'), noWait: args.includes('--no-wait'), breakLock: args.includes('--break-lock'), breakTrainLock: args.includes('--break-train-lock'), allowRepoCommands: args.includes('--allow-repo-commands'), waitTimeoutMin: timeout && /^\d+$/.test(timeout) ? Number(timeout) : undefined }));
   }
   if (!pr || !/^\d+$/.test(pr)) return usage(`${cmd} needs --pr <number>`);
   const gateExit = flag(args, '--gate-exit');

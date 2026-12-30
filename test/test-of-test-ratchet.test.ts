@@ -175,6 +175,7 @@ const BASELINE = [
   'test/pty-trust-dialog.test.ts',
   'test/qa-functional-observer-atomic.test.ts', // landed in v1.91.7.0 before this ratchet: harness owner for its functional-QA/docsync paid evals
   'test/question-log-hook.test.ts',
+  'test/retro-weekly-changelog.test.ts', // checks the dated notes in docs/weekly/, not code
   'test/review-enum-lifecycle.test.ts',
   'test/sdk-system-prompt-tripwire.test.ts', // the Agent SDK prompt tripwire: its subject is the eval harness (test/helpers/sdk-system-prompt.ts, agent-sdk-runner.ts) and every SDK caller under test/
   'test/session-runner-browse-errors.test.ts', // slices test/skill-e2e-review.test.ts source (recorded 2026-10 when the ratchet learned paid-source slicing)

@@ -5,20 +5,19 @@
       "SKILL.md": [
         "## 1. Load the change",
         "## 2. Independent readers",
-        "## 3. What's real, and where else",
+        "## 3. Can a revert undo it?",
         "## 4. Repair",
-        "## 5. Have the repair read",
+        "## 5. Check the repair",
         "## 6. Record and report"
       ]
     },
     "ship": {
       "SKILL.md": [
-        "## 1. Get ready",
-        "## 2. Test",
-        "## 3. Can a revert undo it?",
-        "## 4. Push",
-        "## 5. Pull request",
-        "## 6. Finish"
+        "## Get ready",
+        "## Test",
+        "## Push",
+        "## Pull request",
+        "## Merge"
       ]
     },
     "plan-ceo-review": {

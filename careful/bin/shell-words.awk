@@ -21,6 +21,9 @@
 # which holds the words WD[F,1..NW[F]] of the command being read. A list in one
 # string is joined by \035. A loop's variable is a group, \030 value \031 value
 # \032, and a command that uses one is read once for each value.
+# --listed after a path of rm means that it's only the folder whose contents a
+# program listed (find ~ -name x | xargs rm), --all that a find deletes all it
+# finds; only check-careful.sh --wipes-only reads the two.
 # split() gets its separator as /x/: with "x", macOS awk also cuts at newlines.
 # Read no array element that was never set: gawk 5.2 and 5.3 can crash on it.
 function base(p) { sub(/^.*\//, "", p); return p }
@@ -38,7 +41,7 @@ function fold(p,    a, n, k, out) {
 # norm PATH — PATH as the checks should see it: a path in the session's folder
 # or its repository as a relative one, anything else in full, home as ~.
 function norm(t,    p) {
-  gsub(UNK, "%", t)
+  gsub(UNK, "%", t); if (gsub(LISTED, "", t)) SEEN = 1
   p = place(t); if (p != t) GS = 1
   return p
 }
@@ -56,7 +59,7 @@ function place(t,    p) {
   if (HOME != "" && under(p, HOME)) return "~" substr(p, length(HOME) + 1)
   return p
 }
-function emit(kind, words,    d) { d = DIR; gsub(/\n/, " ", d); gsub(/\n/, " ", words); print d SEP kind (GS ? "?" : "") SEP words }
+function emit(kind, words,    d) { d = DIR; gsub(/\n/, " ", d); gsub(/\n/, " ", words); gsub(LISTED, "", words); print d SEP kind (GS ? "?" : "") SEP words }
 function device(p) { gsub(/\/(\.?\/)+/, "/", p); return p ~ /^\/dev\/(sd|nvme|disk|rdisk|hd|vd|xvd|mmcblk|mapper\/|dm-|md[0-9])/ }
 
 # --- Reading words ---
@@ -583,9 +586,10 @@ function run(f, k,    n, w, b, t, v, j, m, a, h, g, dir, one) {
 
   if (has(" rm unlink shred srm rimraf ", b)) {
     v = b == "rm" || b == "unlink" ? "" : "--by=" b
-    for (j = k + 1; j <= n; j++) { t = WD[f, j]; v = v (v == "" ? "" : SEP) (t ~ /^--r/ && b == "rm" ? "--recursive" : t ~ /^-/ ? t : norm(t)) }
+    for (j = k + 1; j <= n; j++) { t = WD[f, j]; SEEN = 0; v = v (v == "" ? "" : SEP) (t ~ /^--r/ && b == "rm" ? "--recursive" : t ~ /^-/ ? t : norm(t)); if (SEEN) v = v SEP "--listed" }
     m = split(HI[f], a, /\035/)
-    for (g = 2; g <= m; g++) v = v SEP a[g]
+    for (g = 2; g <= m; g++) v = v SEP a[g] (index(a[g], LISTED) ? SEP "--listed" : "")
+    if (EVERY) v = v SEP "--all"
     emit("rm", v)
   } else if (b == "git") git(f, k + 1)
   else if (b == "find" || b == "fd" || b == "fdfind") find(f, k + 1, b)
@@ -662,7 +666,7 @@ function assign(t,    name) {
   if (index(t, UNK)) delete VAL[name]; else VAL[name] = t
 }
 function chdir(t,    dir) {
-  dir = DIR
+  dir = DIR; gsub(LISTED, "", t)
   if (t == "-") DIR = OLD == "" ? "$OLDPWD" : OLD
   else if (index(t, UNK)) DIR = ""
   else if (t ~ /^~(\/|$)/) DIR = fold(HOME substr(t, 2))
@@ -672,8 +676,10 @@ function chdir(t,    dir) {
   else if (DIR != "") DIR = fold(DIR "/" t)
   OLD = dir
 }
-function prints(f, k, b,    j, m, t, v, n) {
+function prints(f, k, b,    j, m, t, v, n, in_) {
   n = NW[f]; v = ""
+  # The paths echo, ls -d and a find without a test print are the paths themselves.
+  in_ = b == "echo" || b == "printf" || (b == "ls" && join(f, k, " ") ~ / -[A-Za-z]*d/) || (b == "find" && !tests(f, k + 1)) ? "" : LISTED
   if (b == "pwd") { PV[f] = DIR == "" ? UNK : DIR; return }
   if (b == "echo") { j = k + 1; while (j <= n && WD[f, j] ~ /^-[neE]+$/) j++; PV[f] = j <= n ? join(f, j, " ") : "" }
   else if (b == "printf") { if (n == k + 1) PV[f] = WD[f, n]; else if (n == k + 2 && WD[f, k + 1] ~ /^%s(\\n)?$/) PV[f] = WD[f, n] }
@@ -697,7 +703,7 @@ function prints(f, k, b,    j, m, t, v, n) {
       if (t ~ /^(-[abchilnoqrsuvwxyzEFGHILPRSUVZ0-9]*[ef]|--regexp|--file)$/) { m = 1; j++ }
       else if (t ~ /^(-[abchilnoqrsuvwxyzEFGHILPRSUVZ0-9]*[ef]|--(regexp|file)=)/ || t == "--files") m = 1
       else if (has(" -A -B -C -m -d -D -g -t -T --after-context --before-context --context --max-count --include --exclude --exclude-dir --exclude-from --glob --iglob --type --type-not --max-depth --maxdepth --sort --color -j --threads --ignore-file --max-filesize -M --max-columns --replace --encoding ", t)) j++
-      else if (t !~ /^-/) { if (m) v = v LS norm(t); m = 1 }
+      else if (t !~ /^-/) { if (m) v = v LS norm(t) in_; m = 1 }
     }
     k = n
   }
@@ -705,10 +711,10 @@ function prints(f, k, b,    j, m, t, v, n) {
     m = 0
     for (j = k + 1; j <= n; j++) {
       t = WD[f, j]
-      if (t ~ /^--(search-path|base-directory)$/) v = v LS norm(WD[f, ++j])
-      else if (t ~ /^--(search-path|base-directory)=/) { sub(/^[^=]*=/, "", t); v = v LS norm(t) }
+      if (t ~ /^--(search-path|base-directory)$/) v = v LS norm(WD[f, ++j]) in_
+      else if (t ~ /^--(search-path|base-directory)=/) { sub(/^[^=]*=/, "", t); v = v LS norm(t) in_ }
       else if (has(FDV, t)) j++
-      else if (t !~ /^-/ && m++) v = v LS norm(t)
+      else if (t !~ /^-/ && m++) v = v LS norm(t) in_
     }
     k = n
   }
@@ -716,13 +722,25 @@ function prints(f, k, b,    j, m, t, v, n) {
     t = WD[f, j]
     if (b == "find" && t ~ /^-([HLP]|O.*)$/) continue
     if (b == "find" && t ~ /^[-(!]/) break
-    if (t !~ /^-/) { v = v LS norm(t) }
+    if (t !~ /^-/) { v = v LS norm(t) in_ }
   }
   PH[f] = PH[f] v HI[f]
 }
+# tests F K — whether the find in F picks what it deletes or prints. Its depth,
+# and files or folders, pick too little to count.
+function tests(f, k,    t) {
+  for (; k <= NW[f]; k++) {
+    t = WD[f, k]
+    if (t ~ /^-(delete|print0?|(exec|ok)(dir)?)$/) return 0
+    if (t ~ /^-(mindepth|maxdepth)$/) k++
+    else if (t == "-type") { if (WD[f, ++k] !~ /^[fd](,[fd])?$/) return 1 }
+    else if (t ~ /^[(!]/ || (t ~ /^-/ && t !~ /^-([HLP]|O.*|d|x|depth|xdev|mount|follow|noleaf)$/)) return 1
+  }
+  return 0
+}
 # find F K TOOL — find's -delete and -exec, fd's -x and -X.
-function find(f, k, b,    n, j, t, p, np, a, x, seen, stop) {
-  n = NW[f]; np = 0; stop = 0; seen = 0
+function find(f, k, b,    n, j, t, p, np, a, x, seen, stop, all) {
+  n = NW[f]; np = 0; stop = 0; seen = 0; all = b == "find" && !tests(f, k)
   if (b == "find") {
     while (WD[f, k] ~ /^-([HLP]|O.*)$/) k++
     if (WD[f, k] == "-D") k += 2
@@ -732,14 +750,14 @@ function find(f, k, b,    n, j, t, p, np, a, x, seen, stop) {
     if (t == "-delete" && b == "find") {
       p = "--by=find"; if (!np) p = p SEP norm(".")
       for (x = 1; x <= np; x++) p = p SEP norm(a[x])
-      emit("rm", p); stop = 1
+      emit("rm", p (all ? SEP "--all" : "")); stop = 1
     } else if (b == "find" ? t ~ /^-(exec|ok)(dir)?$/ : t ~ /^(-[xX]|--exec(-batch)?)$/) {
       stop = 1; if (!np) a[np = 1] = "."
       GS = 1
       copy(f, j + 1, f + 1)
       for (t = 1; t <= NW[f + 1]; t++) if (WD[f + 1, t] == ";" || (WD[f + 1, t] == "+" && t > 1 && WD[f + 1, t - 1] ~ /[{][}]/)) { NW[f + 1] = t - 1; break }
       if (!fill(f + 1, "{}", a, 1, np, "/{}") && b != "find") for (x = 1; x <= np; x++) WD[f + 1, ++NW[f + 1]] = a[x] "/{}"
-      if (NW[f + 1] > 0) run(f + 1, 1)
+      if (NW[f + 1] > 0) { x = EVERY; EVERY = all; run(f + 1, 1); EVERY = x }
       while (j < n && WD[f, j] != ";" && WD[f, j] != "+") j++
     } else if (b == "find" && t ~ /^[-(!]/) stop = 1
     else if (t ~ /^--(search-path|base-directory)$/) a[++np] = WD[f, ++j]
@@ -826,9 +844,9 @@ function script(f, k, b,    n, t, body, j, v, q, home) {
 }
 BEGIN {
   FDV = " -e -E -t -d -S -c -j --extension --exclude --type --max-depth --min-depth --exact-depth --size --color --threads --changed-within --changed-before --owner --ignore-file "
-  SEP = "\037"; LS = "\035"; UNK = "\034"; NONE = "\033"; HEX = "0123456789abcdef"
+  SEP = "\037"; LS = "\035"; UNK = "\034"; LISTED = "\036"; NONE = "\033"; HEX = "0123456789abcdef"
   CWD = ENVIRON["CAREFUL_CWD"]; HOME = ENVIRON["HOME"]; REPO = ENVIRON["CAREFUL_REPO"]
-  sub(/\/+$/, "", HOME); DIR = CWD; OLD = ""; ARGS = NONE; LV = FD = GD = RUNS = STEPS = GS = 0; STACK = ""
+  sub(/\/+$/, "", HOME); DIR = CWD; OLD = ""; ARGS = NONE; LV = FD = GD = RUNS = STEPS = GS = SEEN = EVERY = 0; STACK = ""
   WRAP["sudo"] = WRAP["doas"] = " --chdir -u -g -h -p -C -r -t -T -U -D -R --user --group "
   WRAP["env"] = " -u -C --unset --chdir "; WRAP["exec"] = " -a "; WRAP["nice"] = " -n --adjustment "; WRAP["ionice"] = " -c -n -p "
   WRAP["timeout"] = " -s -k --signal --kill-after "; WRAP["stdbuf"] = " -i -o -e "; WRAP["time"] = " -o -f "; WRAP["strace"] = " -o -e -p -s "

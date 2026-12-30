@@ -72,7 +72,7 @@ export function priceCodexUsage(usage: Record<string, unknown>, model: string | 
   return usd === undefined ? undefined : round6(usd);
 }
 
-function priceClaudeUsage(usage: Record<string, unknown>, model: string | undefined): number | undefined {
+export function priceClaudeUsage(usage: Record<string, unknown>, model: string | undefined): number | undefined {
   const u = usage as AnthropicUsage;
   const hasAny =
     (u.input_tokens ?? 0) > 0 ||

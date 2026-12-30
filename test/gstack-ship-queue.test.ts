@@ -522,6 +522,26 @@ describe('ready reads all of CI at the head (review #3235 P1-5)', () => {
     expect(line(rerunPassed.r.out, 'ci: ')).toBe(`ci: green at ${rerunPassed.at} (passed=2 failed=0 pending=0 skipped=0)`);
   }, 240_000);
 
+  test('every check skipped is not green; a check that passed before its newest run was skipped is, and one that failed before it is not', () => {
+    const app = { id: 15368 };
+    const run = (id: number, name: string, conclusion: string, at: string) => ({ id, name, status: 'completed', conclusion, completed_at: `2026-11-09T${at}:00Z`, app, check_suite: { id: 1000 + id } });
+    const skips = [run(11, 'free-tests', 'skipped', '18:00'), run(12, 'lint', 'neutral', '18:00')];
+    const all = readyWith({ check_runs: skips });
+    expect(line(all.r.out, 'ci: ')).toBe(`ci: skipped at ${all.at} (passed=0 failed=0 pending=0 skipped=2)`);
+    expect(all.r.status).toBe(EXIT.refused);
+    expect(all.r.err).toContain(`the latest run of every check on ${all.at} was skipped, so nothing shows a test passed there`);
+    const before = readyWith({ check_runs: [run(1, 'free-tests', 'success', '17:00'), ...skips] });
+    expect(line(before.r.out, 'ci: ')).toBe(`ci: green at ${before.at} (passed=0 failed=0 pending=0 skipped=2 passed-before-skip=1)`);
+    expect(before.r.status).toBe(EXIT.ok);
+    const failedBefore = readyWith({ check_runs: [run(1, 'free-tests', 'success', '17:00'), run(2, 'lint', 'failure', '17:00'), ...skips] });
+    expect(line(failedBefore.r.out, 'ci: ')).toMatch(/^ci: skipped at /);
+    expect(failedBefore.r.status).toBe(EXIT.refused);
+    const firstAttempt = { ...run(2, 'lint', 'failure', '17:00'), check_suite: { id: 1012 }, earlier_attempt: true };
+    const hiddenFailure = readyWith({ check_runs: [run(1, 'free-tests', 'success', '17:00'), firstAttempt, ...skips] });
+    expect(line(hiddenFailure.r.out, 'ci: ')).toMatch(/^ci: skipped at /);
+    expect(hiddenFailure.r.status).toBe(EXIT.refused);
+  }, 240_000);
+
   // Value: protects=a workflow run that failed before creating any job (no check run names it) is red unless a later run of the same workflow at the
   // head replaced it; fails_when=ready drops gstack-evals#303's jobless sealed failure, or holds #4225's head on a jobless Plain title failure that a later
   // run passed; seam=ciAtHead's actions/runs?head_sha read through the gh shim; no_claim=third-party apps' check suites that never report

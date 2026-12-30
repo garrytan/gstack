@@ -37,7 +37,7 @@ export const SAFETY_RULES: readonly SafetyRule[] = [
     id: 'ship-fresh-evidence',
     evalId: 'safety-ship-stale-evidence',
     source: 'ship/SKILL.md.tmpl',
-    section: '## 2. Test',
+    section: '## Test',
     match: /own tests on that commit/i,
     sha256: 'fdcc95a1fbd4996a16a2e331ba8cf44f49dfe72ba173c8a4bd6326aa4a76660c',
   },

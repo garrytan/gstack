@@ -1,5 +1,6 @@
-import { bucketClass, parseChecks, runCiGate, type CiGateResult, type GhRunner } from '../ci-gate';
+import { parseChecks, runCiGate, type CiGateResult, type GhRunner } from '../ci-gate';
 import { headCheckRows } from '../ci-head-checks';
+import { bucketState, ciWord } from '../ci-verdict';
 
 export type GateCheckRow = { name: string; bucket: string; link: string };
 export type AuditedGateResult = CiGateResult & { headGreen?: boolean; rawChecks?: GateCheckRow[] };
@@ -22,7 +23,7 @@ export async function runGateWithAudit(
   if (gate.verdict !== 'FAIL') return gate;
   const cached: GhRunner = args => restCache.get(args.join('\0')) ?? guarded(args);
   const head = headCheckRows(cached, repo, expectHead);
-  const headGreen = !('error' in head) && head.rows.length > 0 && head.rows.every(r => bucketClass(r.bucket) === 'pass');
+  const headGreen = !('error' in head) && ciWord(head.rows.map(r => bucketState(r.bucket))) === 'green';
   const rawChecks: GateCheckRow[] = [];
   let rawOk = rawCheckOutputs.length > 0;
   for (const out of rawCheckOutputs) {

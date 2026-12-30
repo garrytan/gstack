@@ -26,6 +26,7 @@ import { RESULT_CODES } from '../../lib/result-codes';
 import { versionAtRef } from '../../lib/restamp';
 import { globToRegExp, type ShipPolicy } from '../../lib/ship-policy';
 import { landRefusal } from '../../lib/land-check';
+import { allSkipped } from '../../lib/ci-verdict';
 import { ciAtHead, type QueueContext } from '../../lib/ship-queue';
 import { guardVorfluxComment, isVorfluxHost } from '../../lib/vorflux-guard';
 import { git, sha256, type QueueFailure } from './ship-queue-gate';
@@ -291,7 +292,7 @@ export function wavePlan(ctx: QueueContext, o: { trigger: number; min: number; m
     if (refused) { lines.push(`HELD: #${r.pr} (${refused.message}; left out until that is settled)`); continue; }
     const ci = ciAtHead(ctx, r.head);
     if (ci.line.startsWith('unknown')) { unreadable.push(`#${r.pr} (CI ${ci.line})`); continue; }
-    if (!ci.green) { lines.push(`NOT_GREEN: #${r.pr} (${ci.line}; left out until CI is green at the READY head)`); continue; }
+    if (!ci.green) { lines.push(`NOT_GREEN: #${r.pr} (${ci.skipped ? `${ci.line}; ${allSkipped(r.head)}` : ci.line}; left out until CI is green at the READY head)`); continue; }
     if (!ensureCommit(env, r.head, r.pr)) { unreadable.push(`#${r.pr} (head ${short(r.head)} not fetchable)`); continue; }
     const onBase = mergeStep(env.ctx.repoRoot, `${env.remote}/${env.ctx.base}`, r.head, env.policy.policy);
     if ('conflicts' in onBase && onBase.conflicts.some(f => f.startsWith('('))) { unreadable.push(`#${r.pr} (merge onto ${env.ctx.base} unreadable: ${onBase.conflicts.join(', ')})`); continue; }

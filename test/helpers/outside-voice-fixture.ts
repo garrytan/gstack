@@ -18,7 +18,7 @@ export function installOutsideReviewFixture(rendered: string, host: 'claude' | '
     .replaceAll('${GSTACK_BIN}', join(runtimeRoot, 'bin'))
     .replaceAll('$GSTACK_BIN', join(runtimeRoot, 'bin'))
     .replaceAll('$GSTACK_ROOT', runtimeRoot);
-  const content = local(extractSkillSections(source, ['1. Load the change', '2. Independent readers', "3. What's real, and where else"]));
+  const content = local(extractSkillSections(source, ['1. Load the change', '2. Independent readers', '3. Can a revert undo it?', '5. Check the repair']));
   writeFileSync(join(destination, 'SKILL.md'), content);
   mkdirSync(join(destination, 'sections'));
   for (const file of readdirSync(join(source, 'sections')).filter(f => f.endsWith('.md')))

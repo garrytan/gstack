@@ -1,6 +1,6 @@
 /**
  * Pure deterministic incident deduplication, exposure normalization, and
- * fail-closed ABSTAIN concentration analysis for gstack-bug-mine and /retro.
+ * fail-closed ABSTAIN concentration analysis for gstack-bug-mine.
  * Zero external dependencies and zero I/O.
  */
 import {

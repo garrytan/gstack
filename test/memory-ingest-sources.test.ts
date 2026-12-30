@@ -214,7 +214,7 @@ describe("memory ingest: per-repository transcript sources (A4)", () => {
     expect(run(["--incremental", "--quiet"]).status).toBe(0);
     const imports = calls().filter((c) => c[0] === "import");
     expect(imports).toHaveLength(1);
-    expect(imports[0]).not.toContain("--source-id");
+    expect(imports[0].slice(imports[0].indexOf("--source-id"), imports[0].indexOf("--source-id") + 2)).toEqual(["--source-id", "default"]);
     expect(sessions()[path]).toMatchObject({ status: "ingested", source_id: "default" });
     expect(calls().some((c) => c[0] === "sources" && c[1] === "add")).toBe(false);
   });
@@ -228,6 +228,65 @@ describe("memory ingest: per-repository transcript sources (A4)", () => {
     expect(r.stderr).toMatch(/kept 1 transcript page\(s\) for github\.com\/acme\/alpha on this machine: could not register gbrain source gstack-transcripts-\S+/);
     expect(calls().some((c) => c[0] === "import")).toBe(false);
     expect(sessions()[path]).toBeUndefined();
+  });
+
+  describe("curated notes name the source they go to", () => {
+    const app = "gstack-code-app-1234abcd";
+    const plan = () => {
+      const file = join(gstackHome, "projects", "acme-app", "ceo-plans", "2026-12-01-pricing.md");
+      mkdirSync(join(file, ".."), { recursive: true });
+      writeFileSync(file, "---\nstatus: ACTIVE\n---\n# CEO Plan: pricing\n\nWe charge more in March.\n");
+      return file;
+    };
+    const seed = (extra: object = {}) => writeFileSync(brain.brainFile, JSON.stringify({ sources: { default: { federated: true }, [app]: { federated: true, local_path: join(home, "app"), strategy: "code" }, ...extra }, pages: {} }));
+    const ingest = (extra: Record<string, string> = {}) => {
+      const r = spawnSync(process.execPath, [SCRIPT, "--sources", "ceo-plan", "--incremental", "--quiet"], { env: { ...env, ...extra }, cwd: home, encoding: "utf-8", timeout: 60_000 });
+      return { status: r.status, stderr: r.stderr || "" };
+    };
+    const pages = (id: string) => Object.keys(fakeBrain().pages[id] ?? {});
+
+    it("the default one beside a code project, or the one GBRAIN_SOURCE names", () => {
+      const file = plan();
+      seed({ vault: { federated: true } });
+      expect(ingest().status).toBe(0);
+      expect(pages("default")).toHaveLength(1);
+      expect(sessions()[file]).toMatchObject({ status: "ingested", source_id: "default" });
+      rmSync(join(gstackHome, ".transcript-ingest-state.json"));
+      expect(ingest({ GBRAIN_SOURCE: "vault" }).status).toBe(0);
+      expect(pages("vault")).toHaveLength(1);
+      expect(calls().filter((c) => c[0] === "import").every((c) => c.includes("--source-id"))).toBe(true);
+      expect(pages(app)).toEqual([]);
+    });
+
+    it("send nothing and fail when that is a code project, or gbrain can't say", () => {
+      const file = plan();
+      seed();
+      let r = ingest({ GBRAIN_SOURCE: app });
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toContain("1 note(s) were not sent");
+      r = ingest({ FAKE_LIST_FAILS: "1" });
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toContain("gbrain did not say which folders its sources use");
+      expect(calls().some((c) => c[0] === "import")).toBe(false);
+      expect(sessions()[file]).toBeUndefined();
+    });
+
+    it("a note recorded in a code project is sent once more, unchanged, to where notes go", () => {
+      const file = plan();
+      seed();
+      expect(ingest().status).toBe(0);
+      const statePath = join(gstackHome, ".transcript-ingest-state.json");
+      const state = JSON.parse(readFileSync(statePath, "utf8"));
+      state.sessions[file].source_id = app;
+      writeFileSync(statePath, JSON.stringify(state));
+      seed();
+      expect(ingest().status).toBe(0);
+      expect(pages("default")).toHaveLength(1);
+      expect(sessions()[file]).toMatchObject({ status: "ingested", source_id: "default" });
+      rmSync(brain.callLog);
+      expect(ingest().status).toBe(0);
+      expect(calls().some((c) => c[0] === "import")).toBe(false);
+    });
   });
 
   describe("managed gbrain 0.60: each transcript source is bound to its own checkout (#3097)", () => {

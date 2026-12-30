@@ -467,7 +467,7 @@ describe('Gemini CLI review local references, default hot-path overlay, prefligh
       const reviewDir = path.join(outRoot, '.gemini-cli', 'skills', 'gstack-review');
       const skillMd = fs.readFileSync(path.join(reviewDir, 'SKILL.md'), 'utf8');
       const sections = fs.readdirSync(path.join(reviewDir, 'sections')).filter(f => f.endsWith('.md'));
-      expect(sections, label).toContain('change-check.md');
+      expect(sections, label).toContain('repair-check.md');
       const preamble = fs.readFileSync(path.join(outRoot, '.gemini-cli', 'skills', 'gstack-retro', 'sections', 'preamble.md'), 'utf8');
       const shipPreamble = fs.readFileSync(path.join(outRoot, '.gemini-cli', 'skills', 'gstack-ship', 'sections', 'preamble.md'), 'utf8');
 
@@ -1092,17 +1092,14 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
 
     const startFence = /\`\`\`bash\n([\s\S]*?GSTACK_ROOT=\$_r[\s\S]*?)\n\`\`\`/.exec(renderedSkill)?.[1] ?? '';
     const startLookup = startFence.split('\n').filter((l) => !l.includes('gstack-skill-start')).join('\n');
-    const binFence = [...renderedReview.matchAll(/^```bash\n([\s\S]*?)\n```$/gm)].map(m => m[1]!).find(f => f.includes('GSTACK_BIN=$GSTACK_ROOT/bin')) ?? '';
-    const prelude = binFence.split('\n').slice(0, 2).join('\n');
 
     expect(startLookup).toContain('[ -O "$_r/.git" ]');
     expect(startLookup).toContain('[ -O "$_r/$_d" ]');
-    expect(prelude).toContain('[ -O "$_r/.git" ]');
-    expect(prelude).toContain('[ -O "$_r/$_d" ]');
-    expect(prelude).not.toContain('$(');
+    // The review page looks nothing up: it names the user's own install, so no variable may be left unset in it.
+    expect(renderedReview).toContain('~/.gemini/skills/gstack/bin/gstack-outside-voice run');
+    expect(renderedReview).not.toMatch(/\$GSTACK_(?:ROOT|BIN)/);
     expect(startLookup).not.toContain('$(');
     expect(startLookup).not.toContain('[[');
-    expect(Buffer.byteLength(prelude + '\n')).toBeLessThanOrEqual(PRELUDE_BYTE_BUDGET);
 
     const work = fs.mkdtempSync(path.join(TEMP, 'gem-subdir-'));
     const home = path.join(work, 'home');
@@ -1122,15 +1119,6 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
 
     for (const shell of ['bash', '/bin/sh'] as const) {
       // Repo without local install stops at .git, ignores planted parent install, and falls back to $HOME
-      const rGlobal = spawnSync(shell, ['-uc', `${prelude}\necho "ROOT=$GSTACK_ROOT"`], {
-        cwd: nested,
-        env: { PATH: '/usr/bin:/bin', HOME: home },
-        encoding: 'utf8',
-        timeout: 5_000,
-      });
-      expect(rGlobal.status, `${shell}: ${rGlobal.stderr}`).toBe(0);
-      expect(rGlobal.stdout.trim(), shell).toBe(`ROOT=${globalRoot}`);
-
       const rStartGlobal = spawnSync(shell, ['-uc', `${startLookup}\necho "ROOT=$GSTACK_ROOT"`], {
         cwd: nested,
         env: { PATH: '/usr/bin:/bin', HOME: home },
@@ -1147,15 +1135,6 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
     fs.mkdirSync(path.join(localRoot, 'bin'), { recursive: true });
     fs.mkdirSync(path.join(localRoot, 'lib'), { recursive: true });
     for (const shell of ['bash', '/bin/sh'] as const) for (const [userHome, want] of [[home, globalRoot], [noInstall, localRoot]]) {
-      const rLocal = spawnSync(shell, ['-uc', `${prelude}\necho "ROOT=$GSTACK_ROOT"`], {
-        cwd: nested,
-        env: { PATH: '/usr/bin:/bin', HOME: userHome },
-        encoding: 'utf8',
-        timeout: 5_000,
-      });
-      expect(rLocal.status, `${shell}: ${rLocal.stderr}`).toBe(0);
-      expect(rLocal.stdout.trim(), shell).toBe(`ROOT=${want}`);
-
       const rStartLocal = spawnSync(shell, ['-uc', `${startLookup}\necho "ROOT=$GSTACK_ROOT"`], {
         cwd: nested,
         env: { PATH: '/usr/bin:/bin', HOME: userHome },
@@ -1167,7 +1146,7 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
     }
 
     // Runtime -O ownership denial: when .git is owned by another user (e.g. symlink to root-owned /usr),
-    // both prelude and startLookup reject the repo-local install and fall back to $HOME under bash and /bin/sh
+    // startLookup rejects the repo-local install and falls back to $HOME under bash and /bin/sh
     if (typeof process.getuid === 'function' && process.getuid() !== 0 && fs.existsSync('/usr') && fs.statSync('/usr').uid === 0) {
       const foreignRepo = path.join(shared, 'foreign-repo');
       const foreignNested = path.join(foreignRepo, 'sub');
@@ -1177,15 +1156,6 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
       fs.mkdirSync(path.join(foreignLocal, 'lib'), { recursive: true });
       fs.symlinkSync('/usr', path.join(foreignRepo, '.git'));
       for (const shell of ['bash', '/bin/sh'] as const) {
-        const rForeign = spawnSync(shell, ['-uc', `${prelude}\necho "ROOT=$GSTACK_ROOT"`], {
-          cwd: foreignNested,
-          env: { PATH: '/usr/bin:/bin', HOME: home },
-          encoding: 'utf8',
-          timeout: 5_000,
-        });
-        expect(rForeign.status, `${shell}: ${rForeign.stderr}`).toBe(0);
-        expect(rForeign.stdout.trim(), `${shell} foreign .git`).toBe(`ROOT=${globalRoot}`);
-
         const rForeignStart = spawnSync(shell, ['-uc', `${startLookup}\necho "ROOT=$GSTACK_ROOT"`], {
           cwd: foreignNested,
           env: { PATH: '/usr/bin:/bin', HOME: home },
@@ -1203,7 +1173,7 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
     fs.mkdirSync(emptyHome, { recursive: true });
     fs.mkdirSync(outsideDir, { recursive: true });
     for (const shell of ['bash', '/bin/sh'] as const) {
-      const rMissing = spawnSync(shell, ['-uc', `${prelude}\necho "ROOT=$GSTACK_ROOT"`], {
+      const rMissing = spawnSync(shell, ['-uc', `${startLookup}\necho "ROOT=$GSTACK_ROOT"`], {
         cwd: outsideDir,
         env: { PATH: '/usr/bin:/bin', HOME: emptyHome },
         encoding: 'utf8',

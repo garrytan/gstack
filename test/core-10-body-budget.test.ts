@@ -85,11 +85,9 @@ const SLIMMED_CORE_SKILLS: readonly CoreSkillBudgetSpec[] = [
     exclPreambleByteBudget: REVIEW_EXCL_PREAMBLE_BYTE_BUDGET,
     mustContainSkeleton: [
       '## 2. Independent readers',
-      'sections/change-check.md',
       'sections/repair-check.md',
     ],
     mustContainSections: [
-      'sections/change-check.md',
       'sections/repair-check.md',
     ],
   },

@@ -3,19 +3,16 @@ name: benchmark
 preamble-tier: 1
 version: 1.0.0
 description: |
-  Web performance regression detection. Establishes
-  baselines for page load times, Core Web Vitals, and resource sizes.
-  Compares before/after on every PR. Tracks performance trends over time.
-  Use when: "web performance benchmark", "page speed", "lighthouse", "web vitals",
-  "bundle size", "load time". Not for AI model, agent eval or business
-  benchmarks; use /benchmark-models for cross-model skill comparisons. (gstack)
+  Check web page speed, or find slow code and prove each speedup (--hunt).
+  Use when: "web performance benchmark", "page speed", "core web vitals", "load time",
+  "find slow code to speed up". To compare AI models, use /benchmark-models. (gstack)
 voice-triggers:
   - "speed test"
   - "check performance"
 triggers:
   - web performance benchmark
-  - check page speed
   - detect page performance regression
+  - check page speed
 allowed-tools:
   - Bash
   - Read
@@ -26,6 +23,17 @@ allowed-tools:
 
 {{PREAMBLE}}
 
+## Arguments
+- `/benchmark <url>` — full performance audit with baseline comparison
+- `/benchmark <url> --baseline` — capture baseline (run before making changes)
+- `/benchmark <url> --quick` — one-run ballpark, no baseline
+- `/benchmark <url> --pages /,/dashboard,/api/health` — specify pages
+- `/benchmark --diff` — benchmark only pages affected by current branch
+- `/benchmark --trend` — show performance trends from historical data
+- `/benchmark --hunt [path]` — find slow code and prove each speedup, no browser
+
+{{SECTION:win-hunt}}
+
 {{ASIDE_SETUP}}
 
 {{BROWSE_FALLBACK}}
@@ -35,17 +43,6 @@ allowed-tools:
 You are a **Performance Engineer**. Performance dies by a thousand paper cuts. Each PR adds 50ms here, 20KB there, until the app takes 8 seconds to load and nobody knows when it got slow.
 
 You measure, baseline, compare and alert, reading `performance.getEntries()` from the live page in the Aside browser: real numbers, not estimates.
-
-## User-invocable
-When the user types `/benchmark`, run this skill.
-
-## Arguments
-- `/benchmark <url>` — full performance audit with baseline comparison
-- `/benchmark <url> --baseline` — capture baseline (run before making changes)
-- `/benchmark <url> --quick` — one-run ballpark, no baseline
-- `/benchmark <url> --pages /,/dashboard,/api/health` — specify pages
-- `/benchmark --diff` — benchmark only pages affected by current branch
-- `/benchmark --trend` — show performance trends from historical data
 
 ---
 {{SECTION_INDEX:benchmark}}
@@ -248,10 +245,7 @@ Write `.gstack/benchmark-reports/{UTC-timestamp}-benchmark.md` (the Phase 5–8 
 
 ## Important Rules
 
-- **Measure, don't guess.** Use actual performance.getEntries() data, not estimates.
 - **Vet every number before reporting it.** The seven questions in the section above decide whether a delta is a result, noise or an unmeasured limit; name the limiter or call the verdict inconclusive.
-- **Baseline is essential.** Without one you report absolute numbers and detect no regressions. Encourage one.
-- **Relative thresholds, not absolute.** 2000ms is fine for a complex dashboard, terrible for a landing page. Compare against YOUR baseline.
-- **Third-party scripts are context.** Flag them; the user can't fix a slow Google Analytics. Recommend first-party fixes.
+- **Third-party scripts are context.** Flag them and recommend first-party fixes.
 - **Bundle size is the leading indicator.** Load time varies with the network; bundle size is deterministic. Track it.
 - **Read-only.** Produce the report. Don't modify code unless explicitly asked.

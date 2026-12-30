@@ -23,7 +23,6 @@ import {
   extractSkillBody,
   extractSkillHead,
   REVIEW_E2E_SECTIONS,
-  RETRO_E2E_SECTIONS,
   CODEX_REVIEW_E2E_SECTIONS,
   extractCodexReviewExcerpt,
   unresolvedBinRefs,
@@ -293,27 +292,12 @@ describe('error polarity', () => {
 // failure instead of a paid E2E setup throw.
 
 describe('real-skill pins: section lists used by E2E fixtures', () => {
-
-  test('RETRO_E2E_SECTIONS skeleton extracts from retro/SKILL.md + carved section', () => {
-    // Carved (retro wave): the '## Engineering Retro: [date range]' report
-    // format lives in retro/sections/report-format.md; the E2E fixture builds
-    // skeleton sections + the section file (see skill-e2e-retro.test.ts).
-    const skeletonSections = RETRO_E2E_SECTIONS.filter(
-      (s) => s !== 'Engineering Retro: [date range]',
-    );
-    const out = extractSkillSections(path.join(ROOT, 'retro'), skeletonSections);
-    // Steps 0.5-14 live under Prior Learnings / Capture Learnings.
-    expect(out).toContain('### Step 1: Gather');
-    expect(out).toContain('### Step 14: Write the Narrative');
-    expect(out).not.toContain('## Global Retrospective Mode');
-    expect(out).toContain('Read `~/.claude/skills/gstack/retro/sections/report-format.md` and execute it');
-    expectMentions(out, [['stop', 'repo-scoped', 'result-save']], 'out');
+  test('CODEX_REVIEW_E2E_SECTIONS extracts from the Codex host variant when present', () => {
+    const codexReview = path.join(ROOT, '.agents', 'skills', 'gstack-review');
+    if (!fs.existsSync(path.join(codexReview, 'SKILL.md'))) return; // gitignored artifact, absent in fresh checkouts
+    const out = extractSkillSections(codexReview, CODEX_REVIEW_E2E_SECTIONS);
+    for (const heading of CODEX_REVIEW_E2E_SECTIONS) expect(out).toContain(`## ${heading}`);
     expect(out).not.toContain('## Telemetry (run last)');
-
-    const reportFormat = fs.readFileSync(
-      path.join(ROOT, 'retro', 'sections', 'report-format.md'), 'utf-8');
-    expect(reportFormat).toContain('## Engineering Retro: [date range]');
-    expect(reportFormat).toContain('### Team Breakdown');
   });
 
   // Run 42571575838: the excerpt kept ~/.claude/skills/gstack/bin/gstack-codex-probe,
@@ -344,7 +328,7 @@ describe('real-skill pins: section lists used by E2E fixtures', () => {
 });
 
 describe('real-skill pins: body/head extraction used by E2E fixtures', () => {
-  test.each(['retro', 'skillify', 'context-save', 'context-restore'])(
+  test.each(['skillify', 'context-save', 'context-restore'])(
     'extractSkillBody(%s) preserves the complete real H1 introduction', (skill) => {
       const file = path.join(ROOT, skill, 'SKILL.md');
       const full = fs.readFileSync(file, 'utf8');

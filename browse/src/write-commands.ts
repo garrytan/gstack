@@ -219,7 +219,7 @@ export async function handleWriteCommand(
           // hatch for any caller that can pick the payload path (e.g., an
           // MCP caller issuing load-html with an attacker-influenced path).
           try {
-            validateReadPath(path.resolve(payloadPath));
+            validateReadPath(payloadPath);
           } catch {
             throw new Error(
               `load-html: --from-file ${payloadPath} must be under ${SAFE_DIRECTORIES.join(' or ')} (security policy). Copy the payload into the project tree or /tmp first.`

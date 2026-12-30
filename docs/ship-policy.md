@@ -291,6 +291,24 @@ the `ci:` line, one per replaced run, and `land` prints the same under its `CI:`
 line. It is a warning and changes no verdict; a rerun in the same suite prints
 nothing ([what to do](../crew/docs/troubleshooting.md#ci-superseded)).
 
+Green needs at least one check that passed. A skipped or `neutral` check never blocks one that passed, but
+when every check's latest run was skipped nothing shows a test passed, so the line reads `ci: skipped at <head12>` and
+counts like no checks at all: `ready`, `land`, a train and `gstack-pr-wait` refuse it. A check that passed and whose newer
+run was then skipped still counts (`passed-before-skip=<n>`), as long as none failed before its skip, in an earlier attempt too.
+
+<a id="land-docs-only"></a>
+**No test ran on the commit.** Two ways land it:
+
+- The pull request changes only documentation (the [docs-only class](pregate.md#repo-docs-paths)), and a path filter
+  skipped every check or started none: the refusal prints the command, `gstack-ship-queue land ... --docs-only`. Land
+  reads the change itself and goes on without a test, with every other check it makes. It refuses the flag when the
+  change touches anything else, when code on the base reads a changed page, when a check failed or is still running, and
+  when `changelog_fragments.required_checks` or `docs_only.tests` names one for it. A land that stamps the version waits
+  until its own stamp commit has been up for 5 minutes, since its checks may still be registering; nothing but that stamp
+  and the merged base is untested there.
+- Anything else, such as a project with no tests in CI: `/land-and-deploy`, which asks a person once per commit whether
+  to merge without them.
+
 It refuses (`QUEUE_NOT_READY`) when the working tree has tracked edits, HEAD
 is not the PR's pushed head, CI at that exact head is not green, or the pregate
 result is not a current pass, or when the pull request has a serious finding, a hold or a
@@ -1033,9 +1051,11 @@ and `NEXT:` builds a train of the PRs still unmerged.
 every check run attached to it (the push workflows: free tests, the Windows
 subset, the main backstop) and every commit status until none is still
 running, prints one `CHECK: <name> <conclusion>` per check and
-`POST_MERGE: <sha12> green|red|pending|none (passed= failed= pending= skipped=)`.
-Green needs at least one completed check and no failure; `neutral` and
-`skipped` (the backstop superseding itself) count as skipped; a pending
+`POST_MERGE: <sha12> green|red|pending|skipped|none (passed= failed= pending= skipped=)`.
+Green needs at least one check that passed and no failure; `neutral` and
+`skipped` (the backstop superseding itself) count as skipped, and when every check
+was skipped the commit is pending: a second read that says so ends the wait, unless a
+check named in `--checks` hasn't appeared; a pending
 commit status keeps the commit pending and a failed one makes it red. A
 failure is `QUEUE_POST_MERGE_RED` naming the checks; a timeout (default 2700 s) is
 `QUEUE_TRAIN_PENDING` with the same command as `NEXT:`. With `--checks` (a
@@ -1287,7 +1307,7 @@ which carry the workflow consequences the skill prose would otherwise spell out:
 merge at one exact commit. It asks three things:
 
 1. **Did the tests pass on this commit?** Every check GitHub requires has to be
-   green there. A commit nobody ran them on is a no.
+   green there. A commit nobody ran them on is a no, and so is one where every check was skipped.
 2. **Is a serious finding, a hold or a rejected approval open?** Findings and holds
    are comments on the pull request, so they stop it from any machine. A description
    that holds what looks like a key is a no as well.
@@ -1773,7 +1793,8 @@ unless:
 - the PR's head is still the pin (`QUEUE_LAND_PIN_MOVED`);
 - the PR is open, targets the base branch, and comes from this repository, not
   a fork;
-- every check at the pin is green, with none pending;
+- every check at the pin passed or was skipped, at least one passed, and none is pending (documentation alone can land
+  [without one](#land-docs-only));
 - GitHub reports the PR `MERGEABLE` and `CLEAN`;
 - no serious finding, hold or rejected approval is open, and a change that can't be undone
   got its second look at the pin ([the land check](#land-check));
@@ -1894,7 +1915,7 @@ release-file rows):
 | with `full_e2e: true`, a READY note from `ready` exists at the pin | `QUEUE_NOT_READY` |
 | no freeze is active (with `--repair`: one is, and its repair slot is free or already this pin; a backstop freeze left from before `release_gate` only warns; see [direct freeze](#direct-freeze)) and no land lock is held | [`QUEUE_TRAIN_FROZEN`](../crew/docs/troubleshooting.md#queue-train-frozen), `QUEUE_NOT_READY`, `QUEUE_LAND_LOCKED` |
 | VERSION, the `package.json` version, the CHANGELOG and `.gstack/version-path` are unchanged since the merge base (a repository with neither `VERSION` nor `.gstack/version-path` at both refs has no version file to stamp) | [`QUEUE_LAND_STAMPED`](../crew/docs/troubleshooting.md#queue-land-stamped) |
-| every check at the pin is green with none pending, and each `changelog_fragments.required_checks` entry passed there | [`QUEUE_LAND_CHECKS`](../crew/docs/troubleshooting.md#queue-land-checks) |
+| every check at the pin passed or was skipped, at least one passed ([`--docs-only`](#land-docs-only) aside), none is pending, and each `changelog_fragments.required_checks` entry passed there | [`QUEUE_LAND_CHECKS`](../crew/docs/troubleshooting.md#queue-land-checks) |
 | GitHub reports the PR `MERGEABLE` and `CLEAN` | [`QUEUE_LAND_NOT_CLEAN`](../crew/docs/troubleshooting.md#queue-land-not-clean) |
 | land takes the land lock (`land-pin:<pin>` journal, phase `merging`) and re-fetches `origin/main`; it takes over a direct land's lock once that land stopped renewing it ([the land lock can't go stale](#land-lock)); `--break-lock` never breaks a running land's | `QUEUE_LAND_LOCKED`, `QUEUE_NOT_READY` |
 | when the base moved past the pin's merge base and the base policy lists `land.merged_checks`: `--allow-repo-commands` was passed, the pin merges onto the tip without a conflict, and every command passes on that merged tree | [`REPO_COMMANDS_NOT_ALLOWED`](../crew/docs/troubleshooting.md#repo-commands-not-allowed), [`QUEUE_LAND_NOT_CLEAN`](../crew/docs/troubleshooting.md#queue-land-not-clean), [`QUEUE_LAND_MERGED_CHECKS`](../crew/docs/troubleshooting.md#queue-land-merged-checks) |

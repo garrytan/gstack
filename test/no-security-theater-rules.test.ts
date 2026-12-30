@@ -88,7 +88,7 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
   });
 
   test('the outside voice is told a user\'s own text may reach the model they set up', () => {
-    for (const rel of ['review/sections/change-check.md']) expect(flat(read(rel)), rel).toContain(flat(USER_TEXT_RULE));
+    for (const rel of ['review/sections/repair-check.md']) expect(flat(read(rel)), rel).toContain(flat(USER_TEXT_RULE));
   });
 
   test('capy/skill/gstack/captain.md enforces rules 1-4 and verbatim bulk-approval relay', () => {

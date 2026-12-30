@@ -56,6 +56,7 @@ const EXPECTED_CORE = [
   'review',
   'ship',
   'captain',
+  'benchmark',
   'careful',
   'freeze',
   'unfreeze',
@@ -543,7 +544,7 @@ describe('gskills coexistence: core +0 passive token & manifest contract', () =>
 
   test('gstack defaults keep skill_routing off (single router owner) and state roots independent from GSKILLS_*', () => {
     expect(SWITCH_DEFAULT.skill_routing).toBe('off');
-    expect(SWITCH_DEFAULT.destructive_guard).toBe('on');
+    expect(SWITCH_DEFAULT.destructive_guard).toBe('wipes');
 
     const base = makeTempDir('gstack-state-iso-');
     const gstackRoot = path.join(base, 'gstack-state');
@@ -664,7 +665,7 @@ describe.skipIf(process.platform === 'win32')('gskills coexistence: ./setup & in
       ),
     ).toBe(true);
 
-    // gstack's default destructive_guard PreToolUse hook coexists beside gskills guard.
+    // gstack's destructive_guard PreToolUse hook coexists beside gskills guard.
     expect(
       claudeDoc.hooks?.PreToolUse?.some(
         g =>
@@ -962,6 +963,7 @@ describe('gskills coexistence: /guard & destructive-guard-hook isolation', () =>
         JSON.stringify({ guard: { enabled: false }, destructive_guard: 'off' }, null, 2) + '\n',
       );
       const gskillsBefore = tree(gskillsStateRoot);
+      fs.writeFileSync(path.join(gstackStateRoot, 'config.yaml'), 'destructive_guard: on\n');
 
       const hookEnv: Record<string, string> = {
         PATH: process.env.PATH ?? '',

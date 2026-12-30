@@ -47,22 +47,6 @@ export const REVIEW_E2E_SECTIONS = [
   '6. Record and report',
 ];
 
-/** /retro E2E (retro, retro-base-branch): the repo-scoped retro flow
- *  (Steps 0-14 live under Instructions/Prior Learnings/Capture Learnings)
- *  + the narrative report template. Global mode and Compare mode are not
- *  exercised by the E2E tests and are dropped. */
-export const RETRO_E2E_SECTIONS = [
-  'Step 0: Detect platform and base branch',
-  'User-invocable',
-  'Arguments',
-  'Instructions',
-  'Prior Learnings',
-  'Capture Learnings',
-  'Engineering Retro: [date range]',
-  'Tone',
-  'Important Rules',
-];
-
 /** codex-review-findings E2E against the Codex host variant
  *  (.agents/skills/gstack-review/SKILL.md). Same core workflow as
  *  REVIEW_E2E_SECTIONS. */

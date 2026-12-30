@@ -3594,7 +3594,8 @@ replaced a cancelled one (a workflow with `concurrency: cancel-in-progress`):
 passing, or pending while it runs, as `ready` does; a failed run beside a newer
 pass still blocks. A check the base
 branch requires (rulesets and classic branch protection) counts as pending
-until it appears. `--exclude <check,...>` leaves a named non-required check
+until it appears. When every check was skipped nothing shows a test
+passed, so that is never `green`. `--exclude <check,...>` leaves a named non-required check
 out of the verdict, as `gstack-ci-gate --exclude` does: it neither holds
 `green` while pending nor blocks when it fails, and the first poll logs
 `excluded from the verdict: <names>`; a required check cannot be excluded
@@ -3617,7 +3618,8 @@ taken over by the next watcher for that PR once the pid is gone.
 
 **Meaning.** Exit 1. The condition cannot be met without a change to the PR:
 the lines above it say which. A check failed (name and link; `required check
-failed` when the base branch requires it); the merge state is DIRTY (the branch
+failed` when the base branch requires it); every check was skipped, so nothing
+shows a test passed on the commit; the merge state is DIRTY (the branch
 conflicts with its base); the PR was closed without merging; `--until ready` is
 blocked by unresolved review threads or a BEHIND branch; GitHub stayed
 unreachable for ten polls, or answered with a non-transient error
@@ -3625,7 +3627,9 @@ unreachable for ten polls, or answered with a non-transient error
 minutes) with the condition unmet (`gstack-pr-wait stopped: no green after 60
 minutes; still pending: <checks>`).
 
-**Fix.** Act on the named line: fix the failing check and push, rebase or
+**Fix.** Act on the named line: fix the failing check and push, find out why every
+check was skipped (often a path filter or an `if:` in the workflow) and get a test
+to run, rebase or
 update the branch, resolve the threads, or read the gh message. After a
 timeout, decide whether the pending checks are worth waiting for and start
 again, with `--timeout 0` to wait without limit. Then start `gstack-pr-wait`

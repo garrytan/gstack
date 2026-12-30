@@ -202,9 +202,11 @@ describe('SKILL.md size budget regression (gate, free)', () => {
     //   command tables live in the carved browse/sections/command-list.md.
     // - design-html: rewritten as one page that loads nothing else.
     const INTENTIONAL_SHRINKS = new Set<string>([
+      'retro', // one page instead of 61 KB: what users got, what comes back, what the last retro decided
       'land-and-deploy', // one page instead of 87 KB: merge, release, use it live twice
       'document-release', // one page instead of 101 KB: it only corrects docs, commit by commit
       'plan-eng-review', // one page instead of 117 KB: it finds what the plan forgot and fixes the plan
+      'health', // one page instead of 18 KB: it runs the checks, then looks at what they leave out
       'design-html',
       'spec',
       'scrape', 'diagram', 'open-gstack-browser',
@@ -222,7 +224,6 @@ describe('SKILL.md size budget regression (gate, free)', () => {
       'context-save': 4_200, // Minimal housekeeping tier (preamble-tier: 0, no shared preamble; measured startup 5,037 B)
       'devex-review': 46_900,
       'document-generate': 17_800,
-      'health': 16_200,
       'ios-clean': 6_100,
       'ios-design-review': 6_700,
       'ios-fix': 5_700,

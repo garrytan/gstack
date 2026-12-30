@@ -2245,7 +2245,7 @@ limit, rerun with a larger `--step-timeout <s>`, or set `step_timeout_s` in the 
 **Meaning.** `gstack-ship-queue ready` will not print a READY block the
 coordinator could misread: the working tree has uncommitted tracked changes,
 HEAD is not the PR's pushed head (read through `gh pr view`), CI at that
-exact head is not green (failed, pending or unreadable), or the pregate result
+exact head is not green (failed, pending, unreadable, or every check skipped), or the pregate result
 is missing, failed or recorded on another tree (`PREGATE_STALE`), or the branch has an unresolved cap stop / open cap blockers at HEAD (`CAP_STOP`). Under
 `--dispatch-ci` it is also a dispatched workflow run that concluded red (a red
 run clears no pregate lane) or a `gh workflow run` that failed. It is also the trial-merge fetch (rule 14)
@@ -2539,12 +2539,18 @@ and sends a new READY; land that pin.
 <a id="queue-land-checks"></a>
 ### `QUEUE_LAND_CHECKS`
 
-**Meaning.** A check at the pin is red or pending, or a required check never
-ran there. Nothing was merged.
+**Meaning.** A check at the pin is red or pending, a required check never
+ran there, or the latest run of every check there was skipped, so nothing shows a
+test passed. Nothing was merged.
 
 **Fix.** Pending: `gstack-pr-wait <n> --until green`, then rerun land. Red:
 the lane fixes it at a new head (a flaky case gets its one rerun under rule
-16). Missing: dispatch that workflow on the branch, then rerun land.
+16). Missing: dispatch that workflow on the branch, then rerun land. Every check
+skipped: find out why (often a path filter or an `if:` in the workflow), get a test
+to run on that commit, then rerun land. When the pull request changes only
+documentation, land prints the command that lands it without a test
+([`--docs-only`](../../docs/ship-policy.md#land-docs-only)); for anything else, such as a
+project with no tests in CI, `/land-and-deploy` asks a person whether to merge without them.
 
 <a id="queue-land-merged-checks"></a>
 ### `QUEUE_LAND_MERGED_CHECKS`
@@ -3310,9 +3316,10 @@ one check concluded `failure`, `timed_out`, `cancelled` or another non-success,
 or a commit status failed (the message then says a commit status, not a check
 run). A `neutral` or `skipped` check (the
 backstop superseding itself when main moved on) is counted as skipped, never
-red. The command keeps no process state: it polls gh until the checks settle
+red; when every check was skipped nothing was tested, so the commit is pending and the
+wait ends at the second read that says so. The command keeps no process state: it polls gh until the checks settle
 or `--timeout` (default 2700 s) passes, prints `POST_MERGE: <sha12>
-green|red|pending|none (passed= failed= pending= skipped=)` and one
+green|red|pending|skipped|none (passed= failed= pending= skipped=)` and one
 `CHECK: <name> <conclusion|status>` line per check, and a timeout is
 `QUEUE_TRAIN_PENDING` with the same command as `NEXT:`, so rerunning it after
 an interruption continues the watch. With `--checks <a,b>` (a workflows

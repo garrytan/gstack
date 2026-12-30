@@ -1,7 +1,7 @@
 /**
  * `gstack-version-bump at <ref>`: read the version committed at a git ref from
  * the version source pinned at that ref (.gstack/version-path, else VERSION).
- * Covers CLI edge cases, versionAtRef ref/path hardening, and /landing-report Step 2.
+ * Covers CLI edge cases, versionAtRef ref/path hardening.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -154,68 +154,5 @@ describe('gstack-version-bump at <ref>', () => {
     expect(versionAtRef(repo, '--format=%H')).toEqual({ error: 'invalid ref (--format=%H)' });
     expect(versionAtRef(repo, '')).toEqual({ error: 'invalid ref ()' });
     expect(versionAtRef(repo, 'HEAD:VERSION')).toEqual({ error: 'invalid ref (HEAD:VERSION)' });
-  });
-
-  test('/landing-report Step 2 reads a package.json-pinned repo and falls back when unversioned', () => {
-    const tmpl = readFileSync(join(ROOT, 'landing-report', 'SKILL.md.tmpl'), 'utf8');
-    const step = tmpl.slice(tmpl.indexOf('## Step 2:'), tmpl.indexOf('## Step 3:'));
-    const block = /```bash\n([\s\S]*?)\n```/.exec(step)![1].replaceAll('~/.claude/skills/gstack/bin/gstack-version-bump', BIN);
-
-    commit({ '.gstack/version-path': 'package.json\n', 'package.json': pkg('0.4.9') });
-    const origin = join(repo, '..', `${repo.split('/').pop()}-origin.git`);
-    spawnSync('git', ['init', '-q', '--bare', origin], { timeout: 15_000 });
-    try {
-      git('remote', 'add', 'origin', origin);
-      git('push', '-q', 'origin', 'main');
-      git('checkout', '-q', '-b', 'feature');
-      commit({ 'package.json': pkg('0.5.0') });
-      const r = spawnSync('bash', ['-c', block], {
-        cwd: repo,
-        encoding: 'utf8',
-        timeout: 60_000,
-        env: { ...process.env, BASE_BRANCH: 'main' },
-      });
-      expect(r.status).toBe(0);
-      expect(r.stdout).toContain('origin/main VERSION: 0.4.9');
-      expect(r.stdout).toContain('branch HEAD VERSION: 0.5.0');
-    } finally {
-      rmSync(origin, { recursive: true, force: true });
-    }
-
-    const bare = mkdtempSync(join(tmpdir(), 'gvb-at-unver-'));
-    try {
-      spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'init', '-q', '-b', 'main'], { cwd: bare, timeout: 15_000 });
-      writeFileSync(join(bare, 'README.md'), 'hi\n');
-      spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'add', '-A'], { cwd: bare, timeout: 15_000 });
-      spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'init'], { cwd: bare, timeout: 15_000 });
-      const r2 = spawnSync('bash', ['-c', block], {
-        cwd: bare,
-        encoding: 'utf8',
-        timeout: 60_000,
-        env: { ...process.env, BASE_BRANCH: 'main' },
-      });
-      expect(r2.status).toBe(0);
-      expect(r2.stdout).toContain('origin/main VERSION: unreadable');
-      expect(r2.stdout).toContain('branch HEAD VERSION: 0.0.0.0');
-
-      // First-version PR: base has no version, branch introduces 1.0.0 -> base must NOT become 1.0.0.
-      mkdirSync(join(bare, '.gstack'), { recursive: true });
-      writeFileSync(join(bare, '.gstack', 'version-path'), 'package.json\n');
-      writeFileSync(join(bare, 'package.json'), pkg('1.0.0'));
-      spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'add', '-A'], { cwd: bare, timeout: 15_000 });
-      spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'first version'], { cwd: bare, timeout: 15_000 });
-      const r3 = spawnSync('bash', ['-c', `${block}\necho "BASE_VAR: $BASE_VERSION"`], {
-        cwd: bare,
-        encoding: 'utf8',
-        timeout: 60_000,
-        env: { ...process.env, BASE_BRANCH: 'main' },
-      });
-      expect(r3.status).toBe(0);
-      expect(r3.stdout).toContain('origin/main VERSION: unreadable');
-      expect(r3.stdout).toContain('BASE_VAR: \n');
-      expect(r3.stdout).toContain('branch HEAD VERSION: 1.0.0');
-    } finally {
-      rmSync(bare, { recursive: true, force: true });
-    }
   });
 });

@@ -17,16 +17,23 @@ describe('benchmark carve: vet the number', () => {
   const section = read('benchmark/sections/vet-the-number.md');
   const manifest = JSON.parse(read('benchmark/sections/manifest.json')) as { skill: string; sections: Array<{ id: string; file: string }> };
 
-  test('one section, registered, pointed to at the top of Phase 5 before any comparison is written', () => {
+  test('hunt precedes browser setup and Phase 5 still vets every web comparison', () => {
     expect(manifest.skill).toBe('benchmark');
-    expect(manifest.sections.map(s => s.id)).toEqual(['vet-the-number']);
-    expect(CARVE_GUARDS.benchmark!.expectedSections).toEqual(['vet-the-number.md']);
+    expect(manifest.sections.map(s => s.id)).toEqual(['win-hunt', 'vet-the-number']);
+    expect(CARVE_GUARDS.benchmark!.expectedSections).toEqual(['win-hunt.md', 'vet-the-number.md']);
     const phase5 = skeleton.indexOf('### Phase 5: Comparison');
-    const stop = skeleton.indexOf('> **STOP.**');
-    expect(skeleton.indexOf('## Arguments')).toBeLessThan(stop);
+    const hunt = skeleton.indexOf('> **STOP.**');
+    const setup = skeleton.indexOf('## BROWSER SETUP');
+    expect(skeleton.indexOf('## Arguments')).toBeGreaterThan(0);
+    expect(skeleton.indexOf('## Arguments')).toBeLessThan(hunt);
+    expect(skeleton.slice(hunt, setup)).toContain('sections/win-hunt.md');
+    expect(setup).toBeGreaterThan(hunt);
+    expect(phase5).toBeGreaterThan(setup);
+    const stop = skeleton.lastIndexOf('> **STOP.**');
+    expect(skeleton.slice(stop)).toContain('sections/vet-the-number.md');
     expect(stop).toBeGreaterThan(phase5);
     expect(stop).toBeLessThan(skeleton.indexOf('If baseline exists, compare current metrics against it'));
-    expect(skeleton.match(/> \*\*STOP\.\*\*/g)).toHaveLength(1);
+    expect(skeleton.match(/> \*\*STOP\.\*\*/g)).toHaveLength(2);
     expect(skeleton).toContain('sections/vet-the-number.md');
     expect(skeleton).toMatch(/\*\*Vet every number before reporting it\.\*\*/);
   });

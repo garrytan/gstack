@@ -5,7 +5,7 @@ Overview of all 63 gstack skills — install packs, tiers, and evidence status �
 ## Default install (core) and opt-in packs
 
 Running `./setup` installs the **core** workflow pack plus the always-enabled `/gstack-upgrade` updater by default so your agent's skill catalog stays fast and focused:
-`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/gstack-ship`, `/captain`, `/careful`, `/freeze`, `/unfreeze`, and `/gstack-upgrade`.
+`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/gstack-ship`, `/captain`, `/benchmark`, `/careful`, `/freeze`, `/unfreeze`, and `/gstack-upgrade`.
 
 The other skills stay in the repository and are grouped into opt-in packs in [`packs/skill-packs.json`](../packs/skill-packs.json) (with a machine-readable catalog at [`packs/opt-in-manifest.json`](../packs/opt-in-manifest.json)):
 
@@ -53,7 +53,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/plan-eng-review`](#plan-eng-review) | untested | **Eng Manager** | Checks the plan against the code, finds what it forgot (existing data, parallel runs, other callers, a step that fails halfway) and fixes the plan. |
 | [`/plan-design-review`](#plan-design-review) | untested | **Senior Designer** | Interactive plan-mode design review. Rates each dimension 0-10, explains what a 10 looks like, fixes the plan. Works in plan mode. |
 | [`/design-consultation`](#design-consultation) | untested | **Design Partner** | Build a complete design system from scratch. Knows the landscape, proposes creative risks, generates realistic product mockups. Design at the heart of all other phases. |
-| [`/review`](#review) | untested | **Staff Engineer** | Looks for the bugs that pass CI but blow up in production. Several readers and another company's model go through the change without seeing each other's findings, then it repairs every serious bug it can prove and has the repair read. The numbers here are from the version before this one: in v1.115.0.0, on Opus 5.6, it caught the same 7 of 11 serious bugs as a plain request, at 16 times the cost, on too few cases to rule out a difference ([result](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-991-review-v1-115-0-0-against-plain-opus/README.md)). An older version was ahead of plain ([older results](https://github.com/garrytan/gstack-evals#results-at-a-glance)). |
+| [`/review`](#review) | untested | **Staff Engineer** | Looks for the bugs that pass CI but blow up in production. Four readers go through the change without seeing each other's findings, then one pass fixes what's real and another company's model reads the result. The last one tested was "a small lead over plain Opus 5.6, not a proven one" ([result](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-29-capy-review-new-pull-requests-results/README.md)); the text has changed slightly since. The version before it, in v1.115.0.0, on Opus 5.6, caught the same 7 of 11 serious bugs as a plain request, at 16 times the cost, on too few cases to rule out a difference ([result](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-991-review-v1-115-0-0-against-plain-opus/README.md)). An older version was ahead of plain ([older results](https://github.com/garrytan/gstack-evals#results-at-a-glance)). |
 | [`/build-check`](#build-check) | untested | **Build Loop** | Reads the CI config, runs every pull request job that can run on your machine, fixes what is red, and says what it left to CI. |
 | [`/design-shotgun`](#design-shotgun) | untested | **Design Explorer** | Generate multiple AI design variants, open a comparison board in your browser, and iterate until you approve a direction. Taste memory biases toward your preferences. |
 | [`/design-taste`](../design-taste/SKILL.md) | untested | **Taste Extractor** | Measure a reference URL or screenshot into an interactive specimen canvas (`taste-canvas.js`), verify palette/font/token fidelity with `gstack-design-measure.ts check`, and optionally emit `DESIGN.md`. |
@@ -61,7 +61,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/design-motion`](#design-motion) | untested | **Motion Designer** | Turns an approved design into a showcase loop: rebuilds the exact frame, loads it from empty, one story per visual, then an MP4 for X, a website GIF and an 800×500 GIF after seam, rest and overflow checks. |
 | [`/scrape`](#browse) | untested | **Browser Data Extractor** | Pull structured data off a web page — tables, lists, prices — in your Aside browser with the page's real logged-in state. Same driver contract as `/browse`. On the fallback browser, a codified browser-skill answers a repeat intent in ~200ms. |
 | [`/skillify`](#browse) | untested | **Skill Codifier** | Fallback-browser skill: walks back through your conversation, finds the last `/scrape` prototype, synthesizes script + test + fixture, runs the test, asks before committing. On Aside, durable per-site automation belongs to Aside's own skills. |
-| [`/gstack-ship`](#gstack-ship) | untested | **Release Engineer** | Merge the base, run the tests, look twice at a change that can't be undone, scan for keys, then push and open or update the PR. |
+| [`/gstack-ship`](#gstack-ship) | untested | **Release Engineer** | Run the tests, scan for keys, open or update the PR. When you ask it to ship or release: merge, go live and look at the live site again ten minutes later. |
 | [`/land-and-deploy`](#land-and-deploy) | untested | **Release Engineer** | Merges an open pull request once its checks pass, gets it live the way your project does it, then uses what changed on the live site, and again ten minutes later. |
 | [`/modernize`](#modernize) | untested | **Stale-PR Maintainer** | Bring an aging PR onto its current base and decide whether it should still exist: MODERNIZE, REWORK or CLOSE. Reads what moved under the PR for conflicts in meaning, proves the rebase with `git range-diff`, pushes with a lease pinned to the observed head, and never closes a PR on its own. |
 | [`/canary`](#canary) | untested | **SRE** | Post-deploy monitoring loop. Watches for console errors, performance regressions, and page failures in your Aside browser. |
@@ -70,7 +70,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/runaway-stopper`](#runaway-stopper) | untested | **Spend Warden** | Notice when a crew spends money without landing work, tell its Captain the dollars and the fix, and start no new workers until it's better. On by default with `/captain`. |
 | [`/document-release`](#document-release) | untested | **Technical Writer** | Goes through a branch or a whole release commit by commit and corrects every doc sentence the code made false. |
 | [`/document-generate`](../document-generate/SKILL.md) | untested | **Technical Writer** | Generate Diataxis docs (tutorial / how-to / reference / explanation) for a feature from code. |
-| [`/retro`](#retro) | untested | **Eng Manager** | Team-aware weekly retro. Per-person breakdowns, shipping streaks, test health trends, growth opportunities. |
+| [`/retro`](#retro) | untested | **Eng Manager** | Weekly retro from the repository: what users got and still have, who did what, how it compares with last time, and what to change. |
 | [`/browse`](#browse) | untested | **QA Engineer** | Give the agent eyes. Drives your Aside browser first — real sessions, real clicks, real screenshots — through deterministic `aside repl` scripts, and falls back to gstack's own Chromium (~100ms per command) when Aside isn't there. |
 | [`/setup-browser-cookies`](#setup-browser-cookies) | untested | **Session Manager** | Copy selected cookies from Chrome, Chromium, Brave, Edge, Windows-only Opera and Opera GX, or macOS-only Comet and Arc into the fallback browser. Choose your profile and domains; check sign-in separately. Unnecessary on Aside, which already has your sessions. |
 | [`/autoplan`](#autoplan) | untested | **Planner** | One plan, one approval. The agent that writes the plan thinks it through once and brings you one plain-English step: the choices, the alternatives, the trade-offs, what can't be undone and what's still uncertain. One top model from another family reads the plan once first; `--full` asks for more reviewers. |
@@ -80,7 +80,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/learn`](#learn) | untested | **Memory** | Manage what gstack learned across sessions. Review, search, prune, and export project-specific patterns and preferences. `/learn taste` turns the UI corrections you made this session into DESIGN.md rules you approve. |
 | [`/context-save`](../context-save/SKILL.md) | untested | **Save State** | Save working context (git state, decisions, remaining work) so any future session can resume. |
 | [`/context-restore`](../context-restore/SKILL.md) | untested | **Restore State** | Resume from a saved context, even across Conductor workspace handoffs. |
-| [`/health`](../health/SKILL.md) | untested | **Code Quality Dashboard** | Wraps type checker, linter, tests, dead code detection. Computes a weighted 0-10 score; tracks trends over time. |
+| [`/health`](../health/SKILL.md) | untested | **Code Quality Dashboard** | Runs your type checker, linter, tests and dead-code check, looks at what they leave out, and gives a 0-10 score you can compare over time. |
 | [`/ci-audit`](../ci-audit/SKILL.md) | untested | **CI Speed, Cost & Hygiene Auditor** | Audit GitHub Actions workflows, PR wall-clock critical paths, live runner spend, provider billing CSVs, weekly CI-00 alarms, cache/reuse efficiency, concurrency cancellation, CI history scripts, and ephemeral VMs (static, diff, speed, and run modes) via `bin/gstack-ci-audit`. |
 | [`/complexity-killer`](complexity-killer.md) | untested | **Simplification Auditor** | Read-only audit across CI workflows, hooks, rules, and always-loaded instructions ranking safe simplifications by cost, unique harm prevented, safe cut, and rollback via `bin/gstack-complexity-killer`. Opt-in via `./setup --add-include complexity-killer` (or `--pack ops`). |
 | [`/deslop-shared-libs`](#deslop-shared-libs) | untested | **Shared Code Reviewer** | Find worthwhile shared-code extractions in recent work. Recommendations only. |
@@ -88,7 +88,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/test-audit`](#test-audit) | untested | **Test Auditor** | Sweep existing tests for low-value, implementation-coupled or duplicate tests. Report-only unless you approve a batch. |
 | [`/port`](../port/SKILL.md) | untested | **Migration Orchestrator** | Plan capped rewrite slices, gate slice PRs with isolated parity tests, track trunk drift, verify base syncs, and run mutation audits via `bin/gstack-port`. |
 | [`/digital-twin`](#digital-twin) | untested | **Digital Twin E2E** | Headless end-to-end tests for external APIs, webhooks, OAuth, billing, email, and workers using local contract-checked fakes, loopback-only `BASE_URL` guards, and mandatory `bin/gstack-e2e-receipt` verification. |
-| [`/landing-report`](../landing-report/SKILL.md) | untested | **Ship Queue Dashboard** | Read-only snapshot of the workspace-aware ship queue. Which version slots are claimed, which sibling workspaces have WIP. |
+| [`/landing-report`](../landing-report/SKILL.md) | untested | **Ship Queue Dashboard** | Who has claimed which version number: every open pull request, your other checkouts and the tags. Shows what collides and which number is free. Changes nothing. |
 | [`/merge-queue`](merge-queue.md) | untested | **Merge readiness** | See what can land, who can unblock the rest, and where finished work waited. Read-only inventory, dry-run drain preview, and retro. Install with `./setup --add-include merge-queue` (or `./setup --pack release`). |
 | [`/captain`](#captain) | untested | **Crew Controller** ([without Capy](captain-without-capy.md), [on Capy](../crew/README.md)) | Run a crew of coding agents on one page of rules. A daily spending limit decides how many workers run, and each worker lands its own change. Also answers to `/crew`. |
 | [`/benchmark-models`](../benchmark-models/SKILL.md) | untested | **Model Benchmark** | Side-by-side cross-model benchmark for skills (Claude vs GPT vs Gemini, plus particle-1 and DeepSeek V4.1 Flash through OpenRouter). Latency, tokens, cost, optional LLM-judged quality. |
@@ -589,15 +589,13 @@ This is a structural audit, not a style nitpick pass. I want the model to look f
 
 ### Fixes
 
-Serious bugs get repaired, not just listed, old and rare ones too. For each one `/review` writes down every place where the same thing happens, writes a test for each place that fails, repairs the cause and tries every trigger again at the end. It leaves a bug open with a question only when every repair would take away something you asked for or people rely on. Ask for a review only, and it edits nothing.
-
-Then the repair itself gets read: another company's model looks for what is only half repaired or got worse, and a fresh reader looks for what worked before and doesn't now. It ends when a reading leads to no new code.
+Findings get fixed, not just listed. `/review` checks each finding against the code, writes a test that fails, makes the smallest fix and sees the test pass. It asks you first when a fix is a design choice or changes behavior you asked for. A bug counts as fixed only when a test shows it for every place known to have it; the rest is named as open. Ask for a review only, and it edits nothing.
 
 ### The readers
 
-The agent loads your change, the code around it and your repository's own page about threats or principles, if it has one. Then it starts three readers and a model from another company (Codex from Claude Code, Claude Code from Codex). For a change under about 50 lines it starts two readers and nothing else, and when nothing serious turns up the review ends there. All get the same short, plain request, and none of them sees what another one found. In Claude Code they start from what the agent has already read, so you pay for loading the change once. After that the agent puts the findings together, looks for what everyone missed, drops what a test shows isn't real and repairs the serious bugs.
+The agent loads your change, the code around it and your repository's own page about threats or principles, if it has one. Then it starts four readers, or two for a small change. All get the same short, plain request, and none of them sees what another one found. In Claude Code they start from what the agent has already read, so you pay for loading the change once. After that the agent puts the findings together, looks for what everyone missed, drops what isn't real and fixes the serious bugs.
 
-When no other company's model is installed, one more reader takes its place and the review says so.
+After a repair, a model from another company (Codex from Claude Code, Claude Code from Codex) reads the change and the repair once. It also reads when nothing needed a repair but a revert wouldn't undo the harm (data lost, private data or access exposed, money or messages sent, a permanent release or number, people hurt, outside code trusted), or when you ask. What the repair broke is taken back; what else it finds comes back to you as open. When no other model is installed, a fresh reader reads the repair and the review says so.
 
 `/gstack-ship` starts no reviewer for a change you can undo: tests and CI decide.
 
@@ -652,18 +650,19 @@ Once I have decided what to build, nailed the technical plan, and run a serious 
 
 `/gstack-ship` is for the final mile. It is for a ready branch, not for deciding what to build.
 
-This is where the model should stop behaving like a brainstorm partner and start behaving like a disciplined release engineer: sync with main, run the right tests, make sure the branch state is sane, update changelog or versioning if the repo expects it, push, and create or update the PR.
+This is where the model should stop behaving like a brainstorm partner and start behaving like a disciplined release engineer. The heart of the page is two sentences:
 
-One short page does it, in six steps:
+> Right before you merge, read any new comments on the pull request and check that it still works together with what has landed on main since. After the release, wait ten minutes, look at the live site and its logs once more, put right whatever is broken, and tell me how it stands only after that.
 
-1. **Get ready.** Commit what belongs to the change, merge the base branch, correct the docs the change makes wrong, and write the version and changelog entry if the project keeps them.
-2. **Test.** Run the project's own tests on that commit. It fixes the cause of a failure and never loosens a test. A failure the base branch has too is named in the pull request.
-3. **Can a revert undo it?** For most changes it can, and no reviewer starts. Data lost, private data or access exposed, money or messages sent, a permanent release, people hurt or outside code trusted gets [a second look](../review/second-look.md) by two readers. A serious problem that can't be fixed makes the pull request a draft, with that problem in its first line.
-4. **Push.** Every commit about to leave your machine is scanned for keys first, and it never force-pushes.
-5. **Pull request.** At most three plain lines on what changes for the person using it, then how to undo it and how it was tested. [writing-prs.md](writing-prs.md) has the full shape.
-6. **Finish.** It merges only if you asked, and only the exact commit it tested. Right before that it reads the new comments on the pull request; if someone asks to wait, it doesn't merge.
+If you ask it to ship, release or go live, that's your yes to merging and releasing, and it doesn't ask again. Typed on its own, `/gstack-ship` stops once the pull request is open. The rest of the page is what gstack adds:
 
-It runs no coverage audit, plan audit or docs audit of its own, sets no limits on tokens or time, and doesn't set up a test framework: if the project has no tests, the pull request says so.
+- **Get ready.** It never works on the base branch itself, corrects the docs the change makes wrong, and writes the version and changelog entry if the project keeps them.
+- **Test.** It runs the project's own tests on the commit it pushes.
+- **Push.** Every commit about to leave your machine is scanned for keys first, and it never force-pushes.
+- **Pull request.** It says how the change can be undone, and no reviewer starts. Data lost, private data or access exposed, money or messages sent, a permanent release, people hurt or outside code trusted can't be undone, and gets [a second look](../review/second-look.md) by two readers before the merge. [writing-prs.md](writing-prs.md) has the full shape.
+- **Merge.** Only the exact commit it tested, and not while someone asks to wait or a serious finding is open.
+
+It runs no coverage audit, plan audit or docs audit of its own, sets no limits on tokens or time, and doesn't set up a test framework.
 
 A lot of branches die when the interesting work is done and only the boring release work is left. Humans procrastinate that part. AI should not.
 
@@ -783,24 +782,18 @@ Claude: Monitoring 8 pages every 2 minutes...
 
 ## `/deslop-shared-libs`
 
-Find shared code worth extracting from recent work. By default, the skill reviews
-the preceding 14 UTC days of commits and PRs, plus relevant current-branch work.
-It checks existing helpers, verifies compatible authored callers, and compares
-up to five new opportunities before recommending up to three. Estimates include
-tests and integration, so moving code into a new file does not count as savings.
-Fewer recommendations, including none, are valid.
+Name at most three pieces of duplicated code worth sharing, from the last 14 days
+of work or the time you name, uncommitted work included. It compares the copies
+line by line and says how they differ, looks in the git history and the open pull
+requests for someone who already tried it, and lists the copies that should stay
+apart and why. For each piece it gives the places, the shared function, what stays
+with each caller, what could go wrong, and which test has to come first. It
+changes nothing.
 
 ```text
 You: /deslop-shared-libs
 You: /deslop-shared-libs — focus on the API and workers over the past 30 days
 ```
-
-The report links the reviewed source, names the smallest useful helper and its
-callers, explains reliability gains and shared-failure risks, and separates work
-already covered by PRs. It checks older open PRs for candidate overlap within a
-bounded scan and discloses inaccessible history or incomplete coverage. It reads
-raw uncommitted source without running project hooks or filters. It never edits
-code, runs project tests, saves a report, or creates issues or PRs.
 
 ## `/write-skill`
 
@@ -918,6 +911,8 @@ This is my **performance engineer mode**.
 
 It measures in your Aside browser — the page's own `performance` navigation and resource entries from a real load, not synthetic estimates. Each page runs five times and is reported as the median with its range (`--quick` is a single-run ballpark). Results persist so you can track trends across PRs.
 
+`/benchmark --hunt [path]` looks for slow code in a repository or folder instead, without a browser. It measures first, runs the original and each change in turns, checks that the results are the same, and ranks the changes that hold up by time saved and risk. A hunt can end with no wins. [How it works](../benchmark/sections/win-hunt.md).
+
 ```
 You:   /benchmark https://myapp.com
 
@@ -1024,41 +1019,22 @@ It leaves your version, released changelog entries and dated posts alone, and it
 
 ## `/retro`
 
-This is my **engineering manager mode**.
+At the end of the week I want to know what actually happened. `/retro` reads the repository and says it so that you can read it out and every sentence holds.
 
-At the end of the week I want to know what actually happened. Not vibes — data. `/retro` analyzes commit history, work patterns, and shipping velocity and writes a candid retrospective.
+- **What users have now.** It doesn't trust titles. A feature that was taken out again under "Tidy up", is still switched off, or was merged after the last release is named as such.
+- **Who did what,** by commit and pull request. Two names of one person count as one, bots count as nobody.
+- **What comes back:** the same fault repaired again, work thrown away, nights and weekends.
+- **What you decided last time,** and whether it happened.
 
-It is team-aware. It identifies who is running the command, gives you the deepest treatment on your own work, then breaks down every contributor with specific praise and growth opportunities. It computes metrics like commits, LOC, test ratio, PR sizes, and fix ratio. It detects coding sessions from commit timestamps, finds hotspot files, tracks shipping streaks, and identifies the biggest ship of the week.
-
-It also tracks test health: total test files, tests added this period, regression test commits, and trend deltas. If test ratio drops below 20%, it flags it as a growth area.
-
-### Example
+It counts only what reached the main branch on the server, in your time zone, next to the same period before. It ends with at most three things to change, each with the event behind it.
 
 ```
-You:   /retro
-
-Claude: Week of Mar 1: 47 commits (3 contributors), 3.2k LOC, 38% tests, 12 PRs, peak: 10pm | Streak: 47d
-
-        ## Your Week
-        32 commits, +2.4k LOC, 41% tests. Peak hours: 9-11pm.
-        Biggest ship: one browser contract for every browser skill (Aside).
-        What you did well: shipped a complete feature with encryption, UI, and
-        18 unit tests in one focused push...
-
-        ## Team Breakdown
-
-        ### Alice
-        12 commits focused on app/services/. Every PR under 200 LOC — disciplined.
-        Opportunity: test ratio at 12% — worth investing before payment gets more complex.
-
-        ### Bob
-        3 commits — fixed the N+1 query on dashboard. Small but high-impact.
-        Opportunity: only 1 active day this week — check if blocked on anything.
-
-        [Top 3 team wins, 3 things to improve, 3 habits for next week]
+/retro            the last 7 days
+/retro 14d        another period
+/retro global     every project you worked in
 ```
 
-It saves a JSON snapshot under `~/.gstack/projects/<slug>/retros/`, shared by every worktree of the repository, so the next run can show trends from any checkout. An older `.context/retros/` is moved there on the first run.
+Each retro is saved as `~/.gstack/projects/<slug>/retros/<date>.md`, for every worktree of the repository. The next one reads it.
 
 ---
 
@@ -1366,7 +1342,7 @@ gstack can invoke a skill for you when your request matches one. By default (`pr
 
 ## Safety & Guardrails
 
-Four skills that add safety rails to any Claude Code session. They work via Claude Code's PreToolUse hooks — transparent, no configuration required. /careful's destructive-command check also runs in every session by default (`destructive_guard`; off: `gstack-config set destructive_guard off`); the others are session-scoped.
+Four skills that add safety rails to any Claude Code session. They work via Claude Code's PreToolUse hooks — transparent, no configuration required. All four last for the session you run them in. Without them, a check in every session (`destructive_guard`) asks nothing and only refuses a wipe of a disk, the home folder, or a system or personal folder; `gstack-config set destructive_guard on` runs every /careful check in every session, and `off` turns it off.
 
 ### `/careful`
 
@@ -1374,7 +1350,7 @@ Say "careful mode" or run `/careful` when you're working near production, runnin
 
 - `rm -rf` / `rm -r` of anything that isn't scratch — recursive delete
 - `rm`, `find -delete`, `rsync --delete`, `shred` or `unlink` outside the session folder, or through a variable that may be unset, and emptying a file there (`truncate -s 0`, `: >`, `cp /dev/null`) — files git can't bring back (a plain `rm` or `unlink` of a file inside another `git worktree` of the same repository doesn't ask)
-- SQL `DELETE` with or without a `WHERE`, `TRUNCATE`, and `DROP TABLE` / `DROP DATABASE` run by a database client — data loss. Matching is best effort. Some searches that contain delete text ask too. Codex can't ask, so an interactive session blocks the command. With nobody there to answer (`claude -p`, `codex exec`), the every-session hook warns and lets it run. The hook reads shell commands only. It doesn't see a delete sent through an MCP or other database tool, or SQL inside a file (`psql -f cleanup.sql`). There, the skill's instructions tell the agent to ask, and nothing enforces it
+- SQL `DELETE` with or without a `WHERE`, `TRUNCATE`, and `DROP TABLE` / `DROP DATABASE` run by a database client — data loss. Matching is best effort. Some searches that contain delete text ask too. Codex can't ask, so an interactive session blocks the command. With nobody there to answer (`codex exec`, or `claude -p` with `destructive_guard` on), the every-session hook warns and lets it run. The hook reads shell commands only. It doesn't see a delete sent through an MCP or other database tool, or SQL inside a file (`psql -f cleanup.sql`). There, the skill's instructions tell the agent to ask, and nothing enforces it
 - `git push --force` / `-f` / `+ref` / `--force-with-lease` and remote branch deletes — history rewrite
 - `git reset --hard`, `checkout -- paths`, `checkout -f`, `switch -f`, `restore`, `clean -f`, `clean -i` — only when the tree really has uncommitted work they would discard; `stash drop` and `worktree remove --force` always
 - `filter-branch`, `filter-repo`, BFG, `reflog expire --expire=now`, `gc --prune=now` — history you can't get back
@@ -1394,7 +1370,7 @@ On Windows the same hook checks Claude Code's PowerShell tool and any `pwsh`/`po
 
 Deleting scratch never asks. That covers anything under `/tmp/` or `/var/tmp/` (including variables derived from a once-assigned `/tmp/` or `/var/tmp/` path in simple semicolon, newline, or `for`-loop cleanup commands), a `mktemp` folder, caches such as `~/.cache` and `~/.npm`, and build output (`node_modules`, `dist`, `.next`, `__pycache__`, `build`, `coverage`, `.venv`, `.pytest_cache` and the like). In a replay of 254,322 agent commands, `/tmp` deletes were 95% of the old check's false asks.
 
-You can override any MEDIUM warning. Three catastrophic shapes are hard-denied instead of asked, however the command is written: recursive deletes of the filesystem root, your home directory, a top-level system folder or a personal folder such as `~/.ssh` or `~/Documents`; force-pushes to `main`, `master` or the repo's default branch (`--force-with-lease` alone never triggers the deny); and raw writes, formats or wipes of a whole disk (to run one anyway, turn the every-session check off with `gstack-config set destructive_guard off` and don't load `/careful` or `/guard`). You can also add your own warn rules — one POSIX ERE per line — in `~/.gstack/careful-patterns.txt` (global) or `~/.gstack/projects/<slug>/careful-patterns.txt` (per-project); custom patterns only ever add warnings, never suppress the built-ins. The guardrails are accident prevention, not access control.
+You can override any MEDIUM warning. Three catastrophic shapes are hard-denied instead of asked, however the command is written: recursive deletes of the filesystem root, your home directory, a top-level system folder or a personal folder such as `~/.ssh` or `~/Documents`; force-pushes to `main`, `master` or the repo's default branch (`--force-with-lease` alone never triggers the deny); and raw writes, formats or wipes of a whole disk (to run one anyway, type it in your own terminal, or turn the every-session check off with `gstack-config set destructive_guard off` and don't load `/careful` or `/guard`). You can also add your own warn rules — one POSIX ERE per line — in `~/.gstack/careful-patterns.txt` (global) or `~/.gstack/projects/<slug>/careful-patterns.txt` (per-project); custom patterns only ever add warnings, never suppress the built-ins. The guardrails are accident prevention, not access control.
 
 ### `/freeze`
 
@@ -1481,7 +1457,7 @@ The problem with any automated reviewer is triage. Greptile is good, but not eve
 
 `/gstack-ship` reads the open pull request's reviews and comments before it pushes, bot comments included. A serious finding that is still open stops the ship until it is fixed with a test, or closed as [the page](../ship/SKILL.md) says. It writes no replies for you.
 
-`gstack-pr-wait` waits for the bots you name: `gstack-config set pr_wait_gating_bots greptile,macroscope` (waited for) and `gstack-config set pr_wait_advisory_bots coderabbit,copilot` (never waited for). `/retro` reports each bot's batting average from `~/.gstack/review-bot-history.md` where that history exists.
+`gstack-pr-wait` waits for the bots you name: `gstack-config set pr_wait_gating_bots greptile,macroscope` (waited for) and `gstack-config set pr_wait_advisory_bots coderabbit,copilot` (never waited for).
 
 ---
 

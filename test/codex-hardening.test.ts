@@ -640,7 +640,7 @@ describe('codex timeout wrapper: /review diff pass', () => {
   // Standalone /review runs its outside voice through gstack-outside-voice, whose own --timeout-ms stops Codex first.
   test('/review: the Codex pass runs through gstack-outside-voice under the outer Bash gate', () => {
     const text = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8');
-    const budgets = [...text.matchAll(/gstack-outside-voice run --runner codex-cli --pass change .*--timeout-ms (\d+)/g)].map(m => Number(m[1]));
+    const budgets = [...text.matchAll(/gstack-outside-voice run --runner codex-cli --pass repair .*--timeout-ms (\d+)/g)].map(m => Number(m[1]));
     expect(budgets.length).toBe(1);
     for (const ms of budgets) expect(ms).toBeLessThan(BASH_GATE_MS);
     expect(text).toContain(`(${BASH_GATE_MS / 60000}-minute timeout)`);

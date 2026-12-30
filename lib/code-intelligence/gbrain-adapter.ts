@@ -15,6 +15,7 @@ import { spawnSync } from "child_process";
 import { sha256Hex, writeReceipt } from "../egress-receipt.js";
 import { spawnGbrain, buildGbrainEnv, gbrainChildCwd, gbrainInvocation, PAGE_SLUG } from "../gbrain-exec";
 import { leaveOutSecrets } from "../memory-page-secrets";
+import { CHECK_NOTES, noteSource, refuseNoteSource, savedInProject } from "../note-source";
 import { ensureSourceRegistered, probeSource, sourcePageCount } from "../gbrain-sources";
 import {
   assertCapability,
@@ -213,16 +214,22 @@ export class GbrainProvider implements CodeProvider {
     if (!checked || leaveOutSecrets(doc.slug)?.leftOut !== 0 || !PAGE_SLUG.test(doc.slug)) {
       throw new CodeProviderError("PROVIDER_ERROR", "the document could not be saved: it could not be checked, or its slug holds other characters than letters, digits and _ . / - or may hold a password or key", this.id);
     }
+    const source = noteSource(opts.env);
+    const wrongPlace = refuseNoteSource(source, { env: opts.env, writesFile: true });
+    if (wrongPlace) throw new CodeProviderError("PROVIDER_ERROR", `the document was not saved: ${wrongPlace}`, this.id);
+    const started = Date.now();
     this.#receipt("document-body (sent by gbrain subprocess)", opts, checked.text);
     // `gbrain put <slug>` reads the document body from stdin.
-    this.#assertOk(this.#runInput(["put", doc.slug], checked.text, opts));
+    this.#assertOk(this.#runInput(["put", doc.slug, "--source", source], checked.text, opts));
+    const leaked = savedInProject(doc.slug, source, started, opts.env);
+    if (leaked) throw new CodeProviderError("PROVIDER_ERROR", `the document was saved, but gbrain put its file in a code project: ${leaked}. See how to remove it with: ${CHECK_NOTES}`, this.id);
     return { id: doc.slug, state: "ready" };
   }
 
   async delete(slug: string, opts: OpOptions = {}): Promise<SourceStatus> {
     assertCapability(this, "delete");
     // stdin closed ("") so any confirmation prompt gets EOF rather than hanging.
-    this.#assertOk(this.#runInput(["delete", slug], "", opts));
+    this.#assertOk(this.#runInput(["delete", slug, "--source-id", noteSource(opts.env)], "", opts));
     return { id: slug, state: "absent" };
   }
 

@@ -577,7 +577,7 @@ describe('the destructive-command check on Codex', () => {
   const guard = (payload: unknown, env: Record<string, string> = {}) => {
     const r = spawnSync('bash', [path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook')], {
       input: JSON.stringify(payload),
-      env: { PATH: process.env.PATH ?? '', HOME: dir, GSTACK_STATE_ROOT: path.join(dir, 'state'), ...env },
+      env: { PATH: process.env.PATH ?? '', HOME: dir, GSTACK_STATE_ROOT: path.join(dir, 'state'), GSTACK_DESTRUCTIVE_GUARD: 'on', ...env },
       encoding: 'utf8', timeout: 30_000,
     });
     expect(r.status).toBe(0);

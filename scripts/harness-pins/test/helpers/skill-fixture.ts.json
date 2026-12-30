@@ -1,1 +1,1 @@
-{"blob":"2f06623e004bf27dfa638fb6e0250a47ac29e92a","since":11,"nonBehavioral":"The last review section is picked by its new heading, 6 instead of 5; the fixture keeps the same four sections, and how a run is judged is unchanged."}
+{"blob":"fd023ed0d4e838881b68166b0ae8d284048c80a6","since":11,"nonBehavioral":"Main dropped the /retro section list; /review's last section is picked by its new heading, 6 instead of 5. How a run is judged is unchanged."}

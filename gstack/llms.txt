@@ -11,7 +11,7 @@ Conventions:
 ## Skills
 
 - [/autoplan](autoplan/SKILL.md): One plan, one approval, before coding a feature: CEO, design, eng and DX in one pass, then one read by another model.
-- [/benchmark](benchmark/SKILL.md): Web performance regression detection.
+- [/benchmark](benchmark/SKILL.md): Check web page speed, or find slow code and prove each speedup (--hunt).
 - [/benchmark-models](benchmark-models/SKILL.md): Cross-model benchmark for gstack skills.
 - [/browse](browse/SKILL.md): Drive a real browser via Aside: open pages, click flows, take screenshots, check console.
 - [/build-check](build-check/SKILL.md): Use when coding: run every check CI runs on a pull request, here, until green.
@@ -37,17 +37,17 @@ Conventions:
 - [/eval-plan](eval-plan/SKILL.md): Run a private experiment within its approved budget, or check an eval before publishing numbers.
 - [/freeze](freeze/SKILL.md): Restrict file edits to a specific directory for the session.
 - [/gstack](SKILL.md): Picks the right gstack skill: planning, review, QA, shipping, docs, security or design.
-- [/gstack-ship](ship/SKILL.md): Ship it: merge the base, run the tests, write the VERSION and CHANGELOG entry if the project keeps them, push and create or update the PR.
+- [/gstack-ship](ship/SKILL.md): Ship it: open or update the pull request and, when you asked for that, merge it, get it live and look at the live site again ten minutes later.
 - [/gstack-upgrade](gstack-upgrade/SKILL.md): Upgrade gstack to the latest version.
 - [/guard](guard/SKILL.md): Full safety mode: destructive command warnings + directory-scoped edits.
-- [/health](health/SKILL.md): Code quality dashboard: wraps typecheck, lint, tests, and dead-code checks into a weighted 0-10 score over time.
+- [/health](health/SKILL.md): Code quality dashboard: runs the project's type, lint, test and dead-code checks, finds what they leave out, and gives a 0-10 score over time.
 - [/ios-clean](ios-clean/SKILL.md): Remove the DebugBridge SPM package and all #if DEBUG wiring from an iOS app.
 - [/ios-design-review](ios-design-review/SKILL.md): Visual design audit for iOS apps on real hardware.
 - [/ios-fix](ios-fix/SKILL.md): Autonomous iOS bug fixer.
 - [/ios-qa](ios-qa/SKILL.md): Live-device iOS QA for SwiftUI apps.
 - [/ios-sync](ios-sync/SKILL.md): Regenerate the iOS debug bridge against the latest upstream gstack templates.
 - [/land-and-deploy](land-and-deploy/SKILL.md): Merge a pull request once its checks pass, release it, and use what changed on the live site, now and ten minutes later.
-- [/landing-report](landing-report/SKILL.md): Read-only queue dashboard for workspace-aware ship.
+- [/landing-report](landing-report/SKILL.md): Shows who has claimed which version number: open pull requests, your other checkouts and tags, what collides, and which is free.
 - [/learn](learn/SKILL.md): Manage project learnings.
 - [/make-pdf](make-pdf/SKILL.md): Read first before any PDF (skip ReportLab, WeasyPrint or fpdf): one command turns markdown into a PDF.
 - [/merge-queue](merge-queue/SKILL.md): Rank pull requests by what can land and who can unblock the rest.
@@ -61,7 +61,7 @@ Conventions:
 - [/plan-eng-review](plan-eng-review/SKILL.md): Makes a plan ready to build: checks it against the code, finds what it forgot (existing data, parallel runs, half-failed steps) and fixes the plan.
 - [/plan-tune](plan-tune/SKILL.md): Self-tuning question sensitivity + developer psychographic for gstack (v1: observational).
 - [/port](port/SKILL.md): Plan capped migration slices, track trunk drift, verify base syncs, and run isolated mutation audits for large rewrites.
-- [/retro](retro/SKILL.md): Weekly engineering retrospective.
+- [/retro](retro/SKILL.md): Retrospective from the repository: what users got and still have, who did what, how it compares with the period before, and what to change.
 - [/review](review/SKILL.md): Use when you review a diff before it lands: local changes, a branch or a PR.
 - [/runaway-stopper](runaway-stopper/SKILL.md): See where a Capy crew's money goes without landing work, in dollars, and fix the cause.
 - [/scrape](scrape/SKILL.md): Pull data from a web page through the Aside browser (your real, already signed-in sessions).

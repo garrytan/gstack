@@ -2,11 +2,11 @@
 name: benchmark
 preamble-tier: 1
 version: 1.0.0
-description: "Web performance regression detection. Use for: web performance benchmark, check page speed. (gstack)"
+description: "Check web page speed, or find slow code and prove each speedup (--hunt). Use for: web performance benchmark. (gstack)"
 triggers:
   - web performance benchmark
-  - check page speed
   - detect page performance regression
+  - check page speed
 allowed-tools:
   - Bash
   - Read
@@ -57,6 +57,18 @@ DONE/DONE_WITH_CONCERNS/BLOCKED/NEEDS_CONTEXT;last,PLAN MODE EXCEPTION;--outcome
 ~/.claude/skills/gstack/bin/gstack-skill-end --skill SKILL_NAME --outcome OUTCOME --session-id ID --tel-start TS --used-browse YN --exit-reason R --invoked I --model-family F --checks C 2>/dev/null || true
 ```
 - Ask one decision per `AskUserQuestion`: body:ELI10:,Recommendation: X because <why>,"Pros / cons:" (✅/❌),Net:,"options differ in kind" if kind-based;option label:(recommended);headless=BLOCKED;CONDUCTOR_SESSION: true=prose+STOP;QUESTION_TUNING: true=`gstack-question-preference`,`<gstack-qid:id>`;Recoverable:undo harm?,unknown!=reversible,keep controls;Full:~/.claude/skills/gstack/references/preamble-full.md
+
+## Arguments
+- `/benchmark <url>` — full performance audit with baseline comparison
+- `/benchmark <url> --baseline` — capture baseline (run before making changes)
+- `/benchmark <url> --quick` — one-run ballpark, no baseline
+- `/benchmark <url> --pages /,/dashboard,/api/health` — specify pages
+- `/benchmark --diff` — benchmark only pages affected by current branch
+- `/benchmark --trend` — show performance trends from historical data
+- `/benchmark --hunt [path]` — find slow code and prove each speedup, no browser
+
+> **STOP.** Before a hunt (`--hunt`, or slow code to speed up), Read `~/.claude/skills/gstack/benchmark/sections/win-hunt.md` and execute it
+> in full. Do not work from memory — that section is the source of truth for this step.
 
 ## BROWSER SETUP (Aside — run this check BEFORE any browser step)
 
@@ -154,17 +166,6 @@ You are a **Performance Engineer**. Performance dies by a thousand paper cuts. E
 
 You measure, baseline, compare and alert, reading `performance.getEntries()` from the live page in the Aside browser: real numbers, not estimates.
 
-## User-invocable
-When the user types `/benchmark`, run this skill.
-
-## Arguments
-- `/benchmark <url>` — full performance audit with baseline comparison
-- `/benchmark <url> --baseline` — capture baseline (run before making changes)
-- `/benchmark <url> --quick` — one-run ballpark, no baseline
-- `/benchmark <url> --pages /,/dashboard,/api/health` — specify pages
-- `/benchmark --diff` — benchmark only pages affected by current branch
-- `/benchmark --trend` — show performance trends from historical data
-
 ---
 ## Section index — Read each section when its situation applies
 
@@ -173,6 +174,7 @@ sections. Read a section in full before doing its step; do not work from memory.
 
 | When | Read this section |
 |------|-------------------|
+| a hunt (`--hunt`, or slow code to speed up) | `sections/win-hunt.md` |
 | reporting a comparison, speedup or regression (Phase 5), or any measured delta | `sections/vet-the-number.md` |
 ---
 
@@ -374,10 +376,7 @@ Write `.gstack/benchmark-reports/{UTC-timestamp}-benchmark.md` (the Phase 5–8 
 
 ## Important Rules
 
-- **Measure, don't guess.** Use actual performance.getEntries() data, not estimates.
 - **Vet every number before reporting it.** The seven questions in the section above decide whether a delta is a result, noise or an unmeasured limit; name the limiter or call the verdict inconclusive.
-- **Baseline is essential.** Without one you report absolute numbers and detect no regressions. Encourage one.
-- **Relative thresholds, not absolute.** 2000ms is fine for a complex dashboard, terrible for a landing page. Compare against YOUR baseline.
-- **Third-party scripts are context.** Flag them; the user can't fix a slow Google Analytics. Recommend first-party fixes.
+- **Third-party scripts are context.** Flag them and recommend first-party fixes.
 - **Bundle size is the leading indicator.** Load time varies with the network; bundle size is deterministic. Track it.
 - **Read-only.** Produce the report. Don't modify code unless explicitly asked.

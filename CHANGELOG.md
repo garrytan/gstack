@@ -1,5 +1,114 @@
 # Changelog
 
+## [1.116.2.0] - 2026-12-29
+
+Includes a security fix. Please update.
+
+If you use gbrain, do this once after you update: run `~/.claude/skills/gstack/bin/gstack-gbrain-sync.ts --check-notes`. It changes nothing itself and says what to do next.
+
+- **Setup only suggests Aside on macOS.** On Linux and Windows the `browser:` line in the setup summary no longer mentions Aside, which doesn't run there; it reports the bundled browser when it works and otherwise only the Chromium remedy to re-run `./setup`. macOS output is unchanged. Reported by Muhammad Abdullah (@shabdullah02) in #5708, first fixed by @CJstate and @naitik2608, with @Barack-zero-to-one.
+
+- **`/autoplan` shows which untracked files go to the other model, and can leave them out.** `gstack-autoplan next --tracked-only` sends only tracked changes, so scratch notes in the checkout stay on your machine. Without it, new files are still part of the draft as before, and a `DRAFT_UNTRACKED:` line names each one before anything is sent. The help now says so too. An untracked file left out because its name looks like a secret no longer raises the plan's risk level. Asked for by @exGeni, with a first version by @HazemKhaled and the way to make it work by @Barack-zero-to-one.
+
+- On macOS and Windows, when `browse` won't reuse a running browser because the proxy settings differ, the `unset` advice now names every proxy variable that is set. It named only the one in force, so after following it the next variable took over and you were refused again. A proxy written like `socks4:user:password@host:1080`, a kind `browse` doesn't support, now gets the usual warning instead of being used as an HTTP proxy with the wrong user (#3456). First fixed by @notsoravii, with @Barack-zero-to-one.
+
+- `/design-consultation` no longer downloads a browser you didn't ask for. Looking at other sites is optional there, but its check for gstack's own browser installed Chromium (about 115 MB) when it was missing. It now only looks, and goes on without the pictures. The skills that need the browser still install it on first use, and now tell you when they do. Reported by @DemetriAI (#5661), first fixed by @naitik2608.
+
+- **gstack no longer reports a working Chromium as unavailable on Windows when closing the test browser hangs.** The setup check and the browser check now wait at most ten seconds for `browser.close()`, then kill the browser process and count the check as passed; a close error, or a hung launch or page load, still fails. Reported by @jsurya860 in #5629, also by @DemetriAI; first fixed by @ferqis.
+
+- **`/build-check` now starts from your CI config and runs every pull request job your machine can run, not only the tests of the files you changed.** Before, it answered `NOT_READY` on repaired branches in larger projects, because its own test picker found too many tests or none. Now it says what ran, what didn't and why, and which command or CI job runs the rest. When a job CI runs was left out, it says "green for what ran here", never just "green".
+- It stops starting new checks after about 20 minutes. On a small dependency bump in Prometheus it took 19 and 31 minutes, against 59 and 60 before. On one of the two gbrain changes we timed it was faster too, on the other slower.
+- The `READY_FOR_SHIP` and `NOT_READY` lines are gone from `/build-check`. `/build-check quick` and its `VERIFY` line are unchanged.
+
+`/captain` now works without Capy: `./setup --add-include captain`, then type `/captain` and your job in Claude Code, and one session leads several workers on your own machine, each in its own copy of the project. Before, setup said it had installed `/captain` and Claude Code answered "Unknown command".
+
+- You give it a daily limit per project. A worker that what's left of the day doesn't cover isn't started, and it tells you why and how to go on. The Captain's own session counts too, but isn't stopped.
+- A second Captain in the same project is stopped before it starts anything, and is told since when the first one leads and which of its workers are running.
+- The Captain ends its turn while the workers work and wakes when they are done. After a restart, `/captain carry on` goes on where it was.
+- If your saved packs include `ops` or `full`, `/captain` appears with this upgrade.
+
+`/captain` now comes with every install, so there is nothing to add first: open Claude Code in your project and type `/captain` and your job.
+
+- The Captain is told to stop and ask you before its own next answers would take the day over your limit, and no worker gets that money.
+- A second Captain in the same project tells you since when the first one leads.
+- It works in Codex too (`$gstack-captain`), with its spending counted from Codex's own session files.
+- An upgrade adds `/captain` and changes nothing else you chose. To turn it off: `~/.claude/skills/gstack/bin/gstack-config set disabled_skills captain`, then run setup again.
+
+**The check for destructive commands takes about half as long, and nothing about its answers changes.** gstack looks at every Bash command before it runs, and most of that time went into starting small programs. An ordinary command now starts one of them instead of five or six. On Windows it also no longer starts Python to read the command a second time. Measured and reported by @DanCanadian (#5930).
+
+Clicking a button that closes its own window now says `Clicked … → its window closed`. Now and then `browse click` reported "closed" as an error although the click had worked. A window that closes before the click gets there is still an error.
+
+- `gstack-global-discover`, which `/retro global` uses to find your work, counts every Codex session. Codex writes its whole system prompt into a session's first line; once that line passed 128 KB, the session was left out of the count with a "could not parse Codex session" warning. The line is now read to its end, whatever its length up to 16 MB. First fixed by @ferqis, with @Barack-zero-to-one.
+
+- **A finished test run counts in two more places, so gstack stops running the same tests twice.** Playwright's `list`, `line` and `dot` reports are now counted: before, a green Playwright run was recorded as "unknown" and never reused. A flaky, cut-off or partial report still isn't counted. In a repository made with `git init --object-format=sha256`, gstack now accepts its longer ids: before, it recorded a passing run there and then rejected its own record as malformed. Approvals, CI results and `/retro` accept them too. Contributed by @nfitzsimmons, @woodsonl and @phucnsp.
+
+`gstack-crew wait`, which `/captain` uses to wake up when a worker needs it, now also returns at once for a worker that failed before the wait began. It used to miss that worker and keep waiting until the others were done. Each failure wakes you once: a later wait goes on waiting for the rest, until you resume that worker and it fails again.
+
+- gstack-crew Claude lanes on Windows can now edit and write files inside their worktree, because the permission allowlist writes drive-letter paths in the `//c/...` form Claude Code matches. First fixed by @naitik2608, checked on Windows by @Barack-zero-to-one (#5645).
+
+**gstack no longer asks before your agent deletes, resets or force-pushes. In every session it now refuses only to wipe a disk, your home folder, or a system or personal folder such as `/etc` or `~/.ssh`.** `rm -rf` in a project, `git reset --hard`, a force-push and `DROP TABLE` run without a question or a warning, in Claude Code and Codex. A refusal says why, and that you can run the command in your own terminal.
+
+- To have every check back in one session, type `/careful` or `/guard`, at the start or in the middle.
+- To have it in all of them, run `gstack-config set destructive_guard on`. If you already saved `on` or `off`, nothing changes for you.
+- When the check itself can't run, your command does. Before, a missing Bun or a broken install could block every command.
+- `/careful` and `/guard` now also turn every check on in Codex and in Claude Code's subagents, where their own hooks don't run.
+- `gstack-config set destructive_guard` now says when it doesn't know a value, and keeps the one you had.
+
+`/document-release` now has one job: making the docs you already have true again after a long branch or a release. It goes through the commits one at a time, writes down what was true before and what is true now, and corrects every sentence that still says the old thing. It corrected more outdated statements on two long branches we tried.
+
+It no longer edits your changelog, version, TODOS or pull request description, lists what has no docs yet, checks your list of forbidden words, or asks a second model to review. For pages that don't exist yet, use `/document-generate`.
+
+- When you edit a `package.json` script, a Makefile or a workflow step that names a test, `gstack-pregate` now runs that test too. Before, only the tests that read the config file itself ran. The test runs the way your other tests do, not through the edited command, so a typo in the command itself still shows up only when you run it. First version by @RagavRida (#3537).
+
+`/land-and-deploy` is now one short page: it merges your pull request once its checks pass, releases it the way your project does, and doesn't call it live until it has used what changed on the live site, and again ten minutes later. If it sees something that could break the site, it fixes that on the pull request before merging. If something is wrong after the release, it fixes it or puts the old version back, and checks that too.
+
+Typing `/land-and-deploy` is now your yes to both the merge and the release. It still asks before it merges over a red check your repository doesn't require or when no CI ran, and when your project doesn't say how it's released. The first-run dry run, the readiness report, the version check and the saved deploy report are gone, and it leaves the merged branch where it is. It no longer offers to set up a service in your browser; `/setup-deploy` does.
+
+Two landings no longer get in each other's way: `gstack-ship-queue land --pin` keeps its lock while it runs, whichever machine it runs on. On cloud machines started from one snapshot, another machine's landing used to look like a dead one of your own, so a second landing could take its lock halfway. A running landing now renews the lock at least every 75 seconds. If its machine sleeps or dies, the next landing takes over within 5 minutes (20 while `land.merged_checks` run), and one that lost its lock stops before it merges. `--break-lock` no longer breaks a running landing's lock.
+
+Fixes reach you sooner: landing a change in gstack itself no longer waits for a second full test run when another change landed first. That run held up every other landing for 9 minutes at the median, and none of the last 410 found a clash between two changes. Your own projects are unaffected: `land.merged_ci` works as before where you set it, and `docs/ship-policy.md` now says what it costs.
+
+**`/landing-report` and `/gstack-ship` no longer offer a version number that is already published as a tag.** They look at the tags on `origin`, so a checkout that hasn't fetched lately gets the right number too. `/landing-report` now also lists pull requests from forks and pull requests stacked on another one. A stacked one counts once it raises the version itself. The number a fork's pull request uses is skipped, but it doesn't push the next version any further, because anyone can open one. GitHub only: on GitLab the queue is read as before, and the tag check works everywhere.
+
+- `/office-hours` sends a founder with no real outcome yet to the right place. The reality check said to follow "the memo route below", but that text is in another file, Phase 2C; it now names Phase 2C, so the agent opens it. Reported by @aryatafvizi (#5622), fixed by @naitik2608.
+
+`/plan-eng-review` now has one job: finding what your plan forgot and fixing the plan. It reads the code the plan touches, works out what happens to data people already have, when two processes run at once, in the other features that use the same code, and when a step fails halfway, and writes each fix into the plan with a test for it. It asks you only what people will notice.
+
+We had Opus 5.6 plan and build three real features with the old and the new version. The code passed as many hidden checks or more, for a little over half the money. Asking Claude to look for these gaps in one sentence did as well, so the skill's worth is that you don't have to remember it. Nine other features came out complete without any help, so harder cases are still needed to show more.
+
+You no longer get a separate review report, diagrams, confidence scores, a task list or a test-plan file: the plan itself is the result. It also no longer looks up a saved CEO plan or design doc on its own (name the file to include it), asks a second model, or reads what gstack learned in earlier sessions. For the product side of a plan, use `/plan-ceo-review`.
+
+- `gstack-pregate` runs shell test suites named `*.test.sh`, and says when a `dependencies` entry can never select a test. Before, a repository that mapped `tools/check-map.sh` to `tools/check-map.test.sh` had every change to it stopped with `PREGATE_NO_LANE`, while `gstack-pregate validate` called the policy fine. Now `validate`, and `lanes --explain` for the files you touched, name each entry whose path doesn't exist or is no test that anything runs (#5377). Reported by @Markhenn and @st-h, first fixed by @ferqis, with @notsoravii and @Barack-zero-to-one.
+
+- **To connect gstack's side panel in your own Chrome, run `~/.claude/skills/gstack/bin/gstack-extension key` in your project's folder.** The panel, `BROWSER.md` and the last changelog left out the path, so the command wasn't found in a normal install.
+- The README's "What we know about this version" now describes 1.116.1.0: what it adds to a session, its release checks, and what changed in the command guard.
+
+**`/retro` no longer reports a negative working time.** When a commit was rebased or cherry-picked days after it was written, the total active time could come out below zero, and such a commit on top could drop out weeks from the weekly trend. Sessions and weeks now go by when each commit was written.
+
+**`/retro` counts people and work, not merges, bots and lock files.** Merge commits no longer add to the number of commits, bots such as Dependabot are listed apart from contributors, and lock files don't count as added lines. Someone who commits under two names with the same email address counts once. When two names only look alike, `/retro` says so instead of guessing, and a line in `.mailmap` settles it. The first comparison with a saved retro may show fewer commits and lines than before, because the older one still counted them.
+
+**Checking a push for keys no longer slows down with a long file that has a word like "authorization" on many lines.** Some keys only count next to such a word, so the check reads the whole file at every commit that changed it. It ran every rule over all the text around those words, for each version. Now it reads only the text beside the lines you added, with the one rule in question, and finds the same keys. A 1 MB file changed by 40 commits took 7.1 seconds and now takes 1.7. Reported by @Barack-zero-to-one (gstack#5913).
+
+`/gstack-ship` looks at the live site again after ten minutes even when your change was already live before you typed it. Before, it could say "nothing left to ship" and leave, and a site that broke a few minutes later went unnoticed.
+
+On its shorter page, `/gstack-ship` still tells the agent never to delete, skip or loosen a test or a check to get a pass.
+
+- `/ship` can push from a repository whose own pre-push hook runs longer than ten minutes. `gstack-ship-release push` used to stop `git push` after a fixed 600 seconds and call it a failed push, whatever `--step-timeout` said. `git push` now gets the step's budget: `--step-timeout <s>`, else `step_timeout_s` from the base branch's `.gstack/pregate.json` (never under 600 seconds), else an hour. At the limit the hook and everything it started are stopped too, the message names the budget and how to raise it, and a push that already reached the remote counts as done. Reported and first fixed by @woodsonl.
+
+`/gstack-ship` is shorter and asks fewer questions, with the same steps. If you say "ship it" or "release it", that's your yes: it merges and releases without asking again. Typed on its own it still stops once the pull request is open.
+
+- On the base branch it starts a new branch instead of stopping.
+- In a project without CI, its own test run on the commit counts, so it no longer gets stuck before the merge.
+- A patch or micro version needs no extra answer. It still takes a minor or major version only when you name it.
+
+Your saved tabs are there for the first command after a browser restart. With `BROWSE_PERSIST_STATE=1`, that command could say every tab was closed and run on a blank tab, or run on the wrong tab. It now waits until the saved tabs are back; if they take longer than 20 seconds, browse says so and asks you to run the command again. Stopping the browser while tabs are still loading, or while one tab is stuck, no longer drops the others from the saved session.
+
+The first `./setup` on a new Windows computer no longer ends with "Browser unavailable" when the browser works. ngrok, which only `/pair-agent` uses to share your browser over the internet, can't load on a Windows without Microsoft's C++ runtime. Setup took that for a broken browser and failed with an npm `EOVERRIDE` error. It now says the browser is ready and names the one command that adds the runtime.
+
+On Windows, `./setup`, `gstack-browser-ensure` and `gstack-doctor --check` now say the browser works only if browse can really start it. They used to try Chromium without its sandbox, while browse starts it with the sandbox, so on a computer where something holds the sandbox up they said "works" and the first browse command failed. If the sandbox only crashes, browse runs without it and the checks pass, as before.
+
+On a busy Windows computer the first browse command waits for the browser instead of giving up. That can take more than 30 seconds when every core is busy; browse now waits up to 60 and, after 10 seconds, says that it is still starting. If the browser can't start at all, you see the reason at once on every system, not after the whole wait.
+
 ## [1.116.1.0] - 2026-12-28
 
 Includes a security fix. Please update.

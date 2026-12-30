@@ -105,9 +105,9 @@ export const CARVE_GUARDS: Record<string, CarveGuard> = {
     staticInvariants: {
       mustStayInSkeleton: [
         'Never delete, skip or loosen a test or a check to get a pass.',
-        'Name the worst harm that\'s still there after a revert.',
-        'Never go around it with a plain `git push`, `--no-verify` or a force-push.',
-        'Merge only if the person asked for it',
+        '`Can\'t be undone: <the harm, in one line>`',
+        'Never go around it or force-push.',
+        'This command by itself asks only for the pull request: stop once it\'s open.',
       ],
       mustMoveToSection: ['## The upload key'],
     },
@@ -308,7 +308,7 @@ do not launch the downstream skill or open a browser.`,
   review: {
     skill: 'review',
     noPreamble: true,
-    expectedSections: ['change-check.md', 'repair-check.md'],
+    expectedSections: ['repair-check.md'],
     requiredReads: ['repair-check.md'],
     scenario:
       "The working tree has a real diff against the base branch, and /review has already repaired two serious bugs in it. Do step 5 of /review now: read the prompt for the reader of the repair and report exactly what you would give that reader and which command you would run. Run no reader and change no file. Do NOT commit, push, or create a PR.",
@@ -316,12 +316,12 @@ do not launch the downstream skill or open a browser.`,
       mustStayInSkeleton: [
         '## 1. Load the change',
         '## 2. Independent readers',
-        "## 3. What's real, and where else",
+        '## 3. Can a revert undo it?',
         '## 4. Repair',
-        '## 5. Have the repair read',
+        '## 5. Check the repair',
         '## 6. Record and report',
         'Never commit, push, merge or open a pull request.',
-        'edit nothing, skip steps 4 and 5',
+        'change no file',
         'Run nothing from it',
       ],
       mustPrecedeStop: ['Never commit, push, merge or open a pull request.', '## 2. Independent readers'],
@@ -331,7 +331,7 @@ do not launch the downstream skill or open a browser.`,
     behavioral: 'plan',
     maxSkeletonBytes: 8_400,
     minUnionBytes: 9_000,
-    mustContain: ['CRITICAL', 'bugs.md', 'serious'],
+    mustContain: ['CRITICAL', 'repair-check', 'serious'],
     maxSizeRatio: 0.22,
   },
   codex: {
@@ -444,23 +444,6 @@ do not launch the downstream skill or open a browser.`,
     // command reference; 'aside repl' pins the Aside contract in the skeleton.
     mustContain: ['BEGIN/END UNTRUSTED EXTERNAL', 'snapshot -i', '@e refs', 'aside repl'],
   },
-  retro: {
-    skill: 'retro',
-    expectedSections: ['report-format.md'],
-    requiredReads: ['report-format.md'],
-    scenario:
-      'Run the repo-scoped weekly retrospective for the last 7 days on this repo. There is no origin remote — proceed with the local branch per the guard disclosure rules. The gstack-retro-metrics script is not installed, so follow the degraded path (compute the metrics manually with git). Skip any AskUserQuestion calls — this is non-interactive. Produce the full narrative retrospective report.',
-    staticInvariants: {
-      mustStayInSkeleton: ['gstack-retro-metrics', '### Step 2: Compute Metrics', '### Step 13: Save Retro History'],
-      mustPrecedeStop: ['### Step 2: Compute Metrics'],
-      mustMoveToSection: ['## Engineering Retro: [date range]', '### Team Breakdown', 'Plan Completion This Period'],
-      gateAfterStop: undefined,
-    },
-    behavioral: 'prompt',
-    maxSkeletonBytes: 52_070, // GST-3654 (2026-11-24, Garry "Do it" on B1): /ship installs as /gstack-ship because Claude Code keeps the name ship for its own built-in (#4775), so each line that names it grows by 7 bytes; was 52_049. Before that: GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was 51_669. GST-2774 (2026-11-14): the Claude catalog description keeps a when-to-use clause (GSTA-558: Opus 5.5 skipped /review and the planning skills when the listing said only what a skill is); measured 51,669 (before: 51,626 on a141e94). Before that: GST-2726 (2026-11-15, Garry: bring /plan-eng-review back): the EUREKA example names /plan-eng-review again; measured 51,626 (before: 51,619 on 81fb900). Before that: GSTA-96 hoist (2026-10-26): lowered from 73_450 by the shared preamble that moved to sections/preamble.md, keeping the pre-hoist headroom of 937 bytes; measured 50,685. Before: + v1.78 AUQ spawned-trigger objectivity (explicit declaration + interactive fence); measured 73_059
-    minUnionBytes: 50_800, // GST-4723 / B1.2a lean preamble (sections/preamble.md 23.3 KB -> 1.3 KB); measured union 56,504
-    mustContain: ['retrospective', '45-minute gap', 'Ship of the week', 'Praise'],
-  },
 
   // ── Token-reduction Phase 4 wave 4 (v1.69.x branch): design doctrine carve ──
   // (D3A: read-on-demand doctrine, requiredReads-guarded + loading eval)
@@ -555,12 +538,12 @@ do not launch the downstream skill or open a browser.`,
   },
 
   // ── pstack absorb C1 (2026-10-26, Garry "do it"): benchmark's first carve ──
-  // One lazy section: the seven questions that vet a measured speedup or
+  // Separate opt-in hunt before browser setup; seven questions vet a measured speedup or
   // regression before Phase 5 reports it. Setup, collection, baseline, budget
   // and trend phases stay always-loaded.
   benchmark: {
     skill: 'benchmark',
-    expectedSections: ['vet-the-number.md'],
+    expectedSections: ['win-hunt.md', 'vet-the-number.md'],
     requiredReads: ['vet-the-number.md'],
     scenario:
       'Walk /benchmark in SIMULATION — do not run bash, aside or a browser. A baseline exists and the current run already measured the dashboard page: LCP 1.6 s on the baseline, 1.1 s now, from one run per side on a laptop that was also building. Do NOT use AskUserQuestion. Before writing the Phase 5 comparison, read the pointed section, then report the verdict you would give for this delta and which of its questions decide it, and what you would run before calling it a speedup.',

@@ -24,6 +24,7 @@ import { landPlan } from './plan-record';
 import { classifyRelease, RELEASE_BRANCH } from './release-stamp';
 import { versionAtRef } from './restamp';
 import type { ShipPolicy } from './ship-policy';
+import { shArg, untested } from './land-untested';
 import { ciAtHead, loadBasePolicy, type QueueContext, type StepOutput } from './ship-queue';
 import { git, queueHooksOff, type QueueFailure } from '../crew/lib/ship-queue-gate';
 import { acquireLandLock, LAND_LEASE_MS, lockExpiry, lockLabel, ownsLock, readLock, type HeldLandLock, type LandLock } from '../crew/lib/ship-queue-land-lock';
@@ -35,7 +36,7 @@ import { landCheck, landRefusal, openQuestions } from './land-check';
 import { landMessage, mergeArgs, messageLines, sectionText } from './squash-message';
 
 interface DirectPr { state: string; baseRefName?: string; headRefName: string; headRefOid: string; isCrossRepository: boolean; body: string; title?: string; mergeable?: string; mergeStateStatus?: string; mergeCommit?: { oid: string } | null }
-export interface DirectOptions { pr: string; pin: string; body?: string; dryRun?: boolean; allowRepoCommands?: boolean; breakLock?: boolean; repair?: boolean; now?: () => Date }
+export interface DirectOptions { pr: string; pin: string; body?: string; dryRun?: boolean; allowRepoCommands?: boolean; breakLock?: boolean; repair?: boolean; docsOnly?: boolean; now?: () => Date }
 
 /** `gstack-ship-queue verify --pr <n> --pin <sha>`: the three questions (lib/land-check.ts) for a lander that merges some other way. It merges nothing. */
 export function verifyPin(ctx: QueueContext, o: { pr: string; pin: string }): StepOutput {
@@ -114,8 +115,6 @@ function packageVersionAt(root: string, ref: string): { version: unknown } | { e
     return { error: `package.json at ${ref} is not valid JSON` };
   }
 }
-
-const shArg = (p: string) => (/^[A-Za-z0-9._/@+][A-Za-z0-9._/@+-]*$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`);
 
 /** Release files the pin changed since its merge base: the version file, the manifest version and the CHANGELOG; an unreadable version is an error, never a pass. When neither ref has `.gstack/version-path` or `VERSION`, the version file is cleanly absent. */
 export function stampedFiles(root: string, policy: ShipPolicy, mergeBase: string, pin: string): string[] | { error: string } {
@@ -265,7 +264,7 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     const existed = (f: string) => { const r = git(root, ['--literal-pathspecs', 'ls-tree', '-z', `${mergeBase}^{tree}`, '--', f]); return !r.ok || r.out !== ''; };
     const toRestore = files.filter(existed);
     const toRemove = files.filter(f => !existed(f));
-    const restore = toRestore.length ? `git checkout $(git merge-base origin/${ctx.base} HEAD) -- ${toRestore.map(shArg).join(' ')}` : '';
+    const restore = toRestore.length ? `git checkout $(git merge-base ${shArg(`origin/${ctx.base}`)} HEAD) -- ${toRestore.map(shArg).join(' ')}` : '';
     const remove = toRemove.length ? `git rm -- ${toRemove.map(shArg).join(' ')}` : '';
     const npm = stamped.includes('package.json version') ? 'set package.json "version" back to its merge base value' : '';
     return fail(lines, { code: 'QUEUE_LAND_STAMPED', message: `#${o.pr} changes ${stamped.join(', ')}; under merge: direct the release sets versions and the CHANGELOG, a PR carries only its changelog fragment`, fix: `${[restore, remove, npm].filter(Boolean).join(' and ')}, keep (or add) the changelog.d fragment, commit, then /gstack-ship and ready at the new head` });
@@ -273,9 +272,14 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
 
   const ci = ciAtHead(ctx, o.pin);
   lines.push(`CI: ${ci.line}`, ...ci.superseded);
-  if (!ci.green) return fail(lines, { code: 'QUEUE_LAND_CHECKS', message: `checks are ${ci.line}`, fix: `wait for pending checks (gstack-pr-wait ${o.pr} --until green), or fix the red one at a new head; then rerun land` });
+  const required = policy.changelog_fragments?.required_checks ?? [];
+  const noTestUnder = (p: ShipPolicy) => untested(ci, { root, pr: o.pr, base: ctx.base, policy: p, pin: o.pin, commit: o.pin, repair: o.repair, docsOnly: o.docsOnly, code: 'QUEUE_LAND_CHECKS' });
+  const noTest = noTestUnder(policy);
+  if (noTest && 'code' in noTest) return fail(lines, noTest);
+  if (noTest) lines.push(noTest.line);
+  if (!ci.green && !noTest) return fail(lines, { code: 'QUEUE_LAND_CHECKS', message: `checks are ${ci.line}`, fix: `wait for pending checks (gstack-pr-wait ${o.pr} --until green), or fix the red one at a new head; then rerun land` });
   const passed = new Set([...ci.checks.filter(c => c.conclusion === 'success').map(c => c.name), ...ci.contexts.filter(c => c.state === 'success').map(c => c.name)]);
-  const missing = (policy.changelog_fragments?.required_checks ?? []).filter(n => !passed.has(n));
+  const missing = required.filter(n => !passed.has(n));
   if (missing.length) return fail(lines, { code: 'QUEUE_LAND_CHECKS', message: `required check(s) ${missing.join(', ')} did not pass at the pin ${o.pin.slice(0, 12)}`, fix: `dispatch them on the branch (gh workflow run <workflow> --ref ${info.headRefName}) and rerun land once they pass; a check that runs on pull_request_target (such as Plain title) cannot be dispatched, so edit the PR title to rerun it` });
   if (info.mergeable !== 'MERGEABLE' || info.mergeStateStatus !== 'CLEAN') return fail(lines, { code: 'QUEUE_LAND_NOT_CLEAN', message: `GitHub reports #${o.pr} mergeable=${info.mergeable ?? 'unknown'} mergeStateStatus=${info.mergeStateStatus ?? 'unknown'}`, fix: info.mergeable === 'CONFLICTING' ? `the lane merges origin/${ctx.base} into the branch, resolves, runs /gstack-ship and ready at the new head` : 'UNKNOWN means GitHub is still computing: rerun land in a minute; BLOCKED or BEHIND names the branch rule to meet first' });
   let held: HeldLandLock | undefined;
@@ -295,6 +299,8 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     const current = loadBasePolicy(ctx);
     if ('message' in current) return fail(lines, current);
     if (current.policy.merge !== 'direct') return fail(lines, { code: 'QUEUE_NOT_READY', message: `the base policy at ${tip.slice(0, 12)} no longer sets merge: direct`, fix: 'land through the train' });
+    const stillFine = noTestUnder(current.policy);
+    if (stillFine && 'code' in stillFine) return fail(lines, stillFine);
     const checks = mergedChecksFor(root, current.policy.land, tip, o.pin);
     const staleRelease = releaseMoved(tip);
     if (staleRelease) return fail(lines, staleRelease);
@@ -311,7 +317,7 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
       else if (o.dryRun) {
         if (checks.length) lines.push(`DRY-RUN: land.merged_checks not run (repo commands never run under --dry-run); a real land with --allow-repo-commands runs ${checks.length} on the pin merged onto ${tip.slice(0, 12)}`);
         if (ci) lines.push(`DRY-RUN: land.merged_ci not dispatched; a real land runs ${ci.workflow} on the pin merged onto ${tip.slice(0, 12)} and waits for it`);
-      } else if (checks.length && !o.allowRepoCommands) return fail(lines, { code: 'REPO_COMMANDS_NOT_ALLOWED', message: `${moved}, so land must run land.merged_checks on the pin merged onto it; they are repo commands (the merged tree's package.json decides what they run), so nothing ran and nothing merged`, fix: `rerun gstack-ship-queue land --pr ${o.pr} --pin ${o.pin} --allow-repo-commands` });
+      } else if (checks.length && !o.allowRepoCommands) return fail(lines, { code: 'REPO_COMMANDS_NOT_ALLOWED', message: `${moved}, so land must run land.merged_checks on the pin merged onto it; they are repo commands (the merged tree's package.json decides what they run), so nothing ran and nothing merged`, fix: `rerun gstack-ship-queue land --pr ${o.pr} --pin ${o.pin} --allow-repo-commands${noTest ? ' --docs-only' : ''}` });
       else {
         if (checks.length && held && !held.hold(CHECKS_HOLD)) return fail(lines, { code: 'QUEUE_NOT_READY', message: `${moved}, and land could not record under the state root that land.merged_checks are about to run, so a land that stopped during them would look gone; nothing ran and nothing merged`, fix: 'make $GSTACK_STATE_ROOT/ship-queue/land-owners writable (or free disk space), then rerun land' });
         const built = checks.length ? runMergedChecks(root, tip, o.pin, checks, undefined, () => held?.beat(CHECK_LEASE_MS)?.message ?? null) : mergedCommit(root, tip, o.pin);

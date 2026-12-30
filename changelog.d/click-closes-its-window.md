@@ -1,1 +1,0 @@
-Clicking a button that closes its own window now says `Clicked … → its window closed`. Now and then `browse click` reported "closed" as an error although the click had worked. A window that closes before the click gets there is still an error.

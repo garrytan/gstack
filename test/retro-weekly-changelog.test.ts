@@ -82,51 +82,7 @@ function validateWeeklyDir(dir: string): string[] {
   return errors;
 }
 
-describe('retro weekly "Three things that changed" human changelog', () => {
-  test('Step 14.5 is ordered after Step 14 and before Global Mode with full containment, branch/window, exclusive write, and no-auto-post guards', () => {
-    const skill = fs.readFileSync(path.join(ROOT, 'retro', 'SKILL.md'), 'utf-8');
-    const step14 = skill.indexOf('### Step 14:');
-    const step145 = skill.indexOf('### Step 14.5:');
-    const learnings = skill.indexOf('## Capture Learnings');
-    const globalMode = skill.indexOf('## Global Retrospective Mode');
-
-    expect(step14).toBeGreaterThan(-1);
-    expect(step145).toBeGreaterThan(step14);
-    expect(learnings).toBeGreaterThan(step145);
-    expect(globalMode).toBeGreaterThan(learnings);
-
-    const step = skill.slice(step145, learnings);
-    expect(step).toContain('docs/weekly/');
-    expect(step).toMatch(/explicitly asked/i);
-    expect(step).toContain('git rev-parse --show-toplevel');
-    expect(step).toContain('--path-format=absolute --git-dir');
-    expect(step).toContain('$RETRO_REF');
-    expect(step).toContain('docs/weekly/README.md');
-    expect(step).toContain('weekly-social-');
-    expect(step).not.toContain('report-format.md');
-    expect(step).toMatch(/non-interactive/i);
-    expect(step).toMatch(/0 user-visible changes/i);
-    expect(step).toMatch(/hard-refuse/i);
-    expect(step).toMatch(/symlink/i);
-    expect(step).toMatch(/exclusive/i);
-    expect(step).toMatch(/inside `?REPO_ROOT`?/i);
-    expect(step).toMatch(/format data/i);
-    expect(step).toContain('gstack-paths');
-    expect(step).toContain('gstack-slug');
-    expect(step).toMatch(/never auto-post/i);
-
-    const report = fs.readFileSync(path.join(ROOT, 'retro', 'sections', 'report-format.md'), 'utf-8');
-    const sectionIdx = report.indexOf('### Three Things That Changed');
-    expect(sectionIdx).toBeGreaterThan(-1);
-    const section = report.slice(sectionIdx);
-    expect(section).toMatch(/1\s*(?:to|–|-)\s*3/i);
-    expect(section).toMatch(/user-visible/i);
-    expect(section).toMatch(/0 user-visible changes/i);
-    expect(section).toContain('Step 14.5');
-    expect(section).not.toContain('```bash');
-    expect(section).toMatch(/never auto-post/i);
-  });
-
+describe('weekly "Three things that changed" notes', () => {
   test('dated docs/weekly/ notes pass the 1–3 highlight format and relative-link contract, and docs/releases.md links to docs/weekly/', () => {
     expect(fs.existsSync(path.join(WEEKLY_DIR, 'README.md'))).toBe(true);
     const entries = fs.readdirSync(WEEKLY_DIR).filter((f) => f !== 'README.md').sort();

@@ -50,6 +50,17 @@ describe('gstack-ship-queue count', () => {
     ]);
   });
 
+  test('a PR whose every check was skipped is not finished, though GitHub rolls it up as SUCCESS', () => {
+    const counted = (n: number, states: Record<string, number>, statuses: Record<string, number> = {}) => {
+      const node = pr(n, n);
+      const list = (o: Record<string, number>) => Object.entries(o).map(([state, count]) => ({ state, count }));
+      Object.assign(node.commits.nodes[0]!.commit.statusCheckRollup!, { contexts: { checkRunCountsByState: list(states), statusContextCountsByState: list(statuses) } });
+      return node;
+    };
+    const { out } = run([counted(1, { SKIPPED: 3, NEUTRAL: 1, SUCCESS: 0 }), counted(2, { SKIPPED: 3, SUCCESS: 1 }), counted(3, { SKIPPED: 1, SUCCESS: 0 }, { SUCCESS: 1 })]);
+    expect(out.lines.filter(l => l.startsWith('FINISHED:'))).toEqual(['FINISHED: #3 3h Change 3', 'FINISHED: #2 2h Change 2']);
+  });
+
   test('more than 10 finished PRs prints DRAIN; exactly 10, none a day old, does not', () => {
     const ten = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => pr(n, n));
     expect(run(ten).out.lines.some(l => l.startsWith('DRAIN:'))).toBe(false);

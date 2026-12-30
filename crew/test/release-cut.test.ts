@@ -508,6 +508,23 @@ describe('release-cut: the cut sets aside its own check runs (GST-2463)', () => 
       .toEqual({ green: false, why: 'red check runs: Cut the release', pending: false });
   });
 
+  test('gateVerdict: a required check that passed, failed and was then skipped on rerun is not releasable, and the cut\'s own passing job does not stand in for it', () => {
+    const evidence = gatedBy(sha, '43072520821');
+    const at = (id: number, suite: number, conclusion: string, time: string, extra: Record<string, unknown> = {}) =>
+      ({ id, name: REQUIRED_CHECK, status: 'completed', conclusion, completed_at: `2026-12-01T${time}:00Z`, app: { id: 1 }, check_suite: { id: suite }, ...extra }) as unknown as CheckRun;
+    const passed = at(1, 11, 'success', '10:00'), failed = at(2, 12, 'failure', '10:05', { earlier_attempt: true }), skipped = at(3, 12, 'skipped', '10:10');
+    const other = { id: 4, name: 'quality', status: 'completed', conclusion: 'success' } as CheckRun;
+    for (const own of [[], [ownRun('completed', 'success')], [other]]) {
+      expect(gateVerdict(ghFor([passed, failed, skipped, ...own]), 'o/r', sha, { evidence })).toMatchObject({ green: false, pending: false, why: expect.stringContaining('was skipped') });
+      expect(gateVerdict(ghFor([passed, skipped, ...own]), 'o/r', sha, { evidence })).toMatchObject({ green: true });
+    }
+    const gh = ghFor([passed, failed, skipped, ownRun('completed', 'success')]);
+    for (const unread of ['/actions/runs?', '/jobs?']) {
+      const partly: typeof gh = args => args.includes('--slurp') && args.some(a => a.includes(unread)) ? { status: 1, stdout: '', stderr: 'HTTP 502' } : gh(args);
+      expect(gateVerdict(partly, 'o/r', sha, { evidence })).toMatchObject({ green: false, pending: false });
+    }
+  });
+
   // Value: protects=check runs from the never-gating Windows nightly (timed out, cancelled, failed or still running) never keep a gated commit out of the
   // cut, while a red required check, a red or running check run from any other workflow, a same-named job outside the nightly and a missing gate still
   // refuse; fails_when=the nightly's shard 4 timeout holds stable (0326b144 behind a GREEN release gate, 6 nights), or the exclusion is keyed on the check

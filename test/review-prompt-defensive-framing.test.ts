@@ -166,7 +166,7 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     const reviewFiles = listMarkdownFiles(path.join(ROOT, 'review')).map((rel) => `review/${rel}`);
     expect(reviewFiles).toContain('review/SKILL.md');
     expect(reviewFiles).toContain('review/gate-integrity.md');
-    expect(reviewFiles).toContain('review/sections/change-check.md');
+    expect(reviewFiles).toContain('review/sections/repair-check.md');
     expect(fs.existsSync(path.join(ROOT, 'review/specialists/red-team.md'))).toBe(false);
 
     for (const rel of reviewFiles) {
@@ -180,7 +180,7 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     const codexMdFiles = listMarkdownFiles(codexReviewDir);
     const files = [...codexMdFiles, 'agents/openai.yaml'];
     expect(codexMdFiles).toContain('SKILL.md');
-    expect(codexMdFiles).toContain('sections/change-check.md');
+    expect(codexMdFiles).toContain('sections/repair-check.md');
 
     for (const rel of files) {
       const full = path.join(codexReviewDir, rel);

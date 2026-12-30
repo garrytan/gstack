@@ -5,17 +5,10 @@
   "note": "PASSIVE registry (v2 plan T9 / CM2). Fields are IDs, file paths, human titles, and human-readable trigger text ONLY. The skeleton's decision-tree prose is the ONLY place that decides WHEN to read a section; required section reads are checked by test/carve-section-loading.test.ts (case carve-section-loading-review). No machine predicate here — see docs/designs/v2_PLAN.md:663.",
   "sections": [
     {
-      "id": "change-check",
-      "file": "change-check.md",
-      "title": "The prompt for the model from another company that reads the change",
-      "trigger": "the change is read (step 2)",
-      "runner_only": true
-    },
-    {
       "id": "repair-check",
       "file": "repair-check.md",
-      "title": "The prompt for the reading of the repair",
-      "trigger": "the repair is read (step 5)",
+      "title": "The prompt for the one reading at the end",
+      "trigger": "the change and its repair are read (step 5)",
       "runner_only": true
     }
   ]
