@@ -139,6 +139,99 @@ describe.skipIf(process.platform === 'win32')('rows that stay on the machine', (
   });
 });
 
+describe.skipIf(process.platform === 'win32')('turning usage counts off deletes what was not sent yet', () => {
+  const CONFIG = `"${BIN}/gstack-config"`;
+  const START = `"${BIN}/gstack-skill-start" --skill-name qa`;
+  const config = (text: string) => fs.writeFileSync(path.join(state, 'config.yaml'), text);
+  const LOCAL = '{"skill":"qa","ts":"2026-12-01T00:00:00Z","repo":"falcon"}';
+  /** One row already sent, then two waiting and one that only this machine reads. */
+  const waiting = () => {
+    write(row({ skill: 'sent-before' }), LOCAL, row({ skill: 'old-one' }), row({ skill: 'old-two' }));
+    fs.writeFileSync(path.join(state, 'analytics', '.last-sync-line'), '1\n');
+    fs.writeFileSync(path.join(state, 'analytics', '.pending-9'), '{"skill":"old-three","ts":"2026-12-01T00:00:00Z","session_id":"9","gstack_version":"1.0.0.0"}\n');
+  };
+  const onAgain = () => run(`${CONFIG} set telemetry anonymous; ${LOG}; rm -f "${state}/analytics/.last-sync-time"; ${SYNC}`);
+
+  test.each([
+    ['gstack-config set telemetry off', () => run(`${CONFIG} set telemetry off`)],
+    ['gstack-config unset telemetry', () => run(`${CONFIG} unset telemetry`)],
+    ['an edited config file', () => { config('telemetry: off\n'); run(START); }],
+    ['an edited config file and no skill run before counts are on again', () => config('telemetry: off\n')],
+    ['DO_NOT_TRACK', () => run(START, { DO_NOT_TRACK: '1' })],
+  ])('%s', (_name, off) => {
+    waiting();
+    off();
+    onAgain();
+    expect(sent()).toContain('"skill":"qa"');
+    for (const old of ['old-', 'sent-before']) expect(sent()).not.toContain(old);
+    expect(rows().join('\n')).not.toContain('old-');
+    expect(rows().slice(0, 2)).toEqual([row({ skill: 'sent-before' }), LOCAL]);
+  });
+
+  test('counts that stay on keep what is waiting', () => {
+    waiting();
+    run(`${CONFIG} set telemetry community; ${CONFIG} set proactive core; ${START}; ${SYNC}`);
+    expect(sent()).toContain('old-one');
+    expect(sent()).toContain('old-two');
+  });
+
+  test('off in ~/.gstack also stops what waits in another state folder', () => {
+    const other = path.join(home, 'other');
+    fs.mkdirSync(path.join(other, 'analytics'), { recursive: true });
+    fs.writeFileSync(path.join(other, 'analytics', 'skill-usage.jsonl'), `${row({ skill: 'old-one' })}\n`);
+    run(`${CONFIG} set telemetry off; ${CONFIG} set telemetry anonymous`);
+    run(`${SYNC}; ${LOG}`, { GSTACK_HOME: other });
+    expect(sent()).toContain('"skill":"qa"');
+    expect(sent()).not.toContain('old-one');
+  });
+
+  test('a send that is already running stops, and what was sent before never goes out twice', () => {
+    waiting();
+    // The switch flips while the send is writing its receipt, after it read the rows.
+    const lib = path.join(home, 'gstack');
+    fs.mkdirSync(lib);
+    for (const name of ['lib', 'supabase', 'VERSION', 'package.json']) fs.symlinkSync(path.join(ROOT, name), path.join(lib, name));
+    fs.cpSync(BIN, path.join(lib, 'bin'), { recursive: true });
+    const receipt = path.join(lib, 'bin', 'gstack-egress-receipt');
+    fs.renameSync(receipt, `${receipt}.real`);
+    fs.writeFileSync(receipt, `#!/usr/bin/env bash
+[ "$1" != write ] || { ${CONFIG} set telemetry off; ${CONFIG} set telemetry anonymous; }
+exec "$0.real" "$@"
+`, { mode: 0o755 });
+    run(`"${lib}/bin/gstack-telemetry-sync"`, { GSTACK_DIR: lib });
+    expect(sent()).toBe('');
+    onAgain();
+    expect(sent()).toContain('"skill":"qa"');
+    for (const old of ['old-', 'sent-before']) expect(sent()).not.toContain(old);
+  });
+
+  test('a send whose bytes already left saves its place in the file, so nothing goes out twice', () => {
+    waiting();
+    const curl = path.join(home, 'shim', 'curl');
+    fs.renameSync(curl, `${curl}.real`);
+    fs.writeFileSync(curl, `#!/usr/bin/env bash\n[ -e "$HOME/flipped" ] || { : > "$HOME/flipped"; ${CONFIG} set telemetry off; }\nexec "$0.real" "$@"\n`, { mode: 0o755 });
+    run(SYNC);
+    expect(sent().match(/old-one/g)).toHaveLength(1);
+    onAgain();
+    expect(sent()).toContain('"skill":"qa"');
+    expect(sent().match(/old-one/g)).toHaveLength(1);
+    expect(sent()).not.toContain('sent-before');
+  });
+
+  test('when deleting fails it says so in one line, counts are off, and the rows still never go out', () => {
+    waiting();
+    fs.writeFileSync(path.join(home, 'shim', 'awk'), `#!/usr/bin/env bash\ncase "$*" in *'"v'*) exit 1 ;; esac\nexec "${Bun.which('awk')}" "$@"\n`, { mode: 0o755 });
+    const said = run(`${CONFIG} set telemetry off`);
+    expect(said.trim().split('\n')).toHaveLength(1);
+    expect(said).toContain("couldn't delete");
+    expect(said).toContain(path.join(state, 'analytics'));
+    expect(run(`${CONFIG} get telemetry`).trim()).toBe('off');
+    expect(rows().join('\n')).toContain('old-one');
+    onAgain();
+    expect(sent()).not.toContain('old-');
+  });
+});
+
 describe.skipIf(process.platform === 'win32')('uninstall remembers a no', () => {
   const trace = () => fs.existsSync(path.join(home, '.gstack-telemetry-off'));
   test.each([['telemetry: off\n', true], ['telemetry: false\n', true], ['auto_upgrade: true\n', true], ['telemetry: anonymous\n', false]])('%j', (config, left) => {

@@ -703,6 +703,20 @@ transcript_marker_sync() {
   else _cfg_put transcript_ingest_mode "$base"; fi
 }
 
+# telemetry_saved — on, off or unset: what the saved setting (merged over the roots) means.
+telemetry_saved() {
+  case "$(read_config_value telemetry)" in anonymous|community) echo on ;; '') echo unset ;; *) echo off ;; esac
+}
+
+# telemetry_clear — delete the usage counts that weren't sent yet. A failure is
+# one line from gstack-telemetry-sync and never stops the setting being saved.
+telemetry_clear() {
+  local sync
+  sync="$(dirname "$0")/gstack-telemetry-sync"
+  if [ -x "$sync" ]; then "$sync" --clear || true
+  elif [ -e "$STATE_DIR/analytics/skill-usage.jsonl" ]; then echo "gstack: couldn't delete the usage counts that weren't sent yet: $sync is missing." >&2; fi
+}
+
 _STATE_DOC="https://github.com/garrytan/gstack/blob/main/docs/state-root.md"
 _SELF="$(cd "$(dirname "$0")" && pwd)/gstack-config"
 
@@ -1504,8 +1518,11 @@ $_gstack_legacy_root"
       transcript_marker_sync
       if [ "$KEY" = "transcript_ingest_mode" ]; then VALUE="$(_cfg_get transcript_ingest_mode)"; fi
     fi
+    # Counts go on: what an off that gstack-config never saw (an edited file) left behind goes first.
+    case "$KEY=$VALUE" in telemetry=anonymous|telemetry=community) [ "$(telemetry_saved)" != off ] || telemetry_clear ;; esac
     config_edit_commit
     config_unlock
+    if [ "$KEY" = "telemetry" ] && [ "$(telemetry_saved)" != on ]; then telemetry_clear; fi
     # Packs chosen: a waiting "these skills were removed" notice (bin/gstack-skill-upgrade.sh) is out of date.
     [ "$KEY" != "skill_packs" ] || rm -f "$STATE_DIR/skills-removed-notice"
     SAFE_VALUE="$VALUE"
@@ -1584,6 +1601,7 @@ $_gstack_legacy_root"
     if [ "$KEY" = "transcript_repos" ]; then transcript_marker_sync; fi
     config_edit_commit
     config_unlock
+    if [ "$KEY" = "telemetry" ] && [ "$(telemetry_saved)" != on ]; then telemetry_clear; fi
     ;;
   list)
     if [ -f "$CONFIG_FILE" ]; then
