@@ -176,7 +176,6 @@ exec ${quote(Bun.which('cat')!)} "$@"
 // other synchronous dispatch keeps the existing explicit foreground rule.
 const BOUNDED_OUTSIDE_VOICE_SITES = new Set([
   'plan-ceo-review/sections/review-sections.md',
-  'plan-devex-review/sections/review-sections.md',
 ]);
 function boundedOutsideVoice(content: string): string {
   // Host postprocessing can expand the preceding CODEX_MODE list (for example
@@ -321,7 +320,6 @@ const GENERATED_WITH_GUIDANCE = [
   'plan-ceo-review/sections/review-sections.md',
   'plan-ceo-review/sections/review-sections.md',
   'plan-design-review/SKILL.md',
-  'plan-devex-review/sections/review-sections.md',
 ];
 
 // The inverted, post-2.1.198-inert phrasings. Checked across every generated

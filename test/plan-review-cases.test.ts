@@ -46,7 +46,7 @@ const menu = (labels: string[], header = 'Next review', question = "D12 — What
 
 // Generated instruction ordering only; native completion remains a paid check.
 describe('plan report persistence precedes completion logging', () => {
-  const plans = ['plan-ceo-review', 'plan-design-review', 'plan-devex-review'];
+  const plans = ['plan-ceo-review', 'plan-design-review'];
   for (const skill of plans) {
     test(`${skill}: save/readback gate precedes its log and dashboard`, () => {
       const template = readFileSync(`${skill}/sections/review-sections.md.tmpl`, 'utf8');
@@ -97,9 +97,6 @@ describe('plan report persistence precedes completion logging', () => {
         expect(report.indexOf('Read-back gate')).toBeGreaterThan(report.indexOf('### Write to the plan file'));
         expect(report).not.toContain('review log output you already have');
       }
-      for (const skillName of ['codex', 'devex-review']) {
-        const report = generatePlanFileReviewReport({ skillName, host: host.name, paths: HOST_PATHS[host.name]! } as TemplateContext);
-      }
     });
   }
   test('every generated plan-review carrier keeps write/readback before log before dashboard', async () => {
@@ -133,7 +130,7 @@ describe('plan report persistence precedes completion logging', () => {
 
 // These checks cover generated instructions, not native model compliance.
 describe('outside-voice commitment queue', () => {
-  const skills = ['plan-ceo-review', 'plan-devex-review'];
+  const skills = ['plan-ceo-review'];
   for (const host of ALL_HOST_CONFIGS) {
     test(`${host.name}: separates changed commitments and preserves scope revision choices`, () => {
       for (const skillName of skills) {
@@ -170,15 +167,7 @@ describe('outside-voice commitment queue', () => {
           expect(skeleton).toContain('`D<N> — <ROW-ID>: <one-line question>`');
           expectAll(skeleton, [/ask one row per call/i, /literally with the verified fields/i, /ROW-ID identifies the pending choice/i,
             /save the answer reference and scope/i, /amend only authorized work/i]);
-          continue;
         }
-        ordered(queue, ['1. **Ground the evidence.**', '2. **Classify the finding.**',
-          '3. **Check the scope.**', '4. **Draft and answer one decision.**',
-          'Use AskUserQuestion', /wait for the actual answer/i, /then use a scoped Edit for those amendments before taking the next row/i]);
-        expect(queue).toContain('Defer this proposed change only');
-        expectAll(queue, [/hold every other value fixed or pending in every option/i, /split independently selectable changes/i,
-          /does not defer its entire candidate or approve a new schedule gate/i, /record its answer reference and exact accepted scope/i,
-          /does not resolve the finding's other pending rows/i, /challenges stay pending for the final gate/i]);
       }
     });
   }

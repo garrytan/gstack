@@ -63,7 +63,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/skillify`](#browse) | untested | **Skill Codifier** | Fallback-browser skill: walks back through your conversation, finds the last `/scrape` prototype, synthesizes script + test + fixture, runs the test, asks before committing. On Aside, durable per-site automation belongs to Aside's own skills. |
 | [`/gstack-ship`](#gstack-ship) | untested | **Release Engineer** | Run the tests, scan for keys, open or update the PR. When you ask it to ship or release: merge, go live and look at the live site again ten minutes later. |
 | [`/land-and-deploy`](#land-and-deploy) | untested | **Release Engineer** | Merges an open pull request once its checks pass, gets it live the way your project does it, then uses what changed on the live site, and again ten minutes later. |
-| [`/modernize`](#modernize) | untested | **Stale-PR Maintainer** | Bring an aging PR onto its current base and decide whether it should still exist: MODERNIZE, REWORK or CLOSE. Reads what moved under the PR for conflicts in meaning, proves the rebase with `git range-diff`, pushes with a lease pinned to the observed head, and never closes a PR on its own. |
+| [`/modernize`](#modernize) | untested | **Stale-PR Maintainer** | Says whether an old pull request is still worth landing: update it, do it again another way, or close it. Checks what its parts mean on today's base, and pushes nothing until you say yes. |
 | [`/canary`](#canary) | untested | **SRE** | Post-deploy monitoring loop. Watches for console errors, performance regressions, and page failures in your Aside browser. |
 | [`/benchmark`](#benchmark) | untested | **Performance Engineer** | Baseline page load times, Core Web Vitals, and resource sizes. Compare before/after on every PR. Track trends over time. |
 | [`/ubicloud`](#ubicloud) | untested | **Remote Runner** | Run a suite, build or eval on an ephemeral 4-vCPU Ubicloud VM (default `standard-4`): TTL-named VMs with reaper, owner-age sweep, quota preflight, hang watchdog and committed verify. |
@@ -74,8 +74,8 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/browse`](#browse) | untested | **QA Engineer** | Give the agent eyes. Drives your Aside browser first — real sessions, real clicks, real screenshots — through deterministic `aside repl` scripts, and falls back to gstack's own Chromium (~100ms per command) when Aside isn't there. |
 | [`/setup-browser-cookies`](#setup-browser-cookies) | untested | **Session Manager** | Copy selected cookies from Chrome, Chromium, Brave, Edge, Windows-only Opera and Opera GX, or macOS-only Comet and Arc into the fallback browser. Choose your profile and domains; check sign-in separately. Unnecessary on Aside, which already has your sessions. |
 | [`/autoplan`](#autoplan) | untested | **Planner** | One plan, one approval. The agent that writes the plan thinks it through once and brings you one plain-English step: the choices, the alternatives, the trade-offs, what can't be undone and what's still uncertain. One top model from another family reads the plan once first; `--full` asks for more reviewers. |
-| [`/plan-devex-review`](../plan-devex-review/SKILL.md) | untested | **DX Reviewer** | Plan-stage DX review. TTHW (time-to-hello-world), magical moments, friction points, persona traces, and error messages scored for the agents that read them ([agent-ready errors](agent-ready-errors.md)). Three modes: Expansion, Polish, Triage. |
-| [`/devex-review`](../devex-review/SKILL.md) | untested | **DX Reviewer (live)** | Live developer experience audit. Walks the actual onboarding flow, measures TTHW, catches the docs lies, and triggers CLI errors the way an agent meets them (no terminal, contained, redacted) through `gstack-error-capture`. |
+| [`/plan-devex-review`](../plan-devex-review/SKILL.md) | untested | **DX Reviewer** | Reads a plan for an API, CLI, SDK or docs as the developer, or the agent, who will use it. Checks it against the code that is there, finds what would stop them, and fixes the plan. Asks you only what you alone can decide. |
+| [`/devex-review`](../devex-review/SKILL.md) | untested | **DX Reviewer (live)** | Follows your docs as written, on a clean machine, up to the first real result, and tries the errors a newcomer meets. Reports what stopped it, with the command, the output and the fix. |
 | [`/plan-tune`](../plan-tune/SKILL.md) | untested | **Question Tuner** | Self-tune AskUserQuestion sensitivity per question. Mark questions as never-ask, always-ask, or only-for-one-way. |
 | [`/learn`](#learn) | untested | **Memory** | Manage what gstack learned across sessions. Review, search, prune, and export project-specific patterns and preferences. `/learn taste` turns the UI corrections you made this session into DESIGN.md rules you approve. |
 | [`/context-save`](../context-save/SKILL.md) | untested | **Save State** | Save working context (git state, decisions, remaining work) so any future session can resume. |
@@ -85,7 +85,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/complexity-killer`](complexity-killer.md) | untested | **Simplification Auditor** | Read-only audit across CI workflows, hooks, rules, and always-loaded instructions ranking safe simplifications by cost, unique harm prevented, safe cut, and rollback via `bin/gstack-complexity-killer`. Opt-in via `./setup --add-include complexity-killer` (or `--pack ops`). |
 | [`/deslop-shared-libs`](#deslop-shared-libs) | untested | **Shared Code Reviewer** | Find worthwhile shared-code extractions in recent work. Recommendations only. |
 | [`/write-skill`](#write-skill) | untested | **Skill Editor** | Write or improve an agent skill without bloat: edit ladder, size per level, skill-to-bin drift check, full diets with a before/after test. |
-| [`/test-audit`](#test-audit) | untested | **Test Auditor** | Sweep existing tests for low-value, implementation-coupled or duplicate tests. Report-only unless you approve a batch. |
+| [`/test-audit`](#test-audit) | untested | **Test Auditor** | Finds tests that prove nothing or only repeat another one, and code that only tests still use, by breaking the code and seeing what stays green. Changes nothing until you say so. |
 | [`/port`](../port/SKILL.md) | untested | **Migration Orchestrator** | Plan capped rewrite slices, gate slice PRs with isolated parity tests, track trunk drift, verify base syncs, and run mutation audits via `bin/gstack-port`. |
 | [`/digital-twin`](#digital-twin) | untested | **Digital Twin E2E** | Headless end-to-end tests for external APIs, webhooks, OAuth, billing, email, and workers using local contract-checked fakes, loopback-only `BASE_URL` guards, and mandatory `bin/gstack-e2e-receipt` verification. |
 | [`/landing-report`](../landing-report/SKILL.md) | untested | **Ship Queue Dashboard** | Who has claimed which version number: every open pull request, your other checkouts and the tags. Shows what collides and which number is free. Changes nothing. |
@@ -291,7 +291,7 @@ Name what to review ("review PLAN.md"), or it takes the active plan-mode file or
 
 ### Review Readiness Dashboard
 
-Every review (CEO, Eng, Design) logs its result. `/plan-ceo-review`, `/plan-design-review` and `/plan-devex-review` end with this dashboard:
+Every review (CEO, Eng, Design, DX) logs its result. `/plan-ceo-review` and `/plan-design-review` end with this dashboard:
 
 ```
 +====================================================================+
@@ -743,22 +743,16 @@ Claude: Claim: #2187 caches the skill census so `bun run skill:check` stops
         Conceptual: a2f9c01 (v1.91.240.0) made the census a shared helper that
         already memoizes per process. The cache the PR adds would be a second one.
 
-        Verdict: CLOSE. The base solves the problem another way (a2f9c01). Nothing
-        was pushed and the PR stays open; say "close it" and I will post the reason
-        and the superseding commit from the bot account, with thanks to its author.
+        Close it. The base solves the problem another way (a2f9c01). Nothing was
+        pushed and the PR stays open. Here is a comment for its author, if you want
+        to post it: ...
 ```
 
-Three verdicts, one chosen before anything is pushed. **MODERNIZE**: the claim still
-holds, so the branch is rebased with the author's commits kept as theirs, `git
-range-diff` proves no intent was lost (every changed hunk gets a one-line reason), the
-repository's own tests run, and the push is `--force-with-lease=<branch>:<sha observed
-before the rebase>`, so a push someone else made meanwhile is refused rather than
-overwritten. **REWORK**: the problem is real but this diff is no longer the way to solve
-it; the skill says what the new change would be and pushes nothing. **CLOSE**: the
-problem is gone, solved another way, or decided against; the skill recommends closing
-with the superseding commit and leaves the PR open until someone with the authority says
-otherwise. A clean `git rebase` is not evidence the PR is current, and the age of a PR
-is not evidence either way.
+One of three answers, for the whole pull request or for each part of it: bring it up to date, do
+it again another way, or close it. A clean merge with green tests isn't proof that it still fits,
+and its age says nothing either way. After your yes it does the work, keeps the author's name on
+their commits, and pushes only over the commit it read, so a push somebody else made meanwhile
+is refused instead of overwritten. Merging and closing stay with you.
 
 ## `/canary`
 
@@ -838,32 +832,23 @@ Opt-in (`dev-tools` pack; add without overwriting saved packs via `./setup --add
 
 ## `/test-audit`
 
-Find existing tests that cost more than they protect. `/review` and `/gstack-ship`
-apply the same [test value bar](test-value-bar.md) to tests in a diff; `/test-audit` sweeps the tests that already exist.
+Find existing tests that cost more than they protect, in the whole suite or the part you name.
 
 ```text
 You: /test-audit
-You: /test-audit test/ --max-candidates 5
-You: /test-audit --since origin/main
+You: /test-audit test/billing
 ```
 
-A mechanical pre-filter shortlists assertion-free probes, source greps, export-list
-copies and near-duplicate files before any model reading. Each candidate gets a
-retirement card (what it detects, non-test callers with the search command, the
-stronger remaining proof, history, what retiring it unlocks, and the validation
-command). Contract tests such as SKILL.md goldens and prompt-byte checks
-(machine-read tokens, not English sentences; see [the value bar](test-value-bar.md))
-are retained. When a fast scoped test command is known, the optional zero-LLM
-`bin/gstack-test-knockout` helper stubs targeted top-level TS/JS/Python functions
-in a throwaway copy (never touching the working tree) and flags functions whose
-tests still pass as `SURVIVED` weak-coverage leads: `--diff <ref>` / `--diff-base <ref>`
-restricts mutations to functions intersecting unified-diff hunks (including pure
-deletions inside a function, while edits outside functions yield zero targets),
-and `--file <src>` runs full-file discovery.
-The report and a JSON sidecar land in `~/.gstack/projects/<slug>/`.
-Nothing is edited unless you approve a batch; spawned sessions stay report-only.
-Tests marked `gstack:test-value keep reason="..."` are skipped and listed in the
-report's appendix.
+It works in a copy of your project. It breaks what each test says it protects and sees whether
+the suite notices, so a test comes on the list because of what happened, not because it looks
+odd. Tests that look weak but are the only ones to catch a fault stay, with that fault named.
+Code that only a test still uses is on the list together with its test. Nothing in your project
+changes until you say yes. After that it removes or repairs those tests and shows that the suite
+still catches all it caught before.
+
+To check many functions without a model, `bin/gstack-test-knockout` stubs top-level TS/JS/Python
+functions in a throwaway copy and names those whose tests still pass (`SURVIVED`): `--diff <ref>`
+or `--diff-base <ref>` takes the functions a change touches, `--file <src>` a whole file.
 
 ## `/eval-plan`
 

@@ -378,7 +378,6 @@
     "test/detector-corpus-auto-decide-preserved.test.ts": 94,
     "test/detector-corpus-plan-ceo-section-loading.test.ts": 182,
     "test/detector-corpus-plan-design-review-plan-mode.test.ts": 2010,
-    "test/devex-peer-comparison-calibration.test.ts": 824,
     "test/diagram-render-drift.test.ts": 125,
     "test/diff-parts.test.ts": 4995,
     "test/disabled-dated-record-at.test.ts": 114,

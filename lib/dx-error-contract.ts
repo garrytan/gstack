@@ -1,10 +1,9 @@
 /**
- * The agent-ready error contract: the one source for how gstack's DX reviews
- * score error messages. scripts/resolvers/dx.ts renders the full text into
- * /plan-devex-review Pass 3 ({{DX_ERROR_CONTRACT}}); the autoplan DX reviewer
- * prompts carry the compact form. bin/gstack-autoplan-snapshot.ts keeps its
- * own literal copy of the compact form (it runs as a lone file in installed
- * copies); test/dx-error-contract.test.ts asserts the two stay identical.
+ * The agent-ready error contract: the one source for how /autoplan's DX
+ * reviewers score error messages. Their prompts carry the compact form;
+ * docs/agent-ready-errors.md holds the full text. bin/gstack-autoplan-snapshot.ts
+ * keeps its own literal copy of the compact form (it runs as a lone file in
+ * installed copies); test/dx-error-contract.test.ts asserts the two stay identical.
  */
 
 export const DX_ERROR_RUBRIC = 'agent-ready-v1';

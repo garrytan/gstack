@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createSnapshot, prepareMethodology } from '../bin/gstack-autoplan-snapshot';
 import { writePrompts } from '../lib/autoplan-prompts';
-import { DX_ERROR_COMPACT, DX_ERROR_CONTRACT, DX_ERROR_ITEMS, DX_ERROR_RUBRIC } from '../lib/dx-error-contract';
+import { DX_ERROR_COMPACT, DX_ERROR_CONTRACT, DX_ERROR_ITEMS } from '../lib/dx-error-contract';
 
 const ROOT = resolve(import.meta.dir, '..');
 const read = (path: string) => readFileSync(join(ROOT, path), 'utf8');
@@ -38,8 +38,6 @@ describe('agent-ready error contract reaches every DX reviewer', () => {
     writeFileSync(active, '# Plan\n\n## Implementation plan\nShip a CLI.\n## Review record\n');
     writeFileSync(restore, 'Ship a CLI.\n');
     const method = prepareMethodology('dx', join(ROOT, 'plan-devex-review/SKILL.md'), restore);
-    const methodology = readFileSync(method.methodologyPath, 'utf8');
-    expect(methodology).toContain(DX_ERROR_COMPACT);
     const snapshot = createSnapshot('dx', active, restore, method.methodologyPath);
     expect(snapshot.nativePrompt).toContain(DX_ERROR_COMPACT);
     const prompts = writePrompts({ phase: 'dx', snapshot, outDir: dir, priorConsensus: [] });
@@ -47,43 +45,8 @@ describe('agent-ready error contract reaches every DX reviewer', () => {
     expect(readFileSync(prompts.outside, 'utf8')).toContain(DX_ERROR_COMPACT);
   });
 
-  test('rendered skills carry the contract where each consumer reads it', () => {
-    expect(read('plan-devex-review/sections/review-sections.md').includes(DX_ERROR_COMPACT)).toBe(true);
-    expect(read('plan-devex-review/dx-hall-of-fame.md').includes(DX_ERROR_CONTRACT)).toBe(true);
-    expect(read('autoplan/SKILL.md')).toContain('does each error say what broke and how to fix it?');
-    const devex = read('devex-review/SKILL.md');
-    expect(devex).toContain(DX_ERROR_ITEMS.join(', '));
-    expect(devex).toContain('plan-devex-review/dx-hall-of-fame.md');
-    expect(devex).toContain('gstack-error-capture');
-    expect(devex).toContain('secret_findings');
-    expect(read('plan-devex-review/sections/checklist.md')).toContain('CAP4');
-  });
-
   test('the public doc is generated from the contract', () => {
     const body = DX_ERROR_CONTRACT.slice(DX_ERROR_CONTRACT.indexOf('| Item |'));
     expect(read('docs/agent-ready-errors.md')).toContain(body);
-  });
-
-  test('review-log rows record the rubric version', () => {
-    for (const path of ['plan-devex-review/sections/review-sections.md', 'devex-review/SKILL.md']) {
-      const text = read(path);
-      expect(text.includes(`"dx_rubric":"${DX_ERROR_RUBRIC}"`), path).toBe(true);
-      expect(text.includes('"dimension_scores":{"getting_started":N'), path).toBe(true);
-      expect(text.includes('rubric changed, not comparable'), path).toBe(true);
-    }
-  });
-
-  test('no DX consumer keeps the old error formula', () => {
-    const consumers = [
-      'scripts/resolvers/dx.ts', 'bin/gstack-autoplan-snapshot.ts', 'lib/autoplan-prompts.ts',
-      'plan-devex-review/SKILL.md', 'plan-devex-review/sections/review-sections.md',
-      'plan-devex-review/sections/checklist.md', 'plan-devex-review/dx-hall-of-fame.md', 'devex-review/SKILL.md',
-    ];
-    for (const path of consumers) {
-      const text = read(path);
-      for (const old of ['problem + cause + fix', 'What happened + Why + How to fix', 'three-tier model', 'explain the cause, show the fix']) {
-        expect(text.includes(old), `${path} still says "${old}"`).toBe(false);
-      }
-    }
   });
 });

@@ -207,6 +207,10 @@ describe('SKILL.md size budget regression (gate, free)', () => {
       'document-release', // one page instead of 101 KB: it only corrects docs, commit by commit
       'plan-eng-review', // one page instead of 117 KB: it finds what the plan forgot and fixes the plan
       'health', // one page instead of 18 KB: it runs the checks, then looks at what they leave out
+      'plan-devex-review', // one page instead of 122 KB: it walks through the first use and fixes the plan
+      'devex-review', // one page instead of 60 KB: it really follows the docs in an empty folder
+      'test-audit', // one page: break the code before judging a test
+      'modernize', // one page: it removes only what the project says it no longer needs
       'design-html',
       'spec',
       'scrape', 'diagram', 'open-gstack-browser',
@@ -222,7 +226,6 @@ describe('SKILL.md size budget regression (gate, free)', () => {
       'benchmark-models': 9_100,
       'canary': 23_400,
       'context-save': 4_200, // Minimal housekeeping tier (preamble-tier: 0, no shared preamble; measured startup 5,037 B)
-      'devex-review': 46_900,
       'document-generate': 17_800,
       'ios-clean': 6_100,
       'ios-design-review': 6_700,

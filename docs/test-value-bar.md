@@ -4,7 +4,7 @@ gstack's test workflows share one rule: a test earns its place by protecting
 behavior that a real regression would break. Test count is not a goal. `/test-audit`
 applies the bar to tests that already exist.
 
-The source of truth is `scripts/resolvers/test-value.ts`. It was adapted from
+This page is for people who write gstack's own tests. It was adapted from
 OpenClaw's `test-audit` skill (openclaw/openclaw@a214e76,
 `.agents/skills/test-audit/SKILL.md`), generalized to any test runner.
 
@@ -129,46 +129,11 @@ Test value: 3 tests written, 2 rejected by the authoring gate, 1 existing test e
 Regression proof — fails at HEAD: yes · passes at base: yes · passes after fix: yes
 ```
 
-## Sample `/test-audit` report section
-
-```markdown
-### Owner: src/billing/refund.ts (1 candidate, production -12 LOC, test -40 LOC)
-
-- test: test/refund-exports.test.ts "exports the refund helpers"
-- detects: a renamed export, not a behavior change
-- non_test_callers: 0 for `normalizeRefundReason` (grep-only)
-- search_command: git grep -n -F -w -e 'normalizeRefundReason' -- . ':!test/' ...
-- stronger_proof: test/refund.test.ts covers refund reasons through refundPayment
-- history: added in a1b2c3d to keep the helper exported during a refactor
-- unlocks: delete the test-only export `normalizeRefundReason`
-- validation: bun test test/refund.test.ts; bunx tsc --noEmit
-- verdict: retire
-
-Retained: test/fixtures/golden/ship-SKILL.md check (generated-output contract).
-Suppressed: test/legacy-api.test.ts (reason="public API snapshot for v1 clients").
-```
-
 ## Keeping a deliberate test
 
-A per-test pragma, in the file's comment syntax, makes `/review` and `/test-audit`
-skip a deliberate test and report the reason:
+A comment on the test, with the reason, tells the next reader why an odd-looking
+test stays:
 
 ```ts
 // gstack:test-value keep reason="pins the v1 wire format for external clients"
 ```
-
-## Messages
-
-Each degraded-mode message names the problem, its consequence and the fix.
-
-### caller-check-unavailable
-
-The non-test caller search failed, or the symbol is not a plain identifier
-(`unsupported symbol`). The finding stays INFORMATIONAL and nothing is proposed for
-deletion. Run the search by hand to complete the evidence.
-
-### unknown-test-value-bar-mode
-
-A template used `{{TEST_VALUE_BAR:<mode>}}` with a mode other than
-`audit`. Fix the placeholder or add the mode in
-`scripts/resolvers/test-value.ts`.

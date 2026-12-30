@@ -620,7 +620,6 @@
     "test/detector-corpus-plan-design-review-plan-mode.test.ts": 289,
     "test/dev-setup-fresh-clone.test.ts": 25542,
     "test/dev-setup-render-isolation.test.ts": 203,
-    "test/devex-peer-comparison-calibration.test.ts": 408,
     "test/diagram-render-drift.test.ts": 624,
     "test/diagram-verify.test.ts": 10755,
     "test/diff-parts.test.ts": 3039,
