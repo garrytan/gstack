@@ -23,7 +23,6 @@ import { describe, test, expect } from 'bun:test';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { createHash } from 'node:crypto';
 import { validateCeoReviewCompletion } from './helpers/auq-sdk-capture';
 import { readSkillStartup } from './helpers/skill-startup';
 import { generateAntiShortcutClause, generateSpecReviewLoop } from '../scripts/resolvers/spec-review';
@@ -588,9 +587,7 @@ describe('CEO review decision continuity contract', () => {
     expectMentions(outside, [['not','agreement','reviewer']], 'outside');
   });
 
-  test('Design preserves decision gating while DX and fallback retain their existing output on every host', () => {
-    // Pin DX's e15ba218 output independently: Eng now has its own wording.
-    const originalDevex = '29fe85565c2ea16c0d205a06a2515e30228342078a44bb688489274c157ddba2';
+  test('Design preserves decision gating while the default clause keeps its output on every host', () => {
     const fallbacks = new Set<string>();
     for (const host of ALL_HOST_CONFIGS) {
       const fallback = generateAntiShortcutClause({ skillName: 'review', host: host.name } as TemplateContext);
@@ -600,8 +597,6 @@ describe('CEO review decision continuity contract', () => {
       expect(fallback).toMatch(/cannot replace|not a substitute/i);
       expect(fallback).toMatch(/finding[\s\S]*AskUserQuestion/i);
       expect(fallback).toMatch(/zero findings[\s\S]*ExitPlanMode/i);
-      const devex = generateAntiShortcutClause({ skillName: 'plan-devex-review', host: host.name } as TemplateContext);
-      expect(createHash('sha256').update(devex).digest('hex'), `plan-devex-review/${host.name}`).toBe(originalDevex);
       const design = compactProse(generateAntiShortcutClause({ skillName: 'plan-design-review', host: host.name } as TemplateContext));
       expectMentions(design, [['wait','independent','decision']], 'design');
       expectMentions(design, [['do not','previously','selected']], 'design');

@@ -46,7 +46,7 @@ const menu = (labels: string[], header = 'Next review', question = "D12 — What
 
 // Generated instruction ordering only; native completion remains a paid check.
 describe('plan report persistence precedes completion logging', () => {
-  const plans = ['plan-ceo-review', 'plan-design-review', 'plan-devex-review'];
+  const plans = ['plan-ceo-review', 'plan-design-review'];
   for (const skill of plans) {
     test(`${skill}: save/readback gate precedes its log and dashboard`, () => {
       const template = readFileSync(`${skill}/sections/review-sections.md.tmpl`, 'utf8');
@@ -85,7 +85,7 @@ describe('plan report persistence precedes completion logging', () => {
           expect(report).not.toContain('DX Scorecard');
           expect(report).toContain('`clean` as CLEAR and `issues_open` as ISSUES OPEN');
           expect(report).toMatch(/not-persisted labels/i);
-        } else expect(report).toContain('current Completion Summary or DX Scorecard');
+        }
         expectAll(report, [/add exactly one to its prior run count/i, /do not pre-log this run/i]);
         if (skillName === 'plan-ceo-review') {
           const writer = compactProse(report.slice(report.indexOf('### Write to the plan file')));
@@ -96,9 +96,6 @@ describe('plan report persistence precedes completion logging', () => {
         expect(report).toMatch(/stop before Review Log or decision logging/i);
         expect(report.indexOf('Read-back gate')).toBeGreaterThan(report.indexOf('### Write to the plan file'));
         expect(report).not.toContain('review log output you already have');
-      }
-      for (const skillName of ['codex', 'devex-review']) {
-        const report = generatePlanFileReviewReport({ skillName, host: host.name, paths: HOST_PATHS[host.name]! } as TemplateContext);
       }
     });
   }
@@ -133,7 +130,7 @@ describe('plan report persistence precedes completion logging', () => {
 
 // These checks cover generated instructions, not native model compliance.
 describe('outside-voice commitment queue', () => {
-  const skills = ['plan-ceo-review', 'plan-devex-review'];
+  const skills = ['plan-ceo-review'];
   for (const host of ALL_HOST_CONFIGS) {
     test(`${host.name}: separates changed commitments and preserves scope revision choices`, () => {
       for (const skillName of skills) {
@@ -170,15 +167,7 @@ describe('outside-voice commitment queue', () => {
           expect(skeleton).toContain('`D<N> — <ROW-ID>: <one-line question>`');
           expectAll(skeleton, [/ask one row per call/i, /literally with the verified fields/i, /ROW-ID identifies the pending choice/i,
             /save the answer reference and scope/i, /amend only authorized work/i]);
-          continue;
         }
-        ordered(queue, ['1. **Ground the evidence.**', '2. **Classify the finding.**',
-          '3. **Check the scope.**', '4. **Draft and answer one decision.**',
-          'Use AskUserQuestion', /wait for the actual answer/i, /then use a scoped Edit for those amendments before taking the next row/i]);
-        expect(queue).toContain('Defer this proposed change only');
-        expectAll(queue, [/hold every other value fixed or pending in every option/i, /split independently selectable changes/i,
-          /does not defer its entire candidate or approve a new schedule gate/i, /record its answer reference and exact accepted scope/i,
-          /does not resolve the finding's other pending rows/i, /challenges stay pending for the final gate/i]);
       }
     });
   }
@@ -276,7 +265,7 @@ describe('plan-review manual handoff selection', () => {
       'Handoff', "D24 — What's next?\nProject: payment review\nRecommendation: A"))).toBe(2);
   });
   test.each([
-    ['ceo', 3], ['design', 5], ['devex', 4],
+    ['ceo', 3], ['design', 5],
   ] as const)('supports every current %s review source handoff option', (skill, selected) => {
     const source = readFileSync(`plan-${skill}-review/sections/review-sections.md.tmpl`, 'utf8');
     const handoff = source.split('## Next Steps — Review Chaining')[1]?.split('\n## ')[0] ?? '';

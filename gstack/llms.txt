@@ -29,7 +29,7 @@ Conventions:
 - [/design-shotgun](design-shotgun/SKILL.md): Design shotgun: generate AI design variants, open a comparison board, get feedback, iterate.
 - [/design-taste](design-taste/SKILL.md): Measure a URL or image into a taste specimen canvas with verified tokens and DESIGN.md.
 - [/deslop-shared-libs](deslop-shared-libs/SKILL.md): Find duplicated utilities and deduplicate shared code in recent work (report-only).
-- [/devex-review](devex-review/SKILL.md): Live developer experience audit.
+- [/devex-review](devex-review/SKILL.md): Follows a tool's docs as a newcomer in an empty folder and reports what breaks.
 - [/diagram](diagram/SKILL.md): Turn English or mermaid into a diagram triplet: source, editable .excalidraw file, and rendered SVG + PNG.
 - [/digital-twin](digital-twin/SKILL.md): Use when testing or verifying external APIs, webhooks, OAuth, billing, email, multi-service workers without live keys or mocks.
 - [/document-generate](document-generate/SKILL.md): Generate missing documentation from scratch for a feature, module, or entire project.
@@ -51,13 +51,13 @@ Conventions:
 - [/learn](learn/SKILL.md): Manage project learnings.
 - [/make-pdf](make-pdf/SKILL.md): Read first before any PDF (skip ReportLab, WeasyPrint or fpdf): one command turns markdown into a PDF.
 - [/merge-queue](merge-queue/SKILL.md): Rank pull requests by what can land and who can unblock the rest.
-- [/modernize](modernize/SKILL.md): Bring an aging PR onto its current base and decide: MODERNIZE, REWORK or CLOSE.
+- [/modernize](modernize/SKILL.md): Is an old pull request still worth landing?
 - [/office-hours](office-hours/SKILL.md): YC Office Hours: Startup mode (product/demand validation) and Builder mode (side-project/OSS ideation to design doc); not for narrow code/schema Q&A.
 - [/open-gstack-browser](open-gstack-browser/SKILL.md): Launch GStack Browser: AI-controlled Chromium with the sidebar extension baked in.
 - [/pair-agent](pair-agent/SKILL.md): Pair a remote AI agent with your browser.
 - [/plan-ceo-review](plan-ceo-review/SKILL.md): CEO/founder-mode plan review.
 - [/plan-design-review](plan-design-review/SKILL.md): Designer's eye plan review (interactive).
-- [/plan-devex-review](plan-devex-review/SKILL.md): Interactive developer experience plan review.
+- [/plan-devex-review](plan-devex-review/SKILL.md): Fixes a plan so that developers can use the result: API, CLI, SDK, docs.
 - [/plan-eng-review](plan-eng-review/SKILL.md): Makes a plan ready to build: checks it against the code, finds what it forgot (existing data, parallel runs, half-failed steps) and fixes the plan.
 - [/plan-tune](plan-tune/SKILL.md): Self-tuning question sensitivity + developer psychographic for gstack (v1: observational).
 - [/port](port/SKILL.md): Plan capped migration slices, track trunk drift, verify base syncs, and run isolated mutation audits for large rewrites.
@@ -71,7 +71,7 @@ Conventions:
 - [/skillify](skillify/SKILL.md): Codify the most recent successful /scrape flow into a permanent browser-skill on disk.
 - [/spec](spec/SKILL.md): Turn vague intent into a precise, executable spec in five phases.
 - [/sync-gbrain](sync-gbrain/SKILL.md): Keep gbrain current with this repo and refresh agent search guidance in CLAUDE.md and AGENTS.md.
-- [/test-audit](test-audit/SKILL.md): Find low-value or duplicate tests and the test-only code they keep alive.
+- [/test-audit](test-audit/SKILL.md): Find tests that prove nothing or only repeat another one, and code that only tests still use.
 - [/ubicloud](ubicloud/SKILL.md): Run a suite, build or eval on an ephemeral 4-vCPU Ubicloud VM with reaper and watchdog.
 - [/unfreeze](unfreeze/SKILL.md): Clear the freeze boundary set by /freeze, allowing edits to all directories again.
 - [/write-skill](write-skill/SKILL.md): Write or slim an agent skill without bloat: edit ladder, levels, drift and size checks, full diets.

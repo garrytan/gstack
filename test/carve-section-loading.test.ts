@@ -20,7 +20,6 @@ describeE2ETier('periodic')('carve section-loading', () => {
   test('carve-section-loading-design-shotgun', () => runCarveSectionCase('design-shotgun'), CAPTURE_LONG_MS);
   test('carve-section-loading-learn', () => runCarveSectionCase('learn'), CAPTURE_LONG_MS);
   test('carve-section-loading-plan-design-review', () => runCarveSectionCase('plan-design-review'), CAPTURE_LONG_MS);
-  test('carve-section-loading-plan-devex-review', () => runCarveSectionCase('plan-devex-review'), CAPTURE_LONG_MS);
   test('carve-section-loading-review', () => runCarveSectionCase('review'), CAPTURE_LONG_MS);
   test('carve-section-loading-setup-gbrain', () => runCarveSectionCase('setup-gbrain'), CAPTURE_LONG_MS);
   test('carve-section-loading-spec', () => runCarveSectionCase('spec'), CAPTURE_LONG_MS);
