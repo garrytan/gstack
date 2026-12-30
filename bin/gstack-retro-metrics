@@ -188,6 +188,32 @@ elif [ -n "$UNTIL" ]; then
   _U="--until=$UNTIL"
 fi
 
+# Files a tool writes, not a person: build output, and lock files (every
+# *.lock plus the ones named otherwise). Shared by the two passes that count lines.
+_NOT_WRITTEN_BY_HAND='
+  function is_generated(p) {
+    return (p ~ /(^|\/)(\.build|build|dist|out|target|vendor|node_modules|DerivedData|\.next|\.nuxt|__pycache__|coverage)\//)
+  }
+  function is_lock(p) {
+    return (p ~ /(^|\/)([^\/]+\.lock|bun\.lockb|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|packages\.lock\.json|go\.sum|(Package|Cartfile)\.resolved|gradle\.lockfile|\.terraform\.lock\.hcl)"?$/)
+  }
+'
+
+# ── Logical SLOC added: non-blank, non-comment added lines in the window ────
+# Generated output and lock files are left out here too. This diffs every commit
+# in the window, as the main pass does, so it runs beside the steps below and its
+# one line is read further down.
+exec 3< <(git log "$REF" "$_S" ${_U:+"$_U"} -p --format= 2>/dev/null | awk "$_NOT_WRITTEN_BY_HAND"'
+  /^diff --git / { skip = is_generated($0) || is_lock($0); next }
+  /^\+/ && !/^\+\+\+/ && !skip {
+    l = substr($0, 2); gsub(/^[ \t]+|[ \t]+$/, "", l)
+    if (l == "") next
+    if (l ~ /^(\/\/|#|\*|\/\*|<!--|--)/) next
+    n++
+  }
+  END { print n + 0 }
+')
+
 # ── Defect concentration + plain-English commit classification (bug-mine) ───
 # Reuses lib/bug-mine-classify.ts + lib/bug-mine-concentrate.ts via
 # bin/gstack-bug-mine so plain-English commits classify cleanly (never lying
@@ -260,17 +286,6 @@ _PEOPLE=$(git log "$REF" "$_S" ${_U:+"$_U"} --no-merges --format='%aN%x09%aE' 2>
     }
   }
 ' || true)
-
-# Files a tool writes, not a person: build output, and lock files (every
-# *.lock plus the ones named otherwise). Shared by the two passes that count lines.
-_NOT_WRITTEN_BY_HAND='
-  function is_generated(p) {
-    return (p ~ /(^|\/)(\.build|build|dist|out|target|vendor|node_modules|DerivedData|\.next|\.nuxt|__pycache__|coverage)\//)
-  }
-  function is_lock(p) {
-    return (p ~ /(^|\/)([^\/]+\.lock|bun\.lockb|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|packages\.lock\.json|go\.sum|(Package|Cartfile)\.resolved|gradle\.lockfile|\.terraform\.lock\.hcl)"?$/)
-  }
-'
 
 # ── Main pass: one numstat walk computes the whole per-commit metric family ──
 # Emits COMMIT: lines (newest first, capped) plus every aggregate. Subjects may
@@ -530,18 +545,9 @@ git log "$REF" "$_S" ${_U:+"$_U"} --no-merges \
   }
 ' || true
 
-# ── Logical SLOC added: non-blank, non-comment added lines in the window ────
-# Generated output and lock files are left out here too.
-_LSLOC=$(git log "$REF" "$_S" ${_U:+"$_U"} -p --format= 2>/dev/null | awk "$_NOT_WRITTEN_BY_HAND"'
-  /^diff --git / { skip = is_generated($0) || is_lock($0); next }
-  /^\+/ && !/^\+\+\+/ && !skip {
-    l = substr($0, 2); gsub(/^[ \t]+|[ \t]+$/, "", l)
-    if (l == "") next
-    if (l ~ /^(\/\/|#|\*|\/\*|<!--|--)/) next
-    n++
-  }
-  END { print n + 0 }
-' || echo 0)
+# ── Logical SLOC added: counted by the walk started above ───────────────────
+IFS= read -r _LSLOC <&3 || true
+exec 3<&-
 echo "LOGICAL_SLOC_ADDED: ${_LSLOC:-0}"
 
 # ── PR/MR references in commit subjects (GitHub #NNN, GitLab !NNN) ──────────
