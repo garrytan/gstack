@@ -665,6 +665,34 @@ describe('Cursor-interactive', () => {
 
 // ─── Dropdown/Popover Detection ─────────────────────────────────
 
+describe('Cursor scan on large pages', () => {
+  test('refs point at the right siblings and ancestor styles are not read again for every element', async () => {
+    const page = bm.getPage();
+    await page.setContent(`<main>${'<div>'.repeat(20)}${Array.from({ length: 200 }, (_, i) =>
+      `<p style="cursor:pointer">Item ${i}</p>`).join('')}${'</div>'.repeat(20)}</main>
+      <section role="menu"><i role="menuitem">Choice</i><i role="note">Note</i></section>`);
+    await page.evaluate(() => {
+      const original = window.getComputedStyle;
+      (window as any).__styleReads = 0;
+      window.getComputedStyle = function (...args) {
+        (window as any).__styleReads++;
+        return original.apply(window, args);
+      };
+    });
+    const result = await handleMetaCommand('snapshot', ['-C'], bm, shutdown);
+    const refOf = (text: string) => result.split('\n').find(l => l.startsWith('@c') && l.endsWith(`"${text}"`))!.split(' ')[0];
+    for (const text of ['Item 0', 'Item 137', 'Item 199', 'Choice']) {
+      const target = await bm.resolveRef(refOf(text));
+      if (!('locator' in target)) throw new Error(`${text} has no locator`);
+      expect(await target.locator.innerText()).toBe(text);
+    }
+    expect(result).toContain('[popover-child, role=menuitem] "Choice"');
+    expect(result.split('\n').some(l => l.startsWith('@c') && l.includes('"Note"'))).toBe(false);
+    // About 230 elements: two reads each at most, where walking every ancestor took over 4,000
+    expect(await page.evaluate(() => (window as any).__styleReads)).toBeLessThan(700);
+  });
+});
+
 describe('Dropdown/popover detection', () => {
   test('snapshot -i auto-enables cursor scan and finds dropdown items', async () => {
     await handleWriteCommand('goto', [baseUrl + '/dropdown.html'], bm);
