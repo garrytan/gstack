@@ -10,9 +10,10 @@
  *      import) and literal directories (`test/fixtures/x` → `x/**`), and in
  *      Python, dotted `mock.patch` targets (`'pkg.mod.Class.method'`);
  *   3. the `bin/<name>` → `test/<name>*.test.*` convention (with and without
- *      the `gstack-` prefix), and RSpec's `[<root>/]spec/<path>_spec.rb` →
- *      `[<root>/]app/<path>.rb` or `[<root>/]<path>.rb` (Rails autoloads constants,
- *      so no require names the file);
+ *      the `gstack-` prefix), and in Ruby, RSpec's
+ *      `[<root>/]spec/<path>_spec.rb` and Minitest's `[<root>/]test/<path>_test.rb` →
+ *      `[<root>/]app/<path>.rb`, `[<root>/]lib/<path>.rb` or `[<root>/]<path>.rb`
+ *      (Rails autoloads constants, so no require names the file);
  *   4. explicit `.gstack/pregate.json` `dependencies` declarations;
  *   5. in a Django project, the files Django loads by name (lib/pregate/django.ts);
  *   6. in a Cargo crate, every `.rs` file and the Cargo.toml select the crate's
@@ -604,10 +605,10 @@ function conventionBins(test: string, files: Set<string>): string[] {
   return out;
 }
 
-/** The Ruby sources an RSpec spec names by convention: spec/models/user_spec.rb names app/models/user.rb, spec/lib/parser_spec.rb names lib/parser.rb, and an engine's engines/x/spec/... names engines/x/app/... the same way. */
+/** The Ruby sources an RSpec spec or a Minitest test names by convention: spec/models/user_spec.rb and test/models/user_test.rb name app/models/user.rb, test/lib/parser_test.rb and a gem's test/parser_test.rb name lib/parser.rb, and an engine's engines/x/test/... names engines/x/app/... the same way. */
 function conventionRubySubjects(test: string, files: Set<string>): string[] {
-  const m = /^((?:.+\/)?)spec\/(.+)_spec\.rb$/.exec(test);
-  return m ? [`${m[1]}app/${m[2]}.rb`, `${m[1]}${m[2]}.rb`].filter(f => files.has(f)) : [];
+  const m = /^((?:.+\/)?)(spec|test)\/(.+)_\2\.rb$/.exec(test);
+  return m ? ['app/', 'lib/', ''].map(dir => `${m[1]}${dir}${m[3]}.rb`).filter(f => files.has(f)) : [];
 }
 
 export interface BuildOptions {

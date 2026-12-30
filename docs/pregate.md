@@ -383,9 +383,10 @@ Two stages with separate clocks, both printed:
 
 - `lanes`: touched files map to tests through `lib/pregate/import-graph.ts`
   (static imports ∪ repo-path string literals ∪ the `bin/<name>` →
-  `test/<name>*.test.ts` convention ∪ RSpec's `[<root>/]spec/<path>_spec.rb` →
-  `[<root>/]app/<path>.rb` or `[<root>/]<path>.rb` convention, for whichever exists
-  (request and system specs name no single source file and map to none) ∪ `dependencies`; Dart `import`/`export`/`part`
+  `test/<name>*.test.ts` convention ∪ for Ruby, RSpec's `[<root>/]spec/<path>_spec.rb` and
+  Minitest's `[<root>/]test/<path>_test.rb` → `[<root>/]app/<path>.rb`,
+  `[<root>/]lib/<path>.rb` or `[<root>/]<path>.rb`, for each that exists
+  (request, integration and system tests name no single source file and map to none) ∪ `dependencies`; Dart `import`/`export`/`part`
   directives resolve `package:<name>/x` through every tracked `pubspec.yaml`, and
   `*_test.dart` files under a `test/` directory are tests, except under `integration_test/` and
   `test_driver/`: they need a device, so pregate never runs them, and a touched

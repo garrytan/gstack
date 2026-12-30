@@ -24,9 +24,15 @@ const MDS_RESTART_TIMEOUT_MS = 15_000;
 const UNAME_TIMEOUT_MS = 5_000;
 export const CLI_BIN_PATH = path.resolve(import.meta.dir, '..', 'bin', 'gstack-spotlight-privacy');
 
+/**
+ * bin/gstack-doctor (check_spotlight) and setup (_macos_spotlight_hint) repeat
+ * this list. ~/Library/Developer is never listed whole: debuggers find the
+ * symbols in its Xcode/Archives through Spotlight.
+ */
 export const HOME_NOISE_DIRS = [
   '.capy', '.gstack', '.gskills', '.bun', '.cache', '.npm',
-  '.nvm', '.rustup', '.cargo', '.claude', '.codex', 'Library/Developer',
+  '.nvm', '.rustup', '.cargo', '.claude', '.codex',
+  'Library/Developer/Xcode/DerivedData', 'Library/Developer/CoreSimulator',
 ] as const;
 
 export const HOME_WORKTREE_DIRS = [
@@ -116,6 +122,7 @@ export interface SpotlightReport {
   revertCommand: string | null;
   mdsRestart: MdsRestartResult | null;
   verification: VerificationResult | null;
+  note: string | null;
   error: string | null;
 }
 
@@ -155,7 +162,7 @@ function emptyReport(mode: RunMode, osName: string, supported: boolean, plistPat
     mode, os: osName, supported, plistPath, plistReadable: false,
     existingExclusions: [], candidates: [], alreadyExcluded: [], toAdd: [], added: [],
     skippedProtected: [], rejectedExtras: [], totalIndexedBefore: 0,
-    backupPath: null, revertCommand: null, mdsRestart: null, verification: null, error: null,
+    backupPath: null, revertCommand: null, mdsRestart: null, verification: null, note: null, error: null,
   };
 }
 
@@ -502,6 +509,21 @@ export function discoverCandidates(
   return { candidates: collapseNestedCandidates(valid), skippedProtected, rejectedExtras };
 }
 
+function isExcluded(plistPath: string, exclusions: readonly string[]): boolean {
+  const target = plistPath.toLowerCase();
+  return exclusions.some((e) => {
+    const root = toVolumeRelativePath(e).toLowerCase();
+    return target === root || target.startsWith(root === '/' ? root : `${root}/`);
+  });
+}
+
+/** gstack used to exclude ~/Library/Developer whole; only its owner takes that out again. */
+function wholeDeveloperNote(home: string, exclusions: readonly string[]): string | null {
+  const developer = toVolumeRelativePath(resolveDeepestRealpath(path.join(home, 'Library', 'Developer')));
+  if (!exclusions.some((e) => toVolumeRelativePath(e).toLowerCase() === developer.toLowerCase())) return null;
+  return `Note: ${developer} is excluded whole, so crash logs of apps you archived in Xcode may stay unreadable. To take it out: System Settings > Spotlight (or Siri & Spotlight) > Search Privacy, select it, click the minus button; then run this again to exclude only its two large folders.`;
+}
+
 function backupDirFor(env: NodeJS.ProcessEnv): string {
   return path.join(resolveStateRoot(env), 'backups', 'spotlight-privacy');
 }
@@ -702,6 +724,7 @@ function formatTextReport(report: SpotlightReport, env: NodeJS.ProcessEnv, targe
     lines.push(report.toAdd.length > 0
       ? `To apply ${report.toAdd.length} exclusion(s): sudo env ${homeArg}GSTACK_STATE_ROOT=${shellQuote(resolveStateRoot(stateEnv))} ${resolveBunInvocation()} --apply${extraFlags}`
       : 'All detected high-noise folders are already excluded.');
+    if (report.note) lines.push(report.note);
     return `${lines.join('\n')}\n`;
   }
   lines.push('gstack-spotlight-privacy --apply');
@@ -726,6 +749,7 @@ function formatTextReport(report: SpotlightReport, env: NodeJS.ProcessEnv, targe
   if (report.backupPath && report.revertCommand) {
     lines.push(`Backup (0600): ${report.backupPath}`, `Revert: ${report.revertCommand}`);
   }
+  if (report.note) lines.push(report.note);
   return `${lines.join('\n')}\n`;
 }
 
@@ -916,11 +940,11 @@ export function runSpotlightPrivacy(argv: readonly string[], options: RunOptions
     return finish(report, 1);
   }
 
-  const normalizedExisting = new Set(report.existingExclusions.map((e) => toVolumeRelativePath(e).toLowerCase()));
+  report.note = wholeDeveloperNote(home, report.existingExclusions);
   for (const c of report.candidates) {
     c.indexedCount = countIndexedFiles(c.fsPath, env);
     if (c.indexedCount !== null) report.totalIndexedBefore += c.indexedCount;
-    if (normalizedExisting.has(c.plistPath.toLowerCase())) report.alreadyExcluded.push(c.plistPath);
+    if (isExcluded(c.plistPath, report.existingExclusions)) report.alreadyExcluded.push(c.plistPath);
     else report.toAdd.push(c.plistPath);
   }
 
