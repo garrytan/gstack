@@ -185,7 +185,7 @@ Voice rules for the release summary:
 
 Source material:
 - CHANGELOG previous entry for prior context.
-- Benchmark files or `/retro` output for headline numbers.
+- Benchmark files for headline numbers.
 - Recent commits (`git log <prev-version>..HEAD --oneline`) for what shipped.
 - Don't make up numbers. If a metric isn't in a benchmark or production data,
   don't include it. Say "no measurement yet" if asked.

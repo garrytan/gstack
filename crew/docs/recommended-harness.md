@@ -109,8 +109,7 @@ record covers), not in holding slots by hand.
 ## The factory scorecard
 
 `bin/gstack-factory-scorecard` reads one window (default 7 days) from GitHub
-through `gh` and prints a Markdown table plus a CSV; `/retro` runs it as
-Step 7.5 when `gh` is authenticated. Read-only, no paid work; it downloads the
+through `gh` and prints a Markdown table plus a CSV. Read-only, no paid work; it downloads the
 small verdict and flake artifacts, so a busy repository takes a few minutes
 (`--max-artifact-runs` caps that). Every line prints its counting rule, and a
 line whose input could not be read says `unavailable (<reason>)` rather than 0.
@@ -187,7 +186,7 @@ the Captain's Drive holds the longer history behind these numbers; from here on
 | Merging | `gstack-ship-queue` (`ready`, `land`, optional trains), `gh pr merge --match-head-commit` | nothing: the thread that wrote the change lands it |
 | Flaky pass | the rerun rule, `flake-records-a*` and `flake-ledger-*` artifacts, `test:health` | a scheduled thread |
 | Release | `release-cut`, `weekly-release.yml`, the `stable` channel | nothing |
-| Scorecard | `gstack-factory-scorecard`, `/retro` Step 7.5 | nothing (the CSV can be kept in the Captain's Drive) |
+| Scorecard | `gstack-factory-scorecard` | nothing (the CSV can be kept in the Captain's Drive) |
 | Memory | `reports/<code>.md` | the Drive scopes they live in |
 
 ## Where things live
@@ -201,4 +200,4 @@ the Captain's Drive holds the longer history behind these numbers; from here on
 | Pregate and lanes | `docs/pregate.md`, `bin/gstack-pregate` |
 | Flaky reruns and records | `docs/TESTING_INTERNALS.md#flaky-reruns`, `scripts/lib/paid-rerun.ts`, `scripts/lib/ci-history.ts` |
 | Stable release | `crew/docs/release-cut.md`, `docs/releases.md`, `crew/scripts/release-cut.ts`, `.github/workflows/weekly-release.yml` |
-| Scorecard | `bin/gstack-factory-scorecard`, `lib/factory-scorecard.ts`, `retro/SKILL.md.tmpl` Step 7.5, `test/factory-scorecard.test.ts` |
+| Scorecard | `bin/gstack-factory-scorecard`, `lib/factory-scorecard.ts`, `test/factory-scorecard.test.ts` |

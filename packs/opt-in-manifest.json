@@ -367,7 +367,7 @@
       "name": "landing-report",
       "dir": "landing-report",
       "pack": "release",
-      "description": "Read-only queue dashboard for workspace-aware ship. Use for: landing report, version queue, ship queue. (gstack)",
+      "description": "Shows who has claimed which version number: open pull requests, your other checkouts and tags, what collides, and which is free. Use for: landing... (gstack)",
       "path": "landing-report/SKILL.md",
       "template_path": "landing-report/SKILL.md.tmpl"
     },
@@ -455,7 +455,7 @@
       "name": "retro",
       "dir": "retro",
       "pack": "ops",
-      "description": "Weekly engineering retrospective. Use for: weekly retro, what did we ship. (gstack)",
+      "description": "Retrospective from the repository: what users got and still have, who did what, how it compares with the period before, and what to change. (gstack)",
       "path": "retro/SKILL.md",
       "template_path": "retro/SKILL.md.tmpl"
     },

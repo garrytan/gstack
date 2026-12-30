@@ -412,6 +412,6 @@ Another gstack session in a sibling Conductor workspace may be holding a lock on
 
 - `/health` — counts what `gbrain doctor` says in its 0-10 score. Without gbrain that area is "not checked" and doesn't lower the score.
 - `/gstack-upgrade` — keeps gstack itself up to date. Does NOT upgrade gbrain independently. gbrain installs at the latest HEAD by default; to refresh it, `git pull` in your gbrain clone (default `~/gbrain`) and re-run `/setup-gbrain`. Pin a specific commit with `gstack-gbrain-install --pinned-commit <sha>` if you need reproducibility. Installs below the minimum tested version are refused.
-- `/retro` — weekly retrospective pulls learnings and plans from your gbrain when memory sync is on, letting the retro reference cross-machine history.
+- `/retro` — saves each retro as a Markdown file, which goes into your gbrain when memory sync is on.
 
 Run `/setup-gbrain` and see what sticks.

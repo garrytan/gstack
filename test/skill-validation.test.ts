@@ -352,16 +352,6 @@ describe('Cross-skill path consistency', () => {
     expect(content).toContain('gstack-review-bots record --dir <bot-dir> --id <comment-id>');
     expect(content).toContain('review-bot-history.md');
   });
-
-  test('retro/SKILL.md reads the global review-bot and greptile histories (not per-project)', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'retro', 'SKILL.md'), 'utf-8');
-    expect(content).toContain('`REVIEW_BOT_HISTORY` / `GREPTILE_HISTORY: present`');
-    const metrics = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-retro-metrics'), 'utf-8');
-    expect(metrics).toContain('$_GH/greptile-history.md');
-    expect(metrics).toContain('$_GH/review-bot-history.md');
-    // Should NOT reference per-project path for reads
-    expect(content).not.toContain('$REMOTE_SLUG/greptile-history.md');
-  });
 });
 
 // --- Part 7: Greptile history format consistency (A3) ---
@@ -738,38 +728,6 @@ describe('ship step numbering', () => {
     expect(skill).toContain('### Step 4.6: Collect and merge findings');
     expect(skill).toContain('## Step 4.8: Outside voice');
     expect(skill).toContain('## Step 5.8: Record and report');
-  });
-});
-
-// --- Retro test health validation ---
-
-describe('Retro test health tracking', () => {
-  // The inline git pipelines moved into bin/gstack-retro-metrics (retro
-  // token-reduction wave); the skill interprets its labeled METRIC lines.
-  test('gstack-retro-metrics gathers the test health data', () => {
-    const script = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-retro-metrics'), 'utf-8');
-    expect(script).toContain('TEST_FILES_TOTAL');
-    expect(script).toContain('REGRESSION_TEST_COMMITS');
-    expect(script).toContain('TEST_FILES_CHANGED');
-    // The historical grep targets survive the script absorption.
-    expect(script).toContain('test(qa):');
-    expect(script).toContain('test(design):');
-    expect(script).toContain('git ls-files');
-  });
-
-  test('retro skill interprets the test-health metric lines', () => {
-    // Template source, not the generated render: the pin must hold across the
-    // regen boundary (the generated file follows the template at gen time).
-    const content = fs.readFileSync(path.join(ROOT, 'retro', 'SKILL.md.tmpl'), 'utf-8');
-    expect(content).toContain('TEST_FILES_TOTAL');
-    expect(content).toContain('REGRESSION_TEST_COMMITS');
-  });
-
-  test('retro JSON schema includes test_health field', () => {
-    const content = readSkillUnion('retro');
-    expect(content).toContain('test_health');
-    expect(content).toContain('total_test_files');
-    expect(content).toContain('regression_test_commits');
   });
 });
 
