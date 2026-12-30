@@ -119,7 +119,7 @@
       "name": "benchmark",
       "dir": "benchmark",
       "pack": "ops",
-      "description": "Web performance regression detection. Use for: web performance benchmark, check page speed. (gstack)",
+      "description": "Check web page speed against a baseline; --hunt finds slow code and proves each speedup. Use for: web performance benchmark, check page speed. (gstack)",
       "path": "benchmark/SKILL.md",
       "template_path": "benchmark/SKILL.md.tmpl"
     },

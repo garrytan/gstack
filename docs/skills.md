@@ -915,6 +915,8 @@ This is my **performance engineer mode**.
 
 It measures in your Aside browser — the page's own `performance` navigation and resource entries from a real load, not synthetic estimates. Each page runs five times and is reported as the median with its range (`--quick` is a single-run ballpark). Results persist so you can track trends across PRs.
 
+`/benchmark --hunt [path]` looks for slow code in a repository or folder instead, without a browser. It measures first, runs the original and each change in turns, checks that the results are the same, and ranks the changes that hold up by time saved and risk. A hunt can end with no wins. [How it works](../benchmark/sections/win-hunt.md).
+
 ```
 You:   /benchmark https://myapp.com
 
