@@ -143,7 +143,12 @@ _tmp_root="${_tmp_root%/}"
 
 # Best-effort mkdir; if it fails (read-only fs, permission denied), the caller
 # will discover that on their own write attempt. Don't fail the eval here.
-mkdir -p "$_tmp_root" 2>/dev/null || true
+# Asking for another root makes no folder: .gstack/tmp would land in the
+# person's project, next to the page they are about to publish.
+case "${1:-} ${2:-}" in
+  "--get GSTACK_STATE_ROOT"|"--get PLAN_ROOT") ;;
+  *) mkdir -p "$_tmp_root" 2>/dev/null || true ;;
+esac
 
 if [ "${1:-}" = "--get" ]; then
   case "${2:-}" in

@@ -203,6 +203,24 @@ describe('gstack-paths --get', () => {
     expect(assignRoundTrip({ TMPDIR: '/tmp/back\\slash/dir', HOME: '/h' }, 'TMP_ROOT').value).toBe('/tmp/back\\slash/dir');
   });
 
+  test('asking for another root leaves no .gstack/tmp in the folder it runs in; asking for TMP_ROOT makes it', () => {
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-paths-project-'));
+    try {
+      const get = (name: string) => spawnSync('bash', [BIN, '--get', name], {
+        cwd: project, env: { PATH: process.env.PATH, USERPROFILE: '', HOME: '/h' } as Record<string, string>, encoding: 'utf-8', timeout: 30_000,
+      });
+      if (process.platform === 'win32' && get('TMP_ROOT').stdout.trim() !== '.gstack/tmp') return; // Git Bash sets TMP itself
+      fs.rmSync(path.join(project, '.gstack'), { recursive: true, force: true });
+      expect(get('GSTACK_STATE_ROOT').status).toBe(0);
+      expect(get('PLAN_ROOT').status).toBe(0);
+      expect(fs.readdirSync(project)).toEqual([]);
+      expect(get('TMP_ROOT').stdout).toBe('.gstack/tmp\n');
+      expect(fs.statSync(path.join(project, '.gstack', 'tmp')).isDirectory()).toBe(true);
+    } finally {
+      fs.rmSync(project, { recursive: true, force: true });
+    }
+  });
+
   test('an unknown name is a usage error with empty stdout, so the caller guard fires', () => {
     const got = assignRoundTrip({ HOME: '/h' }, 'NOPE');
     expect(got.status).not.toBe(0);
