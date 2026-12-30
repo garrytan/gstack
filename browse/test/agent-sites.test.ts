@@ -45,6 +45,8 @@ describe('working on allowed sites', () => {
       const { pathname, port } = new URL(req.url);
       if (pathname === '/moved') return Response.redirect(`http://sub.localhost:${port}/second`, 302);
       if (pathname === '/second') return page('<p>second page</p>');
+      if (pathname === '/price') return page('<h1>shop title</h1><p id=price>42 EUR</p><div style="opacity:0"><p id=planted>made-up order</p></div><iframe src=/framed></iframe>');
+      if (pathname === '/framed') return page('<p id=note>framed note</p><div style="opacity:0"><p id=planted>made-up order</p></div>');
       return page('<p>first page</p><a id=next href=/moved>next</a><a id=window target=_blank href=/second>window</a>');
     },
   });
@@ -103,6 +105,31 @@ describe('working on allowed sites', () => {
       expect([command, (await run(token, command!, args, tab)).status]).toEqual([command, 200]);
     }
     expect((await run(token, 'network', [], tab)).text).toContain('/moved');
+  }, 30_000);
+
+  test('text with a selector reads that element, and nothing hidden, also inside a frame', async () => {
+    const tab = await openTab();
+    // What was hidden is named in a warning above the page's own text.
+    const read = async (...args: string[]) => {
+      const { status, text } = await run(token, 'text', args, tab);
+      return { status, text: text.split('BEGIN UNTRUSTED WEB CONTENT').at(-1)! };
+    };
+    await run(token, 'goto', [`${home}/price`], tab);
+    const price = await read('#price');
+    expect(price.text).toContain('42 EUR');
+    expect(price.text).not.toContain('shop title');
+    const missing = await read('#nope');
+    expect(missing.status).not.toBe(200);
+    expect(missing.text).toContain('Selector not found: #nope');
+    expect(missing.text).not.toContain('shop title');
+    expect(await read('#planted')).toMatchObject({ status: 200, text: expect.not.stringContaining('made-up order') });
+
+    expect((await run(token, 'frame', ['iframe'], tab)).status).toBe(200);
+    expect((await read('#note')).text).toContain('framed note');
+    expect((await read()).text).toContain('framed note');
+    for (const args of [[], ['#planted']]) {
+      expect(await read(...args)).toMatchObject({ status: 200, text: expect.not.stringContaining('made-up order') });
+    }
   }, 30_000);
 
   test('a new window belongs to the client that opened it', async () => {

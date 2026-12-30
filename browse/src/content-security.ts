@@ -11,7 +11,7 @@
  */
 
 import { randomBytes } from 'crypto';
-import type { Page, Frame } from 'playwright';
+import type { Page, Frame, ElementHandle } from 'playwright';
 import { DEFAULT_TEXT_EXCLUDE_SELECTOR, extractCleanText } from './clean-text';
 
 // ─── Datamarking (Layer 1) ──────────────────────────────────────
@@ -84,16 +84,36 @@ const ARIA_INJECTION_PATTERNS = [
  *   - same foreground/background color
  *   - clip/clip-path hiding
  *   - ARIA labels with injection patterns
+ *
+ * With `scope`, an element of `page`, it looks at that element, what is in it and
+ * everything around it, out through shadow roots. If something around it is hidden,
+ * or left out of the page text anyway, `scope` itself gets the mark.
  */
-export async function markHiddenElements(page: Page | Frame): Promise<string[]> {
-  return page.evaluate((ariaPatterns: string[]) => {
+export async function markHiddenElements(page: Page | Frame, scope?: ElementHandle<Element>): Promise<string[]> {
+  return page.evaluate(({ ariaPatterns, noise, scope }) => {
     const found: string[] = [];
-    const elements = document.querySelectorAll('body *');
+    const around = new Set<Element>();
+    if (scope) {
+      // Read from the prototype: on a form, an input named "parentNode" hides the form's own.
+      const parentNode = Object.getOwnPropertyDescriptor(Node.prototype, 'parentNode')!.get!;
+      const assignedSlot = Object.getOwnPropertyDescriptor(Element.prototype, 'assignedSlot')!.get!;
+      const outer = (el: Element): Element | null => {
+        const parent = assignedSlot.call(el) ?? parentNode.call(el);
+        return parent instanceof ShadowRoot ? parent.host : parent instanceof Element ? parent : null;
+      };
+      for (let el: Element | null = scope; el; el = outer(el)) {
+        if (el !== scope) around.add(el);
+        if (Element.prototype.matches.call(el, noise)) scope.setAttribute('data-gstack-hidden', 'true');
+      }
+    }
+    const elements = scope ? [...around, scope, ...scope.querySelectorAll('*')] : document.querySelectorAll('body *');
 
     for (const el of elements) {
+      if (el === document.body || el === document.documentElement) continue;
       if (el instanceof HTMLElement) {
         const style = window.getComputedStyle(el);
-        const text = el.textContent?.trim() || '';
+        const marked = around.has(el) ? scope! : el;
+        const text = el.textContent?.trim() || (around.has(el) && scope!.textContent?.trim()) || '';
         if (!text) continue; // skip empty elements
 
         let isHidden = false;
@@ -134,7 +154,7 @@ export async function markHiddenElements(page: Page | Frame): Promise<string[]> 
         }
 
         if (isHidden) {
-          el.setAttribute('data-gstack-hidden', 'true');
+          marked.setAttribute('data-gstack-hidden', 'true');
           found.push(`[${el.tagName.toLowerCase()}] ${reason}: "${text.slice(0, 60)}..."`);
         }
 
@@ -150,7 +170,7 @@ export async function markHiddenElements(page: Page | Frame): Promise<string[]> 
         if (labelText) {
           for (const pattern of ariaPatterns) {
             if (new RegExp(pattern, 'i').test(labelText)) {
-              el.setAttribute('data-gstack-hidden', 'true');
+              marked.setAttribute('data-gstack-hidden', 'true');
               found.push(`[${el.tagName.toLowerCase()}] ARIA injection: "${labelText.slice(0, 60)}..."`);
               break;
             }
@@ -160,7 +180,7 @@ export async function markHiddenElements(page: Page | Frame): Promise<string[]> 
     }
 
     return found;
-  }, ARIA_INJECTION_PATTERNS.map(p => p.source));
+  }, { ariaPatterns: ARIA_INJECTION_PATTERNS.map(p => p.source), noise: DEFAULT_TEXT_EXCLUDE_SELECTOR, scope });
 }
 
 const STRIPPED_TEXT_EXCLUDE_SELECTOR = `${DEFAULT_TEXT_EXCLUDE_SELECTOR}, [data-gstack-hidden]`;
@@ -169,20 +189,22 @@ const STRIPPED_TEXT_EXCLUDE_SELECTOR = `${DEFAULT_TEXT_EXCLUDE_SELECTOR}, [data-
  * Get clean text with hidden elements stripped (for `text` command).
  * Reads rendered live page text without mutating the DOM, excluding noise and marked hidden elements.
  */
-export async function getCleanTextWithStripping(page: Page | Frame): Promise<string> {
-  return extractCleanText(page, STRIPPED_TEXT_EXCLUDE_SELECTOR);
+export async function getCleanTextWithStripping(page: Page | Frame, scope?: ElementHandle<Element>): Promise<string> {
+  if (await scope?.evaluate(el => el.hasAttribute('data-gstack-hidden'))) return '';
+  return extractCleanText(page, STRIPPED_TEXT_EXCLUDE_SELECTOR, scope);
 }
 
 /**
  * Clean up data-gstack-hidden attributes from the page.
  * Should be called after extraction is complete.
  */
-export async function cleanupHiddenMarkers(page: Page | Frame): Promise<void> {
-  await page.evaluate(() => {
-    document.querySelectorAll('[data-gstack-hidden]').forEach(el => {
+export async function cleanupHiddenMarkers(page: Page | Frame, scope?: ElementHandle<Element>): Promise<void> {
+  await page.evaluate((scope) => {
+    scope?.removeAttribute('data-gstack-hidden');
+    (scope ?? document).querySelectorAll('[data-gstack-hidden]').forEach(el => {
       el.removeAttribute('data-gstack-hidden');
     });
-  });
+  }, scope);
 }
 
 // ─── Content Envelope (wrapping) ────────────────────────────────

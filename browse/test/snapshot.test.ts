@@ -635,6 +635,17 @@ describe('Cursor-interactive', () => {
     }
   });
 
+  test('snapshot -i lists a clickable form whose inputs are named like DOM properties', async () => {
+    await bm.getPage().setContent(
+      '<form onclick="1"><input name="children"><input name="tagName"><input name="innerText"><span onclick="1">2 adults</span></form>',
+    );
+    const result = await handleMetaCommand('snapshot', ['-i'], bm, shutdown);
+    expect(result).toMatch(/@c1 \[onclick\] "2 adults"/);
+    const ref = result.match(/(@c2) \[onclick\] "2 adults"/)![1]!;
+    expect(await handleReadCommand('attrs', [ref], bm)).toContain('onclick');
+    expect(await handleReadCommand('text', [ref], bm)).toBe('2 adults');
+  });
+
   test('snapshot -C on page with no cursor elements', async () => {
     await handleWriteCommand('goto', [baseUrl + '/empty.html'], bm);
     const result = await handleMetaCommand('snapshot', ['-C'], bm, shutdown);
