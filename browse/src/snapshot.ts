@@ -448,6 +448,13 @@ export async function handleSnapshot(
           'A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'SUMMARY', 'DETAILS',
         ]);
 
+        // Read from the prototype: on a form, an input named "children" hides the form's own.
+        const getter = (proto: object, name: string) => Object.getOwnPropertyDescriptor(proto, name)!.get!;
+        const childrenOf = getter(Element.prototype, 'children');
+        const parentOf = getter(Node.prototype, 'parentElement');
+        const tagOf = getter(Element.prototype, 'tagName');
+        const innerTextOf = getter(HTMLElement.prototype, 'innerText');
+
         const results: Array<{ selector: string; text: string; reason: string }> = [];
         const seen = new Set<Element>();
         const allElements: Element[] = [];
@@ -481,7 +488,7 @@ export async function handleSnapshot(
               found = true;
               break;
             }
-            node = node.parentElement;
+            node = parentOf.call(node);
           }
           for (const seenNode of walked) floating.set(seenNode, found);
           return found;
@@ -493,7 +500,7 @@ export async function handleSnapshot(
           if (!indexes) {
             indexes = new Map();
             let position = 0;
-            for (const sibling of parent.children) indexes.set(sibling, ++position);
+            for (const sibling of childrenOf.call(parent)) indexes.set(sibling, ++position);
             childIndexes.set(parent, indexes);
           }
           return indexes.get(child) ?? 0;
@@ -508,9 +515,9 @@ export async function handleSnapshot(
           while (node && node !== document.documentElement) {
             const known = paths.get(node);
             if (known !== undefined) { path = known; break; }
-            const parent: Element | null = node.parentElement;
+            const parent: Element | null = parentOf.call(node);
             if (!parent) break;
-            pending.push({ node, step: `${node.tagName.toLowerCase()}:nth-child(${childIndex(parent, node)})` });
+            pending.push({ node, step: `${tagOf.call(node).toLowerCase()}:nth-child(${childIndex(parent, node)})` });
             node = parent;
           }
           for (let i = pending.length - 1; i >= 0; i--) {
@@ -522,9 +529,9 @@ export async function handleSnapshot(
 
         for (const el of allElements) {
           // Skip standard interactive elements (already in ARIA tree)
-          if (STANDARD_INTERACTIVE.has(el.tagName)) continue;
+          if (STANDARD_INTERACTIVE.has(tagOf.call(el))) continue;
           // Skip hidden elements
-          if (!(el as HTMLElement).offsetParent && el.tagName !== 'BODY') continue;
+          if (!(el as HTMLElement).offsetParent && tagOf.call(el) !== 'BODY') continue;
 
           const style = getComputedStyle(el);
           const hasCursorPointer = style.cursor === 'pointer';
@@ -554,7 +561,7 @@ export async function handleSnapshot(
 
           const selector = cssPath(el);
 
-          const text = (el as HTMLElement).innerText?.trim().slice(0, 80) || el.tagName.toLowerCase();
+          const text = (el instanceof HTMLElement && innerTextOf.call(el).trim().slice(0, 80)) || tagOf.call(el).toLowerCase();
           const reasons: string[] = [];
           if (inFloating) reasons.push('popover-child');
           if (hasCursorPointer) reasons.push('cursor:pointer');

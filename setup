@@ -7256,7 +7256,7 @@ _macos_spotlight_hint() {
   case "$threshold" in ''|*[!0-9]*) threshold=50000 ;; esac
   case "$per_dir_timeout" in ''|*[!0-9]*|0) per_dir_timeout=1 ;; esac
   case "$budget" in ''|*[!0-9]*|0) budget=3 ;; esac
-  for rel in .capy .gstack .gskills .bun .cache .npm .nvm .rustup .cargo .claude .codex Library/Developer __STATE_ROOT__; do
+  for rel in .capy .gstack .gskills .bun .cache .npm .nvm .rustup .cargo .claude .codex Library/Developer/Xcode/DerivedData Library/Developer/CoreSimulator __STATE_ROOT__; do
     if [ "$rel" = "__STATE_ROOT__" ]; then
       dir="$state_root"
     else

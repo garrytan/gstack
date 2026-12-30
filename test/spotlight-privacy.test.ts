@@ -16,6 +16,7 @@ import { bunIsolationArgs } from '../lib/bun-isolation';
 import {
   CLI_BIN_PATH,
   DEFAULT_SPOTLIGHT_PLIST,
+  HOME_NOISE_DIRS,
   MDFIND_COUNT_QUERY,
   buildRevertCommand,
   checkProtectedPath,
@@ -300,6 +301,13 @@ describe('Spotlight hygiene static contracts', () => {
     expect(hintFn).toContain('bin/gstack-spotlight-privacy --dry-run');
   });
 
+  test('gstack-doctor and setup count the same home folders the exclusion list offers', () => {
+    for (const p of [DOCTOR_PATH, SETUP_PATH]) {
+      const loop = /for rel in (.+) __STATE_ROOT__; do/.exec(fs.readFileSync(p, 'utf8'));
+      expect(loop?.[1]?.split(' '), p).toEqual([...HOME_NOISE_DIRS]);
+    }
+  });
+
   test('bin/gstack-spotlight-privacy carries isolated bun shebang', () => {
     const firstLine = fs.readFileSync(BIN_PATH, 'utf8').split('\n')[0];
     expect(firstLine).toBe('#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null');
@@ -435,6 +443,40 @@ describe('bin/gstack-spotlight-privacy CLI', () => {
     const mdfindCalls = fs.readFileSync(mock.mdfindLog, 'utf8');
     expect(mdfindCalls).toContain(MDFIND_COUNT_QUERY);
     expect(mdfindCalls).not.toContain(FORBIDDEN_MDFIND_QUERY);
+  });
+
+  test('excludes Xcode build output and simulators but leaves Xcode/Archives searchable', () => {
+    const mock = makeMockEnv();
+    const developer = path.join(fs.realpathSync(mock.home), 'Library', 'Developer');
+    const noise = [path.join(developer, 'CoreSimulator'), path.join(developer, 'Xcode', 'DerivedData')];
+    for (const d of [...noise, path.join(developer, 'Xcode', 'Archives')]) fs.mkdirSync(d, { recursive: true });
+
+    const r = runCli(['--apply', '--json'], mock);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    const inDeveloper = readMockPlist(mock.plistPath).Exclusions!.filter((e) => `${e}/`.startsWith(`${developer}/`));
+    expect(inDeveloper.sort()).toEqual(noise);
+    expect(JSON.parse(r.stdout).note).toBeNull();
+  });
+
+  test('a Mac that already excludes ~/Library/Developer whole is asked for nothing more and told how to undo it', () => {
+    const mock = makeMockEnv();
+    const developer = path.join(fs.realpathSync(mock.home), 'Library', 'Developer');
+    for (const d of ['CoreSimulator', 'Xcode/DerivedData', 'Xcode/Archives']) fs.mkdirSync(path.join(developer, d), { recursive: true });
+    const exclusions = [`/System/Volumes/Data${developer}`];
+    fs.writeFileSync(mock.plistPath, JSON.stringify({ Exclusions: exclusions }));
+
+    const report = JSON.parse(runCli(['--dry-run', '--json'], mock).stdout);
+    expect(report.toAdd.filter((p: string) => p.startsWith(developer))).toEqual([]);
+    expect(report.note).toContain(developer);
+
+    for (const mode of ['--dry-run', '--apply']) {
+      const r = runCli([mode], mock);
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      const notes = r.stdout.split('\n').filter((l) => l.startsWith('Note: '));
+      expect(notes, mode).toEqual([report.note]);
+      expect(notes[0]).toContain('System Settings');
+    }
+    expect(readMockPlist(mock.plistPath).Exclusions!.filter((e) => e.includes('/Library/Developer'))).toEqual(exclusions);
   });
 
   test('--dry-run still succeeds when plist is unreadable without sudo', () => {
