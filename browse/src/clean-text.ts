@@ -1,4 +1,4 @@
-import type { Page, Frame } from 'playwright';
+import type { Page, Frame, ElementHandle } from 'playwright';
 import { stripLoneSurrogates } from './sanitize';
 
 export const DEFAULT_TEXT_EXCLUDE_SELECTOR = 'script, style, noscript, svg';
@@ -19,14 +19,23 @@ export const DEFAULT_TEXT_EXCLUDE_SELECTOR = 'script, style, noscript, svg';
  * Strictly read-only: never fires custom-element `style` observers, never
  * triggers CSS `:has([style])` rules, never rewrites inline `style`
  * attributes, and never shifts viewport scroll position.
+ *
+ * With `scope`, an element of `page`, it reads that element instead of the body.
+ * An element that isn't rendered has no visible text, so it gives ''.
  */
 export async function extractCleanText(
   page: Page | Frame,
   excludeSelector: string = DEFAULT_TEXT_EXCLUDE_SELECTOR,
+  scope?: ElementHandle<Element>,
 ): Promise<string> {
-  const raw = await page.evaluate((selector: string) => {
-    const body = document.body;
+  const raw = await page.evaluate(({ selector, scope }) => {
+    const body = (scope ?? document.body) as HTMLElement | null;
     if (!body) return '';
+    if (!body.isConnected) throw new Error('The element left the page while it was being read. Try again.');
+
+    // Read from the prototype: on a form, an input named "parentElement" hides the form's own.
+    const parentElement = Object.getOwnPropertyDescriptor(Node.prototype, 'parentElement')!.get!;
+    const parentOf = (el: Element): Element | null => parentElement.call(el);
 
     const normalize = (text: string): string =>
       text
@@ -40,11 +49,17 @@ export async function extractCleanText(
     // CSS hiding on descendants. Nothing in an unrendered body is visible.
     const html = document.documentElement;
     if (!html || html.getClientRects().length === 0) return '';
-    for (let cur: Element | null = body; cur; cur = cur.parentElement) {
+    for (let cur: Element | null = body; cur; cur = parentOf(cur)) {
       const curStyle = window.getComputedStyle(cur);
       if (curStyle.display === 'none' || curStyle.contentVisibility === 'hidden') {
         return '';
       }
+    }
+    if (scope) {
+      // An <option> or a `display: contents` element has no box of its own; the one around it decides.
+      let box: Element | null = scope instanceof HTMLOptionElement ? scope.closest('select') ?? scope : scope;
+      while (box && window.getComputedStyle(box).display === 'contents') box = box.assignedSlot ?? parentOf(box);
+      if (box && !box.checkVisibility()) return '';
     }
 
     const HTML_NS = 'http://www.w3.org/1999/xhtml';
@@ -73,8 +88,9 @@ export async function extractCleanText(
     }
 
     // Fast path: no text-bearing rendered excluded elements exist in body.
-    if (!hasExcludedDescendant.has(body)) {
-      return normalize(body.innerText ?? '');
+    // An SVG element has no innerText, so it takes the walk below.
+    if (!hasExcludedDescendant.has(body) && typeof body.innerText === 'string') {
+      return normalize(body.innerText);
     }
 
     const BLOCK_DISPLAYS = new Set([
@@ -128,7 +144,7 @@ export async function extractCleanText(
     };
 
     const getLang = (el: Element): string => {
-      for (let cur: Element | null = el; cur; cur = cur.parentElement) {
+      for (let cur: Element | null = el; cur; cur = parentOf(cur)) {
         const lang = cur.getAttribute('lang') || cur.getAttributeNS(XML_NS, 'lang');
         if (lang && lang.trim()) return lang.trim();
       }
@@ -530,7 +546,7 @@ export async function extractCleanText(
     flushInlineRun(run, outParts);
 
     return normalize(outParts.join(''));
-  }, excludeSelector);
+  }, { selector: excludeSelector, scope });
 
   return stripLoneSurrogates(raw);
 }

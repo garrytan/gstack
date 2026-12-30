@@ -18,7 +18,7 @@ import { runInRequestTab } from './session-tabs';
 import { runOnSites } from './site-guard';
 import { keepFilePrivate, keepStateDirPrivate } from './agent-sites';
 import { panelKeyFile, panelPort, rememberPanelPort } from './panel-key';
-import { handleReadCommand, hasOutArg } from './read-commands';
+import { handleReadCommand, hasOutArg, textSource } from './read-commands';
 import { handleWriteCommand } from './write-commands';
 import { handleMetaCommand } from './meta-commands';
 import { hasActivePicker } from './cookie-picker-routes';
@@ -1139,9 +1139,10 @@ async function handleCommandInternalImpl(
       // WARNINGS on the outgoing envelope so the model can see what it
       // would have otherwise trusted silently.
       if (isScoped && DOM_CONTENT_COMMANDS.has(command)) {
-        const page = session.getPage();
+        // Find the element before marking: one added while the lookup waits would go unmarked.
+        const { target, scope } = command === 'text' ? await textSource(session, args[0]) : { target: session.getPage(), scope: undefined };
         try {
-          const strippedDescs = await markHiddenElements(page);
+          const strippedDescs = await markHiddenElements(target, scope);
           if (strippedDescs.length > 0) {
             console.warn(`[browse] Content security: ${strippedDescs.length} hidden elements flagged on ${command} for ${tokenInfo.clientId}`);
             hiddenContentWarnings = strippedDescs.slice(0, 8).map(d =>
@@ -1152,13 +1153,13 @@ async function handleCommandInternalImpl(
             }
           }
           if (command === 'text') {
-            const target = session.getActiveFrameOrPage();
-            result = await getCleanTextWithStripping(target);
+            result = await getCleanTextWithStripping(target, scope);
           } else {
             result = await handleReadCommand(command, args, session, browserManager);
           }
         } finally {
-          await cleanupHiddenMarkers(page);
+          await cleanupHiddenMarkers(target, scope);
+          await scope?.dispose();
         }
       } else {
         result = await handleReadCommand(command, args, session, browserManager);

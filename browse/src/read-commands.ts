@@ -8,7 +8,7 @@
 import type { TabSession } from './tab-session';
 import type { BrowserManager } from './browser-manager';
 import { consoleBuffer, networkBuffer, dialogBuffer, formatNetworkEntryLine } from './buffers';
-import type { Page, Frame } from 'playwright';
+import type { Page, Frame, ElementHandle } from 'playwright';
 import * as fs from 'fs';
 import * as path from 'path';
 import { TEMP_DIR } from './platform';
@@ -266,8 +266,19 @@ export function writeEvalResult(outPath: string, str: string, opts: { raw: boole
  * Extract clean text from a page (strips script/style/noscript/svg).
  * Exported for DRY reuse in meta-commands (diff).
  */
-export async function getCleanText(page: Page | Frame): Promise<string> {
-  return extractCleanText(page);
+export async function getCleanText(page: Page | Frame, scope?: ElementHandle<Element>): Promise<string> {
+  return extractCleanText(page, undefined, scope);
+}
+
+/** What `text [selector|@ref]` reads: the page or chosen frame, or one element and the frame it is in. */
+export async function textSource(session: TabSession, selector?: string): Promise<{ target: Page | Frame; scope?: ElementHandle<Element> }> {
+  const target = session.getActiveFrameOrPage();
+  if (!selector) return { target };
+  const resolved = await session.resolveRef(selector);
+  const locator = 'locator' in resolved ? resolved.locator : target.locator(resolved.selector);
+  if (await locator.count() === 0) throw new Error(`Selector not found: ${selector}`);
+  const scope = await locator.elementHandle({ timeout: 5000 }) as ElementHandle<Element>;
+  return { target: await scope.ownerFrame() ?? target, scope };
 }
 
 /**
@@ -361,7 +372,12 @@ export async function handleReadCommand(
 
   switch (command) {
     case 'text': {
-      return getCleanText(target);
+      const source = await textSource(session, args[0]);
+      try {
+        return await getCleanText(source.target, source.scope);
+      } finally {
+        await source.scope?.dispose();
+      }
     }
 
     case 'html': {

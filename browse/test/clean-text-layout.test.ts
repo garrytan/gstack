@@ -14,8 +14,9 @@ import * as http from 'http';
 import * as os from 'os';
 import * as path from 'path';
 import { BrowserManager } from '../src/browser-manager';
-import { getCleanText, handleReadCommand } from '../src/read-commands';
+import { getCleanText, handleReadCommand, textSource } from '../src/read-commands';
 import { handleMetaCommand } from '../src/meta-commands';
+import { handleSnapshot } from '../src/snapshot';
 import {
   cleanupHiddenMarkers,
   getCleanTextWithStripping,
@@ -120,6 +121,78 @@ describe('clean text layout preservation', () => {
     );
     const out = await handleReadCommand('text', [], bm.getActiveSession(), bm);
     expect(out).toBe('Hello world\nSecond line');
+  });
+
+  const textOf = (selector: string) => handleReadCommand('text', [selector], bm.getActiveSession(), bm);
+
+  test('text <selector|@ref> reads only that element', async () => {
+    await bm.getPage().setContent(
+      '<h1>Title</h1><div id="card">Total<br>42 EUR<style>.x{}</style></div>' +
+      '<button>Buy now</button>' +
+      '<select><option>One</option><option id="chosen" selected>Two</option></select>' +
+      '<svg width="99" height="20"><text id="label" y="9">Sales <tspan>7</tspan></text></svg>' +
+      '<div style="display:contents" id="contents">con<b>tents</b></div>' +
+      '<div style="display:none"><p id="unrendered">not on screen</p></div>',
+    );
+    expect(await textOf('#card')).toBe('Total\n42 EUR');
+    expect(await textOf('#chosen')).toBe('Two');
+    expect(await textOf('#label')).toBe('Sales 7');
+    expect(await textOf('#contents')).toBe('contents');
+    expect(await textOf('#unrendered')).toBe('');
+
+    const snapshot = await handleSnapshot(['-i'], bm.getActiveSession());
+    expect(await textOf(snapshot.match(/(@e\d+) \[button\] "Buy now"/)![1]!)).toBe('Buy now');
+  });
+
+  test('text <selector> fails at once when nothing matches, and when several elements do', async () => {
+    await bm.getPage().setContent('<h1>Title</h1><p>one</p><p>two</p>');
+    const start = Date.now();
+    await expect(textOf('#nope')).rejects.toThrow('Selector not found: #nope');
+    expect(Date.now() - start).toBeLessThan(2_000);
+    await expect(textOf('p')).rejects.toThrow('strict mode violation');
+  });
+
+  test('text <selector> is not confused by inputs named like DOM properties', async () => {
+    await bm.getPage().setContent(
+      '<form id="form"><input name="parentElement"><input name="parentNode"><input name="children"><input name="matches">' +
+      '<p id="x">hello</p><svg style="display:inline"><text>noise</text></svg></form>',
+    );
+    expect(await textOf('#x')).toBe('hello');
+    expect(await textOf('#form')).toBe('hello');
+    expect(await strippedTextOf('#x')).toBe('hello');
+  });
+
+  const strippedTextOf = async (selector: string): Promise<string> => {
+    const { target, scope } = await textSource(bm.getActiveSession(), selector);
+    try {
+      await markHiddenElements(target, scope);
+      return await getCleanTextWithStripping(target, scope);
+    } finally {
+      await cleanupHiddenMarkers(target, scope);
+    }
+  };
+
+  test('text <selector> with stripping leaves out text hidden in or around the element', async () => {
+    const page = bm.getPage();
+    await page.setContent(
+      '<div id="card">42 EUR <b style="opacity:0">planted</b></div>' +
+      '<div style="opacity:0"><p id="inside">planted</p></div>' +
+      '<svg width="99" height="20"><text id="label" y="9" opacity="0">planted</text></svg>' +
+      '<x-open id="host"><p id="slotted">planted</p></x-open><x-faded id="faded" style="opacity:0"></x-faded>',
+    );
+    await page.evaluate(() => {
+      document.querySelector('#host')!.attachShadow({ mode: 'open' }).innerHTML =
+        '<p id="shown">shown <b style="opacity:0">planted</b></p>' +
+        '<div style="font-size:0"><p id="tiny">planted</p></div>' +
+        '<div style="opacity:0"><slot></slot></div>';
+      document.querySelector('#faded')!.attachShadow({ mode: 'open' }).innerHTML = '<p id="in-faded">planted</p>';
+    });
+    expect(await strippedTextOf('#card')).toBe('42 EUR');
+    expect(await strippedTextOf('#shown')).toBe('shown');
+    for (const selector of ['#inside', '#label', '#slotted', '#tiny', '#in-faded']) {
+      expect([selector, await strippedTextOf(selector)]).toEqual([selector, '']);
+    }
+    expect(await page.locator('[data-gstack-hidden]').count()).toBe(0);
   });
 
   test('diff produces line-level diffs on minified HTML pages', async () => {
