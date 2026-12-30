@@ -81,8 +81,8 @@ describe('review checklists (plan B4)', () => {
     const checklist = read('plan-design-review', 'sections', 'checklist.md');
     const bogus = checklist.replace('| What already exists | "What already exists" section | ui |', '| What already exists | Diagrams of the moon | ui |');
     expect(checkObligationMap(bogus, deep)).toEqual(['row "What already exists" names a heading that does not exist: Diagrams of the moon', 'required output not in the checklist table: "What already exists" section']);
-    const dropped = checklist.replace(/\| TODOS.md updates \|.*\n/, '');
-    expect(checkObligationMap(dropped, deep)).toEqual(['required output not in the checklist table: TODOS.md updates']);
+    const dropped = checklist.replace(/\| NOT in scope \|.*\n/, '');
+    expect(checkObligationMap(dropped, deep)).toEqual(['required output not in the checklist table: "NOT in scope" section']);
     const badScope = checklist.replace('| What already exists | "What already exists" section | ui |', '| What already exists | "What already exists" section | moon |');
     expect(checkObligationMap(badScope, deep)[0]).toContain('outside');
   });
