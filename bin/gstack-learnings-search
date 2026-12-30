@@ -121,12 +121,9 @@ command -v bun >/dev/null 2>&1 || {
 }
 
 emit_tagged_file() {
-  local tag="$1"
-  local file="$2"
-  local line
-  while IFS= read -r line || [ -n "$line" ]; do
-    [ -n "$line" ] && printf '%s\t%s\n' "$tag" "$line"
-  done < "$file"
+  # NUL bytes (a crash can leave them) are dropped so the row still parses;
+  # awk ends the last row even when the file has no final newline.
+  LC_ALL=C tr -d '\000' < "$2" | LC_ALL=C awk -v tag="$1" '$0 != "" { print tag "\t" $0 }'
 }
 
 # Process all files through bun for JSON parsing, decay, dedup, filtering
