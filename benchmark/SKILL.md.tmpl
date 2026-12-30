@@ -3,18 +3,16 @@ name: benchmark
 preamble-tier: 1
 version: 1.0.0
 description: |
-  Check web page speed against a baseline; --hunt finds slow code and proves each speedup.
-  Covers page load times, Core Web Vitals and resource sizes, and tracks trends over time.
-  Use when: "web performance benchmark", "page speed", "lighthouse", "web vitals",
-  "bundle size", "load time", "find slow code to speed up". Not for AI model, agent eval or business
-  benchmarks; use /benchmark-models for cross-model skill comparisons. (gstack)
+  Check web page speed, or find slow code and prove each speedup (--hunt).
+  Use when: "web performance benchmark", "page speed", "core web vitals", "load time",
+  "find slow code to speed up". To compare AI models, use /benchmark-models. (gstack)
 voice-triggers:
   - "speed test"
   - "check performance"
 triggers:
   - web performance benchmark
-  - check page speed
   - detect page performance regression
+  - check page speed
 allowed-tools:
   - Bash
   - Read
