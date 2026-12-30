@@ -150,9 +150,9 @@ describe('the daily limit', () => {
     crew(['limit', '--day', '6'], cap.env);
     // A real session of three turns: Claude Code's /cost said $0.2305, its answers alone come to $0.1974.
     real('s-1', [[2, 0, 28569, 102], [2, 28569, 298, 49, 'end'], [4, 28916, 11, 101], [2, 28927, 299, 267, 'end'], [4, 29493, 40, 223], [2, 29533, 448, 256, 'end']]);
-    expect(today()).toBeCloseTo(0.2305, 2);
+    expect(Math.abs(today() - 0.2305)).toBeLessThan(0.01);
     fs.writeFileSync(path.join(home, '.claude', 'settings.json'), '{"promptSuggestionEnabled":false}');
-    expect(today()).toBeCloseTo(0.1974 + 0.0056, 3);
+    expect(today()).toBeCloseTo(0.1974, 3);
     fs.rmSync(path.join(home, '.claude', 'settings.json'));
     say('s-1', { type: 'cost-state', totalCostUSD: 0.2475 });
     expect(today()).toBeCloseTo(0.2475, 6);

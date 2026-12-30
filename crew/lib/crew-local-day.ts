@@ -69,11 +69,10 @@ const TURNS_KEPT_BACK = 2;
 const USUAL_ANSWER = { fresh: 2_200, output: 675 };
 
 /**
- * Calls Claude Code makes for itself and leaves out of its session file: a title for the session, a guess at the
- * owner's next message after each turn, and the summary when it compacts. The sizes are what they really sent; with
- * them this count came within 2 cents of Claude Code's own /cost in 7 sessions of 13 to 57 cents.
+ * Calls Claude Code makes for itself and leaves out of its session file: a guess at the owner's next message after
+ * each turn, and the summary when it compacts. A guess reads the whole conversation from the cache; the sizes are
+ * what it really sent.
  */
-const TITLE = { input_tokens: 1_300, output_tokens: 20 };
 const guess = (usage: Record<string, number>) => ({
   input_tokens: 540, output_tokens: 15, cache_creation_input_tokens: usage.output_tokens ?? 0,
   cache_read_input_tokens: (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0),
@@ -92,7 +91,7 @@ function claudeCost(sessions: CaptainSession[], from: Date, env: NodeJS.ProcessE
       const start = Math.max(Date.parse(since), from.getTime());
       const whole = new SpendTracker('claude'), counted = new SpendTracker('claude');
       let unseenWhole = 0, unseenCounted = 0;
-      const unseen = (usage: Record<string, number>, model: string, counts: boolean) => {
+      const unseen = (usage: Record<string, number>, model: string | undefined, counts: boolean) => {
         const usd = priceClaudeUsage(usage, model) ?? 0;
         unseenWhole += usd;
         if (counts) unseenCounted += usd;
@@ -101,7 +100,8 @@ function claudeCost(sessions: CaptainSession[], from: Date, env: NodeJS.ProcessE
       for (const file of [...under(path.join(project, id, 'subagents')), main]) {
         if (!file.endsWith('.jsonl') || !fs.existsSync(file)) continue;
         const seen = new Set<string>();
-        let at = 0, model = '';
+        let at = 0;
+        let model: string | undefined;
         // The answer that ran the Captain's first command is older than that command.
         let running: string[] = [];
         const settleRunning = () => { for (const line of running) counted.ingestLine(line); running = []; };
@@ -128,7 +128,6 @@ function claudeCost(sessions: CaptainSession[], from: Date, env: NodeJS.ProcessE
           if (at >= start) counted.ingestLine(line);
           else if (row.message.content?.some?.((block: { type: string }) => block.type === 'tool_use')) running.push(line);
           if (file !== main) continue;
-          if (seen.size === 0) unseen(TITLE, model, at >= start || running.length > 0);
           if (guesses && row.message.stop_reason === 'end_turn' && !seen.has(row.message.id)) unseen(guess(usage), model, at >= start);
           seen.add(row.message.id);
           if (at < Math.max(start, cost.at)) continue;
