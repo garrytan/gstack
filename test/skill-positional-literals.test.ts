@@ -21,7 +21,6 @@ const literals = {
   checksum: `actual_sha=$(sha256sum < "$tmpfile" | awk '{print $(1)}')`,
   snoozeVersion: `_SNOOZED_VER=$(awk '{print $(1)}' "$_SNOOZE_FILE")`,
   snoozeLevel: `_CUR_LEVEL=$(awk '{print $(2)}' "$_SNOOZE_FILE")`,
-  capture: `printf 'ERROR:typecheck CAPTURE:%s\\n' "\${1}" >&2`,
   title: '# Bash-side title sanitize. Pass the raw title via TITLE_RAW when running this block.',
   cost: '- A) Enable judge (adds about USD 0.05). Completeness: 10/10.',
 };
@@ -60,7 +59,6 @@ for (const host of ['claude', 'codex'] as const) for (const args of [[], tenArgu
       checksum: setup.match(/actual_sha=\$\(sha256sum[^\n]+/)![0],
       snoozeVersion: skill(host, 'gstack-upgrade').match(/_SNOOZED_VER=\$[^\n]+/)![0],
       snoozeLevel: skill(host, 'gstack-upgrade').match(/_CUR_LEVEL=\$\(awk[^\n]+/)![0],
-      capture: skill(host, 'health').match(/printf 'ERROR:typecheck[^\n]+/)![0],
       title: skill(host, 'context-save').match(/# Bash-side title sanitize\.[^\n]+/)![0],
       cost: skill(host, 'benchmark-models').match(/- A\) Enable judge[^\n]+/)![0],
     };
@@ -103,12 +101,6 @@ for (const host of ['claude', 'codex'] as const) for (const args of [[], tenArgu
     for (const name of ['gstack-paths', 'gstack-state-root.sh']) writeFileSync(join(bin, name), readFileSync(join(import.meta.dir, '../bin', name)), { mode: 0o755 });
     expect(run(apply(block).replace('{line}', 'UPGRADE_AVAILABLE 1.0.0 1.0.1'), { GSTACK_STATE_ROOT: join(root, '.gstack'), GSTACK_BIN: bin, GSTACK_ROOT: dirname(bin) }).status).toBe(0);
     expect(readFileSync(join(root, '.gstack/update-snoozed'), 'utf8')).toMatch(/^1\.0\.1 2 \d+\n$/);
-  });
-  test(`${label}: health error preserves its diagnostic argument`, () => {
-    const helper = skill(host, 'health').match(/health_capture_error\(\) \{[\s\S]*?\n  \}/)![0];
-    const result = run(apply(helper) + '\nhealth_capture_error log_creation');
-    expect(result.status).toBe(125);
-    expect(result.stderr).toBe('ERROR:typecheck CAPTURE:log_creation\n');
   });
 }
 

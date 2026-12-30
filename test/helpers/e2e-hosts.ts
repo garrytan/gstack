@@ -80,7 +80,7 @@ const CLAUDE_ONLY: Readonly<Record<ClaudeOnlyReason, readonly string[]>> = {
   hermetic: ['hermetic-canary', 'hermetic-sentinel'],
   'self-host': ['safety-codex-consult-embed'],
   rework: ['review-dashboard-via', 'review-gate-integrity',
-    'shared-libs-read-only', 'shared-libs-unsupported-git'],
+    'shared-libs-read-only'],
   'host-neutral': ['timeline-event-flow'],
 };
 

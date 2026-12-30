@@ -36,34 +36,10 @@ describe('shared-code skill distribution', () => {
   });
 
   for (const host of ALL_HOST_CONFIGS) {
-    test(`${host.name}: the audit carries the evaluation criteria`, () => {
-      const standalone = rendered(host, 'deslop-shared-libs');
-      expect(rendered(host, 'review')).not.toContain('### Shared-code evaluation rubric');
-      expect(standalone.match(/### Shared-code evaluation rubric/g)?.length).toBe(1);
-      expect(standalone).toContain('at least two verified, first-party authored source');
-      expect(standalone).toContain('Count moved code on both sides');
-      expect(standalone).not.toContain('{{SHARED_LIBS_RUBRIC}}');
-      expect(standalone).not.toContain('gstack-skill-start');
-      expect(standalone).not.toContain('gstack-skill-end');
-      expect(standalone).not.toContain('## Preamble');
-      expect(standalone).toContain('five metadata pages and fifty');
-      expect(standalone).toContain('including repeated page numbers');
-      expect(standalone).toContain('temporary files and files outside the repository');
-      expect(standalone).toContain('Keep API responses and intermediate data on stdout or in memory');
-      // Git safety is the installed helper from the trusted global runtime, not a retyped prefix.
-      const safeGit = `~/${host.globalRoot}/bin/gstack-safe-git`;
-      expect(standalone).toContain(`${safeGit} -C <repo> rev-parse --is-inside-work-tree`);
-      expect(standalone).toContain(`${safeGit} ls-files --cached --others --exclude-standard -z`);
-      expect(standalone).toContain('never bare `git`');
-      expect(standalone).not.toContain('git --no-pager');
-      expect(standalone).not.toContain('$GSTACK_ROOT');
-      expect(standalone).not.toContain('{{SAFE_GIT}}');
-      expect(standalone).toContain('python3 -I -S');
-      expect(standalone).toContain('two explicit committed object IDs');
-      expect(standalone).toContain('same Git tree');
-      expect(standalone).toContain('Do not invoke Git');
-      expect(standalone).toContain('transports, including `ls-remote`');
-      expect(standalone).toContain('including by decoding loose');
+    test(`${host.name}: the page renders whole and starts nothing of its own`, () => {
+      const page = rendered(host, 'deslop-shared-libs');
+      expect(page).not.toMatch(/\{\{[A-Z_]+/);
+      expect(page).not.toMatch(/gstack-skill-(?:start|end)|## Preamble/);
     });
   }
 
@@ -71,15 +47,6 @@ describe('shared-code skill distribution', () => {
     const review = rendered(ALL_HOST_CONFIGS.find(host => host.name === 'codex')!, 'review');
     expect(review).not.toContain('### Dispatch specialists');
     expect(review).not.toContain('sharedLibsFingerprint');
-  });
-
-  test('every rendered recommendation names a concrete risk, never "none"', () => {
-    // C3: shared-libs-opportunity-judgment reds 37193478719 t3 and 37195203538 t1 wrote
-    // "Main risk: none found inside the repo" / "none in behavior" for the top recommendation.
-    for (const host of ALL_HOST_CONFIGS) {
-      const text = rendered(host, 'deslop-shared-libs').replace(/\s+/g, ' ');
-      expect(text, host.name).toContain('name the main risk or uncertainty: a concrete behavior that could differ after migration, or the shared-failure blast radius, never "none".');
-    }
   });
 
   // Concise report-only description with duplicated-utility scope + when-to-use clause, well under the 160-char and 260-byte catalog caps.

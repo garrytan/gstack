@@ -311,7 +311,7 @@
       "name": "health",
       "dir": "health",
       "pack": "ops",
-      "description": "Code quality dashboard: wraps typecheck, lint, tests, and dead-code checks into a weighted 0-10 score over time. Use for: code health check. (gstack)",
+      "description": "Code quality dashboard: runs the project's type, lint, test and dead-code checks, finds what they leave out, and gives a 0-10 score over time. (gstack)",
       "path": "health/SKILL.md",
       "template_path": "health/SKILL.md.tmpl"
     },

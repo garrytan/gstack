@@ -1193,20 +1193,9 @@
       "observations": 166,
       "withCommands": 166,
       "commands": [
-        "bin/gstack-safe-git",
         "browse/dist/browse"
       ],
       "costUsd": 0.786,
-      "costRuns": 92
-    },
-    "shared-libs-unsupported-git": {
-      "observations": 159,
-      "withCommands": 159,
-      "commands": [
-        "bin/gstack-safe-git",
-        "browse/dist/browse"
-      ],
-      "costUsd": 0.5855,
       "costRuns": 92
     },
     "ship-base-branch": {

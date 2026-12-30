@@ -592,7 +592,7 @@ function matchesTestBacking(entry: BackingEntry, candidate: BackingCandidate): b
     return true;
   }
 
-  // Companion enforcement binary (e.g. "use gstack-safe-git, never bare git") tested for refusal
+  // Companion enforcement binary (e.g. "use gstack-ship-queue, never gh pr merge") tested for refusal
   if (companion.length > 0 && entry.isGuardOrLintTest && STRICT_NEGATIVE_ASSERT_RE.test(entry.text)) {
     if (companion.some((c) => hasTokenBounded(codeOnlyLower, c))) return true;
   }
