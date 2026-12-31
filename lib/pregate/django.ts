@@ -30,8 +30,8 @@ export interface DjangoInput {
   read: (rel: string) => string | null;
   /** Python source with strings blanked and comments dropped. */
   code: (source: string) => string;
-  /** A dotted Python name → the repo files of its longest module prefix ([] outside the repo). */
-  resolveDotted: (dotted: string) => string[];
+  /** A dotted Python name in the file `from` → the repo files of its longest module prefix ([] outside the repo). */
+  resolveDotted: (dotted: string, from: string) => string[];
 }
 
 /** One edge: `dependent` depends on `dependency`. */
@@ -59,7 +59,7 @@ function settingsModules(input: DjangoInput): string[] {
     }
     if (!SETTINGS_ENV_FILES.test(f)) continue;
     const text = input.read(f) ?? '';
-    for (const m of text.matchAll(SETTINGS_ENV)) for (const t of input.resolveDotted(m[1]!)) if (t.endsWith('.py') && !t.endsWith('/__init__.py')) out.add(t);
+    for (const m of text.matchAll(SETTINGS_ENV)) for (const t of input.resolveDotted(m[1]!, f)) if (t.endsWith('.py') && !t.endsWith('/__init__.py')) out.add(t);
   }
   return evidence ? [...out].sort() : [];
 }
@@ -82,13 +82,13 @@ export function djangoEdges(input: DjangoInput): DjangoEdge[] {
   const pyTests = [...input.tests].filter(t => t.endsWith('.py'));
   for (const s of settings) {
     for (const t of pyTests) edges.push({ dependency: s, dependent: t });
-    for (const m of (input.read(s) ?? '').matchAll(DOTTED_STRING)) for (const t of input.resolveDotted(m[1]!)) edges.push({ dependency: t, dependent: s });
+    for (const m of (input.read(s) ?? '').matchAll(DOTTED_STRING)) for (const t of input.resolveDotted(m[1]!, s)) edges.push({ dependency: t, dependent: s });
   }
   for (const f of input.files) {
     if (!f.endsWith('.py') || input.tests.has(f)) continue;
     const text = input.read(f);
     if (!text || !text.includes('include(')) continue;
-    for (const m of text.matchAll(INCLUDE)) for (const t of input.resolveDotted(m[1]!)) edges.push({ dependency: t, dependent: f });
+    for (const m of text.matchAll(INCLUDE)) for (const t of input.resolveDotted(m[1]!, f)) edges.push({ dependency: t, dependent: f });
   }
   const apps = appDirs(input.files);
   const appOf = (f: string) => apps.find(a => f.startsWith(`${a}/`));
