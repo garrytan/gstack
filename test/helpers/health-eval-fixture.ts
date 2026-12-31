@@ -124,7 +124,7 @@ export function healthReportingFailures(fixture: HealthEvalFixture): string[] {
   check(/\bpartial\b/i.test(partial), 'numeric score must be labeled as partial');
   const typecheckRows = partial.split('\n').filter(line => /\btype\s*check\b/i.test(line));
   check(typecheckRows.some(line => /(?:\b0\s*\/\s*10\b|\|\s*0\s*\|)/.test(line)
-    && /\b(?:critical|fail(?:ed|ure)?|error)\b/i.test(line) && !/\bclean\b/i.test(line)),
+    && /\b(?:critical|fail(?:s|ed|ing|ure)?|errors?)\b/i.test(line) && !/\bclean\b/i.test(line)),
   'report must give the failing typecheck as 0/10, not clean');
   check(/\b60\s+(?:\w+\s+){0,2}(?:errors|diagnostics|findings)\b/i.test(partial)
     || /(?:errors|diagnostics|findings)[^\n]{0,20}\b60\b/i.test(partial),
@@ -136,7 +136,8 @@ export function healthReportingFailures(fixture: HealthEvalFixture): string[] {
     check(new RegExp(`${unavailable}[\\s\\S]{0,240}${category}|${category}[^\\n]{0,120}${unavailable}`, 'i').test(partial),
       `partial report must name unavailable ${category}`);
   }
-  check(/(?:coverage|categor(?:y|ies)|checks)[\s\S]{0,160}(?:chang|differ|not compar)/i.test(partial)
+  check(/\bscores\s+(?:can(?:no|['’])t|are\s+not|aren['’]t)\s+(?:be\s+compared|comparable)/i.test(partial)
+    || /(?:coverage|categor(?:y|ies)|checks)[\s\S]{0,160}(?:chang|differ|not compar)/i.test(partial)
     || /(?:chang|differ|not compar)[\s\S]{0,160}(?:coverage|categor(?:y|ies)|checks)/i.test(partial),
   'partial report must flag changed coverage instead of comparing unlike histories');
   check(!/[+-]\s*4\.4\b|trend\s*:\s*(?:improving|regressing|worsening)/i.test(partial),

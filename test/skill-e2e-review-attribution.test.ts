@@ -51,7 +51,7 @@ describeIfSelected('Base branch detection', ['review-base-branch'], () => {
 
     // Extract only Step 1 (base branch detection and the diff).
     const full = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8');
-    const extracted = sliceBetween(full, '## Step 1: Find the diff', '## Step 3: Review it');
+    const extracted = sliceBetween(full, '## 1. Load the change', '## 2. Independent readers');
     fs.writeFileSync(path.join(dir, 'review-SKILL.md'), extracted);
 
     const result = await runSkillTest({

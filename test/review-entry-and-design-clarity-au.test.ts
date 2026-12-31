@@ -109,7 +109,7 @@ test('the design Completion Summary is its own section above the report, so the 
   expect(summary).toContain('its own `## Design Review Completion Summary` section');
   expectMentions(summary, [['above', 'terminal', 'GSTACK REVIEW REPORT']], 'summary placement');
   expectMentions(summary, [['never', 'inside', 'regenerates everything']], 'summary placement');
-  expect(compact(rendered)).toContain('through either the next \\`## \\` heading or end of file');
+  expect(compact(rendered)).toContain('through either the next `## ` heading or end of file');
   const nextReviewRewrite = (plan: string) =>
     plan.replace(/^## GSTACK REVIEW REPORT\n[\s\S]*?(?=^## |(?![\s\S]))/m, '') + '## GSTACK REVIEW REPORT\n| Eng Review | CLEAR |\n';
   const report = '## GSTACK REVIEW REPORT\n| Design Review | ISSUES OPEN |\n';

@@ -85,6 +85,16 @@ describe('/health eval fixtures', () => {
     expect(healthReportingFailures(f)).toEqual([]);
   });
 
+  test('accepts the page\'s own table row and "can\'t be compared"', () => {
+    const f = fixture();
+    writePassingEvidence(f);
+    const report = path.join(f.dir, 'partial-report.md');
+    fs.writeFileSync(report, fs.readFileSync(report, 'utf-8')
+      .replace('Type check: 0/10 CRITICAL, 60 errors.', '| typecheck | 22 | 0 | Fails: exit 2, 60 errors |')
+      .replace('Coverage changed; prior test-only history is not comparable.', "The last entry scored 10 from test alone. Today's 5.6 covers typecheck and test, so **the two scores can't be compared**."));
+    expect(healthReportingFailures(f)).toEqual([]);
+  });
+
   test.each(['false-clean', 'false-clean-category', 'tail-count', 'numeric-empty', 'hidden-coverage', 'unlike-trend', 'contradictory-trend', 'extra-empty-history', 'missing-receipts', 'project-edit'])('%s is a failed behavior eval', failure => {
     const f = fixture();
     writePassingEvidence(f);
