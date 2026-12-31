@@ -1,0 +1,1 @@
+In `/plan-design-review` and `/codex`, the example of the review report is a proper table in a code block now, so the agent copies it as it's meant. Before, stray backslashes stood in front of every backtick.
