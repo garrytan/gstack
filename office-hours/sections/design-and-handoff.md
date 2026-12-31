@@ -57,8 +57,6 @@ Phase 6 (Founder Resources) appends a second `mode: "resources"` entry.
 **If the page has a kill or success line they agreed to,** record it, so the next session starts with it:
 `~/.claude/skills/gstack/bin/gstack-developer-profile --log-session '{"date":"TIMESTAMP","mode":"commitment","project_slug":"SLUG","kill_date":"YYYY-MM-DD","kill_test":"THE_TEST"}' 2>/dev/null || true` (JSON-escape THE_TEST; `'` → `'\''`)
 
-
-
 ---
 
 ## Phase 6: Handoff — The Relationship Closing
