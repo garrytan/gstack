@@ -68,7 +68,7 @@ describe.skipIf(process.platform === 'win32')('gbrain installed after gstack', (
     expect(checked(f)).toBe(at);
     expect(skill(f)).toContain(HELP);
 
-    const section = /Read `([^`]+\/sections\/preflight\.md)`/.exec(skill(f))![1]!;
+    const section = /Read `([^`]+\/sections\/design-and-handoff\.md)`/.exec(skill(f))![1]!;
     expect(section).toContain('/render/claude/');
     rmSync(join(f.commands, 'gbrain'));
     start(f);

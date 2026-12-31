@@ -279,6 +279,8 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
     const f = makeFixture();
     const src = makeSource(f, join(f.dir, 'gstack'));
     // The skill names this section by full path; add a bare `sections/` pointer to it. Both must count.
+    // A second section keeps the skill carved once the first one is gone.
+    writeFileSync(join(src, 'office-hours/sections/other.md'), 'Another section.\n');
     appendFileSync(join(src, 'office-hours/SKILL.md'), '\nRead `sections/design-and-handoff.md` once more before the approval.\n');
     expect(runSetup(f, join(src, 'setup'), ['--host', 'claude']).status).toBe(0);
     const sections = join(f.home, '.claude/skills/office-hours/sections');
