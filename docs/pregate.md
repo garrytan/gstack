@@ -525,6 +525,10 @@ Two stages with separate clocks, both printed:
   `--explain` prints the verdict per file (`version-stamp-only against
   <merge-base> (version 1.0.0 → 1.0.1)` or `not version-stamp-only
   (<reason>)`).
+  A Python import and a `mock.patch` target are looked up from the repository
+  root and in the nearest `src/` directory beside the importing file or above it
+  (`src/mypkg/calc.py` for `mypkg.calc`, `backend/src/app` for a test in
+  `backend/tests/`); a name found in neither is looked up in every other `src/`.
   In a Django project (a manage.py or code importing django, plus Python
   code, not a string or comment, that assigns `INSTALLED_APPS` or
   `ROOT_URLCONF`, or a config file names `DJANGO_SETTINGS_MODULE`), the files
