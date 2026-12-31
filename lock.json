@@ -1,5 +1,10 @@
 {
-  "released": true,
-  "by": "cox.local:2422",
-  "at": "2026-12-31T07:56:26.381Z"
+  "pr": "6033",
+  "holder": "cox.local:2987",
+  "started_at": "2026-12-31T09:19:05.758Z",
+  "phase": "merging",
+  "journal": "land-pin:629ddd71e25a3be26930c78bfb939082e8b28ca9",
+  "phase_at": "2026-12-31T09:19:05.758Z",
+  "run": "fd6db76d-86c9-4b54-9abd-0f8c6a88905e",
+  "expires_at": "2026-12-31T09:24:05.758Z"
 }
