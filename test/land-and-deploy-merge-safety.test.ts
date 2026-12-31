@@ -38,7 +38,7 @@ describe('land-and-deploy merge safety on every host (#4770)', () => {
     expect(shipping.length).toBeGreaterThan(1);
     expect(hosts.map(h => h.host).sort()).toEqual([...shipping].sort());
     for (const h of hosts) {
-      expect(bashBlocks(h.text).join('\n').match(/^gstack-merge-pr <n> <sha> /gm), h.host).toHaveLength(1);
+      expect(bashBlocks(h.text).join('\n').match(/^gstack-merge-pr <pr-number> <head-sha> <merge-flag>/gm), h.host).toHaveLength(1);
       expect(h.text, h.host).not.toContain('gh pr merge');
     }
     const merges = command.split('\n').filter(line => line.trimStart().startsWith('gh pr merge '));

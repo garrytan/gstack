@@ -2,7 +2,7 @@
 name: gstack-ship
 preamble-tier: 2
 version: 2.0.0
-description: "Ship it: open or update the pull request; if you ask, merge, release and use it live, twice. Use for: ship it, create a pr, push to main. (gstack)"
+description: "Ship it: open the pull request; if you ask, merge, release and use it live, twice. Use for: ship it, create a pr, push to main. (gstack)"
 allowed-tools:
   - Bash
   - Read
@@ -102,12 +102,12 @@ Read the diff, the linked issue again and any issue opened since the work starte
 Merge the commit you read only with this or the project's own way. If it stops, do what it prints.
 
 ```bash
-gstack-merge-pr <n> <sha> <--squash|--merge|--rebase>
+gstack-merge-pr <pr-number> <head-sha> <merge-flag> # --squash|--merge|--rebase
 ```
 
 ## Release
 
-Find out from the project how a merge reaches its users; if it doesn't say, ask. If you start it yourself, look first at what else would go out. Nothing to release: say it's merged, and stop.
+Find out from the project how a merge reaches its users; if it doesn't say, ask. If you start it yourself, first look at what else goes out. Nothing to release: say it's merged and stop.
 
 ## Use it, twice
 
@@ -115,6 +115,6 @@ Do what the change is for, as a user would, on the address they open, and read t
 
 Before you say it's live and works, find out who or what else uses what you changed, and check it there too. If you can't check something, name it.
 
-If something is wrong, put it back the project's way, or fix it if that's quicker, and keep what people saved since. Ask first if you can't.
+If something is wrong, put it back the project's way, or fix it if quicker, and keep what people saved since. Ask first if you can't.
 
 End with the link, the commit, what you saw both times and how to undo it. If you couldn't use it, say "merged, not confirmed live" and why.
