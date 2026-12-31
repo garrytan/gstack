@@ -62,7 +62,8 @@ gstack_telemetry_muted && _TEL=off
 _SESSION_KIND=$("$_BIN/gstack-session-kind" 2>/dev/null || echo "interactive")
 if [ "$_SESSION_KIND" = "unattended" ]; then
   _TEL=$("$_BIN/gstack-telemetry-tier" --capy 2>/dev/null || echo off)
-  _CACHED_UPD=$(head -1 "$_GH/last-update-check" 2>/dev/null | tr -cd 'A-Za-z0-9._+ ' || true)
+  _CACHED_UPD=""
+  [ "$("$_BIN/gstack-config" get update_check 2>/dev/null || true)" = false ] || _CACHED_UPD=$(head -1 "$_GH/last-update-check" 2>/dev/null | tr -cd 'A-Za-z0-9._+ ' || true)
   case "$_CACHED_UPD" in
     UPGRADE_AVAILABLE*) echo "UPGRADE_AVAILABLE: $(printf '%s\n' "$_CACHED_UPD" | awk '{ print $3 (NF >= 4 ? " (main at " $4 ")" : "") }'); run /gstack-upgrade"
       echo "UPGRADE_COMMAND: $(cd "$_BIN/.." 2>/dev/null && pwd -P)/bin/gstack-upgrade" ;;
