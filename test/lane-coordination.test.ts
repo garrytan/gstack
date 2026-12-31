@@ -125,8 +125,7 @@ describe('coordinator contract', () => {
     expect(bin.status).toBe(0);
     expect(bin.stdout).toBe(COORDINATOR_CONTRACT + '\n');
     const rendered = fs.readFileSync(path.join(ROOT, 'spec', 'sections', 'gate-and-file.md'), 'utf8');
-    expect(rendered).toContain(COORDINATOR_CONTRACT);
-    expect(rendered).toContain('gstack-autoplan contract) || {');
+    expect(rendered).toContain('CONTRACT=$(~/.claude/skills/gstack/bin/gstack-autoplan contract) || {');
   });
 
   test('field wave CD: a lane runs pregate (and the sealed guard where configured) before done; the handoff carries the gstack trailer and the PREGATE: line after GSTACK_RESULT', () => {

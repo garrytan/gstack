@@ -34,13 +34,13 @@ Open your repository in Claude Code, create a feature branch, and start with a r
 /office-hours I want to add CSV export to the invoices page
 ```
 
-Instead of jumping straight into code, `/office-hours` asks a short sequence of sharp questions to pin down the real problem:
+Instead of jumping straight into code, `/office-hours` looks at your code and asks itself what the feature stands or falls on:
 
-- Who actually needs this output and what they do with it right after downloading it
-- What already exists in the codebase that you can reuse instead of rebuilding
-- What the narrowest useful version looks like for this sprint, and what stays out of scope
+- Who needs this again and again, and what they do about it today
+- Whether it's worth the time it takes
+- What already exists in the codebase that does it
 
-Answer plainly in a sentence or two per question. At the end, `/office-hours` writes a concrete design summary and saves it under your project's gstack state folder so later skills can check your implementation against what you agreed to build.
+It asks you only what would change its answer. Then it says go, not like this, or what to find out first. When you agree, it saves a design doc in your project's gstack state folder and under `docs/designs/`, so later skills know what you agreed to build.
 
 > **Want deeper architecture review before coding?** The core pack also includes `/plan-ceo-review`, `/plan-eng-review`, and `/autoplan` for larger changes. For a focused first sprint, `/office-hours` is enough to start coding cleanly.
 

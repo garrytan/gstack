@@ -203,15 +203,10 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"SCORE: 8"}
     expect(check(['high', '--bogus', 'low']).status).toBe(64);
   });
 
-  test('/spec keeps medium effort and its 120 s budget whatever env or config say', () => {
+  test("the 'spec' gate keeps medium effort whatever env or config say", () => {
     for (const [env, stored] of [[undefined, undefined], ['max', undefined], [undefined, 'xhigh'], ['ultra', 'low']] as const) {
       expect(dispatchedArgs('spec', env, stored)).toContain('model_reasoning_effort="medium"');
     }
-    const spec = read('spec/sections/gate-and-file.md');
-    const dispatch = spec.split('\n').find(line => /run-with-timeout \d+ codex exec/.test(line))!;
-    expect(dispatch).toContain('run-with-timeout 120 codex exec');
-    expect(dispatch).toContain(`-c 'model_reasoning_effort="medium"'`);
-    expect(spec).not.toContain('check-effort');
   });
 });
 

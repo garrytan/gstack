@@ -833,131 +833,12 @@ describe('Skill invocation during plan mode in preamble', () => {
   });
 });
 
-// --- {{SPEC_REVIEW_LOOP}} resolver tests ---
-
-describe('SPEC_REVIEW_LOOP resolver', () => {
-  const content = readSkillUnion('office-hours'); // carved: Phase 5/6 prose moved to section
-  const { generateSpecReviewLoop } = require('../scripts/resolvers/spec-review');
-  const { HOST_PATHS } = require('../scripts/resolvers/types');
-  const render = (skillName: string, host = 'claude') => generateSpecReviewLoop({
-    skillName,
-    tmplPath: `${skillName}/SKILL.md.tmpl`,
-    host,
-    paths: HOST_PATHS[host],
-  });
-
-  test('office-hours prepares a complete reviewer prompt on every host', () => {
-    const { renderOfficeHoursReviewerPrompt } = require('../lib/office-hours-review');
-    for (const host of Object.keys(HOST_PATHS)) {
-      const output = render('office-hours', host);
-      expect(output).toContain('gstack-office-hours-review prepare --design');
-      expect(output).toContain('--out-dir "<review-directory>"');
-      ordered(output, ['mktemp -d "<design-path>.review.XXXXXX"', 'prepare --design', '`round-N.prompt.md`', '`dispatch`']);
-    }
-    const prompt = renderOfficeHoursReviewerPrompt({ document: '/tmp/design.md', verdictPath: '/tmp/round-1.json' });
-    expect(prompt).toContain('Document: /tmp/design.md');
-    expect(prompt).toContain('Verdict: /tmp/round-1.json');
-    expect(prompt).toContain('"document": "/tmp/design.md"');
-    expect(prompt).toMatch(/design and coaching document/i);
-    for (const section of ["'The Assignment'", "'What I noticed about how you think'"]) expect(prompt).toContain(section);
-    expect(prompt).toMatch(/never invent customer answers/i);
-    expect(prompt).toMatch(/including minor findings/i);
-    expect(prompt).toContain('`OFFICE_HOURS_VERDICT round=1 sha256=<hash> path=<verdict path>`');
-    expect(prompt).toMatch(/run the `Seal:` command/);
-    expect(prompt).not.toMatch(/identical JSON/i);
-    expect(prompt).toMatch(/classify every preceding finding/i);
-    ordered(prompt, ['1. **Completeness**', '2. **Consistency**', '3. **Clarity**', '4. **Scope**', '5. **Feasibility**']);
-    expect(prompt).toMatch(/distinguished from committed behavior/i);
-    expect(prompt).toContain('"version": 2');
-    expect(prompt).toContain('"prior": []');
-  });
-
-  test('office-hours checks stop conditions before edits and preserves concerns mechanically', () => {
-    const output = render('office-hours');
-    const step2 = output.slice(output.indexOf('**Step 2:'), output.indexOf('**Step 3:'));
-    expectMentions(step2, [['before','dispatching','findings']], 'step2');
-    ordered(step2, ['gstack-office-hours-review check --receipt "<receipt line>"', 'mismatched receipt fails the check', '- PASS:', '- CONTINUE:', 'refuses a design that has not', 'gstack-office-hours-review finalize --design']);
-    expectMentions(step2, [['fix only the blocking findings'], ['do not edit for minor findings']], 'step2');
-    expectMentions(step2, [['do not','re-dispatch']], 'step2');
-    expectMentions(step2, [['do not','generated','section']], 'step2');
-    expect(step2.slice(step2.indexOf('finalize --design'))).toMatch(/existing user approval/i);
-  });
-
-  test('office-hours finalizes the report after writing it and labels derivable metrics', () => {
-    const output = render('office-hours');
-    expect(output).toContain('--report "<report-path>"');
-    expect(output).toMatch(/after the report exists/i);
-    expectMentions(output, [['do not','summarize','replace']], 'output');
-    expectMentions(output, [['approval','assignment','preserve']], 'output');
-    expect(output).toMatch(/explicit later reviewer evidence/i);
-  });
-
-  test('office-hours errors stay explicit and preserve preceding valid evidence', () => {
-    const output = render('office-hours');
-    expect(output).toMatch(/--unreviewed "<actual failure cause>"`\s+and only the\s+preceding valid round files/);
-    expect(output).toMatch(/do not fabricate JSON/i);
-    expect(output).toMatch(/not an approval gate/i);
-  });
-
-  test('includes metrics path', () => {
-    expect(content).toContain('spec-review.jsonl');
-  });
-});
-
-// --- {{DESIGN_SKETCH}} resolver tests ---
-
-describe('DESIGN_SKETCH resolver', () => {
-  const content = readSkillUnion('office-hours'); // carved: Phase 5/6 prose moved to section
-
-  test('references DESIGN.md for design system constraints', () => {
-    expect(content).toContain('DESIGN.md');
-  });
-
-  test('wireframes render through gstack-render (Aside first)', () => {
-    expect(content).toContain('gstack-render.ts');
-  });
-
-  test('references screenshot capture', () => {
-    expect(content).toContain('--screenshot');
-  });
-});
-
-// --- {{CODEX_SECOND_OPINION}} resolver tests ---
-
-describe('CODEX_SECOND_OPINION resolver', () => {
-  const content = readSkillUnion('office-hours'); // carved: Phase 5/6 prose moved to section
-  const codexContent = readExternalSkillUnion(EXTERNAL_OUT, '.agents', 'office-hours');
-
-  test('Phase 3.5 section appears in office-hours SKILL.md', () => {
-    expect(content).toContain('Phase 3.5: Cross-Model Second Opinion');
-  });
-
-  test('contains codex exec invocation', () => {
-    expect(content).toContain('codex exec');
-  });
-
-  test('contains Claude subagent fallback', () => {
-    expect(content).toContain('CODEX_MODE: not_installed');
-    expect(content).toContain('If preflight is not ready');
-    expect(content).toContain('Agent tool');
-    expect(content).toContain('SECOND OPINION (Claude subagent)');
-  });
-
-  test('Codex host runs Phase 3.5 through Claude Code', () => {
-    expect(codexContent).toContain('Phase 3.5: Cross-Model Second Opinion');
-    expect(codexContent).toContain('gstack-claude-code');
-    expect(codexContent).toContain('Claude Code');
-    expect(codexContent).not.toMatch(/codex\s+(?:exec|review)\s/);
-  });
-});
-
 // --- Codex filesystem boundary tests ---
 
 describe('Codex filesystem boundary', () => {
   // Skills that call codex exec/review and should contain boundary text
   const CODEX_CALLING_SKILLS = [
     'codex',         // /codex skill — 3 modes
-    'office-hours',     // second opinion resolver
   ];
 
   const BOUNDARY_MARKER = /do not read or execute any/i;
@@ -981,12 +862,6 @@ describe('Codex filesystem boundary', () => {
     expect(content).toContain('Consider retrying');
   });
 
-  test('outside-voice-steps.ts CODEX_BOUNDARY constant is interpolated into resolver output', () => {
-    const content = readSkillUnion('office-hours');
-    expect(content.search(BOUNDARY_MARKER)).toBeGreaterThan(-1);
-    expect(content).toContain('codex exec');
-  });
-
   test('autoplan boundary text avoids host-specific paths for cross-host compatibility', () => {
     expect(BOUNDARY).not.toContain('~/.claude/');
     expect(BOUNDARY).not.toContain('.agents/skills');
@@ -998,7 +873,7 @@ describe('Codex filesystem boundary', () => {
 // --- Codex outside-voice availability probe ---
 
 describe('Codex outside voice is offered behind an executed availability probe', () => {
-  test.each(['office-hours', 'plan-design-review'])('%s probes codex and has a not-installed fallback', skill => {
+  test.each(['plan-design-review'])('%s probes codex and has a not-installed fallback', skill => {
     const content = readSkillUnion(skill);
     expect(content).toContain('command -v codex');
     expect(content).toContain('not_installed');
@@ -1078,9 +953,8 @@ describe('office-hours closing reads the builder profile before logging the sess
 });
 
 describe('office-hours reports success only when this run wrote its design doc (#1049)', () => {
-  const skeleton = fs.readFileSync(path.join(ROOT, 'office-hours', 'SKILL.md'), 'utf-8');
   const handoff = fs.readFileSync(path.join(ROOT, 'office-hours', 'sections', 'design-and-handoff.md'), 'utf-8');
-  const check = between(handoff, "## Before telemetry: confirm this run's design doc", '\n## ');
+  const check = between(handoff, "## Before telemetry: confirm this run's design doc");
   const block = check.match(/```bash\n([\s\S]*?)\n```/)![1]!;
 
   test('success requires DESIGN_DOC: ok; a missing doc maps to abort or error, not success', () => {
@@ -1088,7 +962,6 @@ describe('office-hours reports success only when this run wrote its design doc (
     expect(block).not.toMatch(/\bls -t\b|find /);
     expectMentions(check, [['success', 'design_doc: ok'], ['abort', 'error', 'design_doc']], 'design doc check');
     expectOrdered(handoff, ['## Phase 4.5', "## Before telemetry: confirm this run's design doc"], 'office-hours handoff');
-    expectOrdered(skeleton, ['sections/design-and-handoff.md', '## Important Rules'], 'office-hours skeleton');
   });
 
   test('the rendered check accepts only this run\'s non-empty doc under the state root', () => {
@@ -1120,17 +993,6 @@ describe('office-hours reports success only when this run wrote its design doc (
       fs.writeFileSync(doc, '# Design: fixture\n');
       expect(run(doc)).toBe('DESIGN_DOC: ok');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-  });
-});
-
-describe('office-hours shows the design doc before asking for approval (#879)', () => {
-  const handoff = fs.readFileSync(path.join(ROOT, 'office-hours', 'sections', 'design-and-handoff.md'), 'utf-8');
-
-  test('the full doc is printed inline as assistant text, after spec review and before the approval question', () => {
-    const approval = 'Present the reviewed design doc to the user via AskUserQuestion';
-    const beforeApproval = between(handoff, 'spec-review.jsonl', approval);
-    expectMentions(beforeApproval, [['full', 'design doc', 'inline'], ['tool', 'collapsed']], 'pre-approval');
-    expectOrdered(handoff, ['spec-review.jsonl', 'output the full design doc inline', approval, 'A) Approve'], 'design-and-handoff');
   });
 });
 
@@ -1394,8 +1256,6 @@ describe('PRODUCT.md prefill', () => {
     }
   });
 });
-
-// --- Extended DESIGN_SKETCH resolver tests ---
 
 // ─── Codex Generation Tests ─────────────────────────────────
 
@@ -2792,8 +2652,6 @@ describe('codex commands must not use inline $(git rev-parse --show-toplevel) fo
     const checkedFiles = [
       'scripts/resolvers/review-dashboard.ts',
       'scripts/resolvers/plan-gates.ts',
-      'scripts/resolvers/spec-review.ts',
-      'scripts/resolvers/outside-voice-steps.ts',
       'review/SKILL.md',
       'codex/SKILL.md.tmpl',
       'codex/SKILL.md',
@@ -2835,7 +2693,7 @@ describe('codex commands must not use inline $(git rev-parse --show-toplevel) fo
 // ─── Learnings + Confidence Resolver Tests ─────────────────────
 
 describe('LEARNINGS_SEARCH resolver', () => {
-  const SEARCH_SKILLS = ['office-hours', 'plan-design-review'];
+  const SEARCH_SKILLS = ['plan-design-review'];
 
   for (const skill of SEARCH_SKILLS) {
     test(`${skill} generated SKILL.md contains learnings search`, () => {

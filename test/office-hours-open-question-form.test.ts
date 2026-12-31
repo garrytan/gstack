@@ -29,10 +29,4 @@ describe('Q3: open-question prose form', () => {
       expect(generateAskUserFormat(ctx(host, 'review'))).not.toContain('Q<N>');
     });
   }
-
-  test('the Phase 2A and 2B diagnostic sections ask in Q<N> form when prose is the channel', () => {
-    for (const file of ['office-hours/sections/phase-2a-startup-diagnostic.md.tmpl', 'office-hours/sections/phase-2b-builder-brainstorm.md.tmpl']) {
-      expect(fs.readFileSync(path.join(ROOT, file), 'utf8')).toContain('ask each in the `Q<N>` open-question prose form, never as a `D<N>` decision brief');
-    }
-  });
 });

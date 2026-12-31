@@ -2,8 +2,8 @@
 
 gstack's browser surface in one document. Every skill that opens a web page —
 `/browse`, `/canary`, `/benchmark`,
-`/scrape`, and the third-party web actions inside `/gstack-ship`,
-`/spec`, `/setup-deploy`, and `/office-hours` — drives the
+`/scrape`, and the third-party web actions inside `/gstack-ship`
+and `/setup-deploy` — drives the
 [Aside](https://aside.com) AI browser first (macOS 15+). It is your real
 browser: real cookies, real logged-in accounts, your actual tabs. The agent
 works in tabs it opens for itself and closes when it is done, and never touches
@@ -101,12 +101,12 @@ navigation.
 | `/canary` | One `aside repl` script per page per cycle: console errors, `performance` entries, screenshots against the pre-deploy baseline. |
 | `/benchmark` | Navigation and resource timings read from the page's own `performance` entries on a real load. |
 | `/scrape` | Prototype the extraction with `aside repl`, hand back the table, list, or prices as structured data. Read-only. |
-| `/gstack-ship`, `/spec`, `/setup-deploy`, `/office-hours` | Third-party web actions (vendor dashboards, API keys, webhooks) offered as an Aside drive across your real sessions, with the one-question consent gate for anything mutating. |
-| `/design-consultation`, `/review`, `/office-hours` | Web research runs through `aside exec` in your real browser (`{{ASIDE_RESEARCH}}`), one read-only request per question, answers treated as untrusted content. No Aside → the same queries go to the host's WebSearch tool; no WebSearch either → "Search unavailable" once and the skill proceeds on in-distribution knowledge. |
+| `/gstack-ship`, `/setup-deploy` | Third-party web actions (vendor dashboards, API keys, webhooks) offered as an Aside drive across your real sessions, with the one-question consent gate for anything mutating. |
+| `/design-consultation`, `/review` | Web research runs through `aside exec` in your real browser (`{{ASIDE_RESEARCH}}`), one read-only request per question, answers treated as untrusted content. No Aside → the same queries go to the host's WebSearch tool; no WebSearch either → "Search unavailable" once and the skill proceeds on in-distribution knowledge. |
 
 ### Local-HTML rendering
 
-`/make-pdf`, `/diagram`, `/design-html` previews, and `/office-hours` sketches
+`/make-pdf`, `/diagram` and `/design-html` previews
 generate HTML on disk and need a browser to print or rasterize it. That browser
 is Aside, through two thin wrappers:
 
@@ -925,7 +925,7 @@ of killing it. `browse profiles` lists the profiles; `browse profiles prune
 ### Aside and third-party drives (v1.72.0.0+)
 
 For third-party website moments (registering an API key, configuring a vendor
-dashboard), the workflow skills (`/gstack-ship`, `/spec`, `/office-hours`,
+dashboard), the workflow skills (`/gstack-ship`,
 `/setup-deploy`) recommend the Aside AI browser when it's
 installed — it acts across your real logged-in sessions — with `$B` headed
 mode + handoff as the universal fallback. Consent is per-task and explicit;

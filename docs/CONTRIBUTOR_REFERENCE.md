@@ -11,7 +11,7 @@ This is a "watch for feature bloat" guardrail, not a hard gate. Modern flagship
 models have 200K-1M context windows, so 40K is 4-20% of window, and prompt caching
 makes the marginal cost of larger skills small. The ceiling exists to catch runaway
 preamble/resolver growth, not to force compression on carefully-tuned big skills
-(`ship`, `office-hours` legitimately pack 25-35K tokens of
+(`ship` legitimately packs 25-35K tokens of
 behavior). If you blow past 40K, the right fix is usually: (1) look at WHAT grew,
 (2) if one resolver added 10K+ in a single PR, question whether it belongs inline
 or as a reference doc, (3) only compress carefully-tuned prose as a last resort —
@@ -142,9 +142,6 @@ determined leaker (a CHANGELOG line that does would fail a hostile screenshotter
   subject, it only warns, because it can't be told from an ordinary sentence.
   The first push that gets through a hook an earlier release installed replaces
   it and keeps the old one as `pre-push.earlier`.
-- **Skill docs are generated** from `scripts/resolvers/redact-doc.ts`
-  (`{{REDACT_INVOCATION_BLOCK:<sink>}}`) so /spec,
-  /gstack-ship, /document-generate never drift from the engine.
 - **Scan-at-sink:** always scan the EXACT bytes that will be sent — write to a
   temp file, scan that file, pass the SAME file to `gh`/`git`. Never scan a string
   then re-render (that reopens a scan-vs-send gap).
@@ -162,8 +159,6 @@ determined leaker (a CHANGELOG line that does would fail a hostile screenshotter
 - **Committed allowlist:** `.gstack-redact-allowlist` at the root of the pushed commit lists
   exact matched spans reviewed as benign; the pre-push hook suppresses only a
   finding whose span equals an entry and lists every suppression on each push.
-- **Audit:** the /spec semantic pass appends a content-free record (categories +
-  body sha256, no spec text) to `~/.gstack/security/semantic-reviews.jsonl` (0600).
 
 ## Checking out PRs from garrytan-agents
 

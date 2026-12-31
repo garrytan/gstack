@@ -804,8 +804,7 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     expect(nextSkillSection).toContain('without replacing');
     expect(nextSkillSection).not.toContain('--pack design');
     expect(nextSkillSection).toContain('On "Not now"');
-    expect(nextSkillSection).toMatch(/visual\/UX-heavy.*if `\/plan-design-review` is installed.*Otherwise.*\/plan-eng-review/);
-    expect(nextSkillSection).toContain('C) Run /plan-design-review now (only when `/plan-design-review` is installed');
+    expect(nextSkillSection).toMatch(/`\/plan-design-review` isn't part of a default install: name one of the other two/);
 
     // Saving a non-default pack (ops) and running --add-include plan-design-review installs
     // plan-design-review without replacing the saved ops pack.

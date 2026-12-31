@@ -575,7 +575,6 @@ export const WINDOWS_PROBE_SAFE: string[] = [
   'test/global-discover.test.ts',
   'test/helpers-unit.test.ts',
   'test/helpers/hermetic-env.test.ts',
-  'test/office-hours-review.test.ts',
   'test/paid-run-manifest.test.ts',
   'test/paid-shards.test.ts',
   'test/plan-count-completion.test.ts',

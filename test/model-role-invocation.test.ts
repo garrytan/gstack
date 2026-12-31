@@ -10,9 +10,7 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { outsideVoiceCommand, outsideVoicePreflight } from '../scripts/resolvers/outside-voice';
 import { RESOLVERS } from '../scripts/resolvers/index';
-import { generateCodexSecondOpinion } from '../scripts/resolvers/outside-voice-steps';
 import { generateDesignOutsideVoices } from '../scripts/resolvers/design';
-import { generateImplementationModelHandoff } from '../scripts/resolvers/plan-review';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { claudeCodeArgs } from '../lib/claude-code';
 import { resolvePlanReviewModel } from '../lib/model-policy';
@@ -150,8 +148,6 @@ describe('plan-review role membership in shared generators', () => {
   const noRole: Array<[string, (ctx: TemplateContext) => string]> = [
     ['design-review', generateDesignOutsideVoices],
     ['design-consultation', generateDesignOutsideVoices],
-    ['office-hours', generateCodexSecondOpinion],
-    ['office-hours', ctx => RESOLVERS.DESIGN_SKETCH(ctx)],
     ['review', ctx => RESOLVERS.REVIEW_READS(ctx)],
   ];
   for (const host of ['claude', 'codex'] as const) {
@@ -709,19 +705,7 @@ describe('invocation-boundary migration notice', () => {
   });
 });
 
-describe('implementation handoff recommendation', () => {
-  test('known harnesses pass their native provider; other hosts get both; nothing switches the session', () => {
-    expect(generateImplementationModelHandoff(ctxFor('autoplan', 'claude', HOST_PATHS.claude))).toContain('gstack-models" resolve --role implementation --provider anthropic`');
-    expect(generateImplementationModelHandoff(ctxFor('spec', 'codex'))).toContain('resolve --role implementation --provider openai`');
-    const other = generateImplementationModelHandoff(ctxFor('plan-eng-review', 'kiro' as Host));
-    expect(other).toContain('resolve --role implementation`');
-    expect(other).toContain('one per provider');
-    for (const text of [other]) {
-      expect(text).toContain('cannot change this session');
-      expect(text).not.toMatch(/claude-|gpt-/);
-    }
-  });
-
+describe('implementation model recommendation', () => {
   test('the recommended command resolves offline from current settings without writes', () => {
     const h = home('implementation_tier: frontier\n');
     const r = spawnSync(path.join(ROOT, 'bin', 'gstack-models'), ['resolve', '--role', 'implementation', '--provider', 'anthropic', '--json'],

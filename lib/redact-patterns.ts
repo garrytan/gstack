@@ -1,10 +1,8 @@
 /**
  * redact-patterns — the canonical redaction taxonomy.
  *
- * Single source of truth shared by `lib/redact-engine.ts`, `bin/gstack-redact`,
- * `bin/gstack-redact-prepush`, and (via `scripts/resolvers/redact-doc.ts`) the
- * generated SKILL.md docs for /spec, /ship, /document-release, and
- * /document-generate.
+ * Single source of truth shared by `lib/redact-engine.ts`, `bin/gstack-redact`
+ * and `bin/gstack-redact-prepush`.
  *
  * Design notes (locked in /plan-eng-review + two Codex passes):
  *

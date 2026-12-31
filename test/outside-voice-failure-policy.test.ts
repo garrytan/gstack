@@ -137,7 +137,7 @@ describe('ratchet (d): outside-voice failure prose has one owner', () => {
 
   test('the scan is not vacuous: it reaches the owner, the call sites and the allowlisted template', () => {
     const files = scannedFiles().map((f) => f.file);
-    for (const rel of [OWNER_FILE, 'scripts/resolvers/outside-voice-steps.ts', 'scripts/resolvers/design.ts', 'codex/SKILL.md.tmpl']) {
+    for (const rel of [OWNER_FILE, 'scripts/resolvers/design.ts', 'codex/SKILL.md.tmpl']) {
       expect(files).toContain(rel);
     }
   });

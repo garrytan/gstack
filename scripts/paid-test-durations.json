@@ -22,8 +22,6 @@
       "test/skill-e2e-learnings.test.ts": 33590,
       "test/skill-e2e-office-hours-auto-mode.test.ts": 78399,
       "test/skill-e2e-office-hours-brain-writeback.test.ts": 1000,
-      "test/skill-e2e-office-hours-phase4.test.ts": 1000,
-      "test/skill-e2e-office-hours.test.ts": 1000,
       "test/skill-e2e-plan-decision-classification.test.ts": 1000,
       "test/skill-e2e-plan-design-with-ui.test.ts": 285788,
       "test/skill-e2e-plan-mode-no-op.test.ts": 271596,
@@ -84,10 +82,6 @@
       "test/skill-e2e-ios-device.test.ts": 1000,
       "test/skill-e2e-learnings.test.ts": 1000,
       "test/skill-e2e-office-hours-brain-writeback.test.ts": 203044,
-      "test/skill-e2e-office-hours-design-draft.test.ts": 210162,
-      "test/skill-e2e-office-hours-phase4.test.ts": 41421,
-      "test/skill-e2e-office-hours-section-loading.test.ts": 1200000,
-      "test/skill-e2e-office-hours.test.ts": 136970,
       "test/skill-e2e-outside-voice.test.ts": 195221,
       "test/skill-e2e-overlay-harness-claude-dedicated-tools-vs-bash-opus-5-5.test.ts": 57374,
       "test/skill-e2e-overlay-harness-claude-dedicated-tools-vs-bash-sonnet.test.ts": 77984,
@@ -122,7 +116,6 @@
       "test/skill-e2e-third-party-actions.test.ts": 1000,
       "test/skill-e2e-workflow.test.ts": 121594,
       "test/skill-routing-e2e.test.ts": 81360,
-      "test/skill-e2e-planning-wave.test.ts#planning-wave-planted-facts": 74000,
       "test/skill-e2e-planning-wave.test.ts#planning-wave-tasks-rerun": 37000,
       "test/skill-e2e-planning-wave.test.ts#planning-wave-closing-signals": 27000
     }

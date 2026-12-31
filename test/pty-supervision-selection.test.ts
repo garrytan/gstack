@@ -6,8 +6,7 @@ const ptyIds = [
   'plan-mode-no-op', 'office-hours-auto-mode',
   'plan-design-with-ui-scope',
   'auq-format-gate', ...['benchmark', 'browse', 'codex', 'context-restore', 'design-consultation', 'design-shotgun', 'learn',
-    'plan-design-review', 'review', 'setup-gbrain', 'spec'].map(skill => `carve-section-loading-${skill}`),
-  'office-hours-section-loading', 'office-hours-design-draft',
+    'office-hours', 'plan-design-review', 'review', 'setup-gbrain', 'spec'].map(skill => `carve-section-loading-${skill}`),
   'plan-design-finding-floor',
   // The /autoplan guard's live cases drive the same PTY runner (Oct 7 wave).
 ].sort();

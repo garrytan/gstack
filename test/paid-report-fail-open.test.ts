@@ -111,8 +111,8 @@ describe('rule shards stay fail-closed through --report', () => {
 });
 
 describe('behavior and quarantined panels through --report', () => {
-  const FILE = 'test/skill-e2e-office-hours-phase4.test.ts';
-  const ID = 'office-hours-phase4-fork';
+  const FILE = 'test/skill-e2e-office-hours-brain-writeback.test.ts';
+  const ID = 'office-hours-brain-writeback';
   const key = (trial: number) => `${FILE}#${ID}~t${trial}`;
   const plan = (quarantined = false) => manifest([
     ...[1, 2, 3].map(trial => ({ file: key(trial), slice: trial, status: 'planned' as const,

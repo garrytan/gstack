@@ -77,7 +77,7 @@ describe('outside-review host and model matrix', () => {
 });
 
 describe('generated automatic review coverage', () => {
-  const skills = ['office-hours', 'plan-design-review', 'design-consultation', 'review', 'spec'];
+  const skills = ['plan-design-review', 'design-consultation', 'review'];
   for (const skill of skills) {
     test(`Codex /${skill} invokes Claude Code, including lazy sections`, () => {
       const host = ALL_HOST_CONFIGS.find(h => h.name === 'codex')!;

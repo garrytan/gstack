@@ -1022,26 +1022,6 @@ makes the row a check rather than a claim. Write a 64-character commit sha as
 `REALITY: already-done pass 0 hits since 2026-10-09 for bin/gstack-doctor 91bbd9e`
 or `REALITY: surface-check finding bun upgrade --version absent on 1.3.14 bin/gstack-capy-install:52`.
 
-<a id="office-hours-probe-refused"></a>
-### `OFFICE_HOURS_PROBE_REFUSED`
-
-**Meaning.** The office-hours spec reviewer may check a cited flag with
-`gstack-office-hours-review probe --help <command> [<subcommand>]`, and nothing
-else runs. The command must be a gstack bin or one of the listed read-only CLIs
-(git, gh, bun, node, npm, pnpm, yarn, jq, rg, python3, uv, go, cargo, make,
-docker, claude, codex, gemini), found on PATH outside the repository; a gstack
-bin must handle `--help`. Subcommand words are allowed for git, gh,
-docker, cargo, go, npm and uv (one word for git, cargo and npm; up to two for gh, docker, go and uv), each from that CLI's list of built-in names in
-`lib/office-hours-probe.ts`; words that run a named program, script, image or
-extension (`uv run`, `docker run`, `go test`, `npm exec`, a gh extension) are
-refused. The probe never runs a shell or a repository-local program (PATH
-entries inside the repository are dropped), closes stdin, runs in an empty
-temporary directory, passes no keys or tokens in its environment and stops after
-10 seconds.
-
-**Fix.** Nothing to repair. The claim stays unverified, not disproved; check it
-from the command's source or docs in the repository instead.
-
 <a id="tasks-supersede-refused"></a>
 ### `TASKS_SUPERSEDE_REFUSED`
 

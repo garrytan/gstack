@@ -536,33 +536,9 @@ describe('office-hours skill structure', () => {
   // the skeleton+sections union.
   const content = readSkillUnion('office-hours');
 
-  test('builder mode never gets the startup reality check, commitment or memo route (GST-3024)', () => {
-    const sections = path.join(ROOT, 'office-hours', 'sections');
-    const builder = fs.readFileSync(path.join(sections, 'phase-2b-builder-brainstorm.md'), 'utf-8');
-    for (const startupOnly of ['real outcome', 'paying user', 'KILL/CONTINUE', '--kill-check', 'decision memo', 'Demand Reality']) {
-      expect(builder).not.toContain(startupOnly);
-    }
-    expect(fs.readFileSync(path.join(sections, 'phase-2a-startup-diagnostic.md'), 'utf-8')).toContain('### Reality Check');
-    const skeleton = fs.readFileSync(path.join(ROOT, 'office-hours', 'SKILL.md'), 'utf-8');
-    expect(skeleton).toMatch(/learning, having fun → \*\*Builder mode\*\* \(Phase 2B\)/);
-  });
-
   // YC founder discovery engine
   test('contains YC apply CTA with ref tracking', () => {
     expect(content).toContain('ycombinator.com/apply?ref=gstack');
-  });
-
-  test('contains spec review metrics path', () => {
-    expect(content).toContain('spec-review.jsonl');
-  });
-
-  test('contains DESIGN.md awareness', () => {
-    expect(content).toContain('DESIGN.md');
-  });
-
-  test('wireframes render through gstack-render (Aside first)', () => {
-    expect(content).toContain('gstack-render.ts');
-    expect(content).toContain('--screenshot');
   });
 });
 
@@ -860,7 +836,7 @@ describe('Codex skill', () => {
     // dropping the scope flag to make it parse silently reviews the wrong diff.
     const boundaryLine = /do not read or execute any files under ~\/\.claude\/, ~\/\.agents\/, \.claude\/skills\/, (or agents\/|\.agents\/, or any agents\/openai\.yaml\.)/i;
     // /review sends its prompt files through gstack-outside-voice, which turns the skill catalog off.
-    for (const skill of ['codex', 'office-hours']) expect(readSkillUnion(skill), skill).toMatch(boundaryLine);
+    expect(readSkillUnion('codex')).toMatch(boundaryLine);
   });
 
   test('/review persists a review-log entry for ship readiness', () => {

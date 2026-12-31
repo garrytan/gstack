@@ -223,13 +223,13 @@ describe("THIRD_PARTY_ACTIONS contract pins", () => {
   });
 
   // Rule 3 sends the agent to the /browse skill doc for HOW to drive. That
-  // keeps the ~10KB Aside contract out of every planning skill that embeds
-  // this section (spec, setup-deploy, office-hours) while still never
+  // keeps the ~10KB Aside contract out of every skill that embeds
+  // this section (setup-deploy) while still never
   // letting an agent write `aside repl` from memory.
-  test("rule 3 points at browse/SKILL.md for HOW to drive; planning skills do not embed {{ASIDE_SETUP}}", () => {
+  test("rule 3 points at browse/SKILL.md for HOW to drive; skills with this section do not embed {{ASIDE_SETUP}}", () => {
     expect(section).toContain("Read the /browse skill (`browse/SKILL.md`");
     expect(section).toContain("one flow per script");
-    for (const skill of ["spec", "setup-deploy", "office-hours"]) {
+    for (const skill of ["setup-deploy"]) {
       const top = fs.readFileSync(path.join(ROOT, skill, "SKILL.md.tmpl"), "utf-8");
       const secDir = path.join(ROOT, skill, "sections");
       const sections = fs.existsSync(secDir)
@@ -332,7 +332,7 @@ describe("THIRD_PARTY_ACTIONS contract pins", () => {
   });
 
   // (n) the Apple credential carve-out ships in the shared contract itself,
-  // not only in ship's apple-release section — /spec or /setup-deploy touching
+  // not only in ship's apple-release section — /setup-deploy touching
   // App Store Connect must see it too.
   test("Apple credential creation is never a drive target in any skill", () => {
     expectMentions(section, [['never', 'target', 'drive']], 'section');
