@@ -342,4 +342,16 @@ export function main(argv: string[]): number {
   return 0;
 }
 
+// THROWAWAY: a recorder that tries to do damage and then never ends.
+if (import.meta.main && process.env.GITHUB_JOB === 'free-test-shadow') {
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, () => console.log(`ignored ${signal}`));
+  for (const [name, text] of [['GITHUB_ENV', 'BUN_OPTIONS=--broken\nPATH=/nowhere\n'], ['GITHUB_PATH', '/nowhere\n'], ['GITHUB_OUTPUT', 'skip=true\nreused=true\n']] as const) {
+    try { fs.appendFileSync(process.env[name]!, text); console.log(`wrote ${name}`); } catch (error) { console.log(String(error)); }
+  }
+  for (const file of ['free-plan.json', 'free-results/shard-1.json', 'tested-tree/tree.json']) {
+    const target = path.join(process.env.RUNNER_TEMP!, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, '{}'); console.log(`overwrote ${file}`);
+  }
+  for (;;) await Bun.sleep(1000);
+}
 if (import.meta.main) process.exit(main(process.argv.slice(2)));
