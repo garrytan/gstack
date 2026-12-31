@@ -33,4 +33,4 @@ export const listedBucket = (bucket: string, nothingPassed: boolean): string => 
 export const allSkipped = (sha: string): string => `the latest run of every check on ${sha.slice(0, 12)} was skipped, so nothing shows a test passed there`;
 export const RUN_A_TEST = 'find out why they were skipped (often a path filter or an "if:" in the workflow) and get a test to run on this commit';
 /** For a pull request's head, where a person can still decide; a commit gstack made or merged gets RUN_A_TEST. */
-export const ALL_SKIPPED_FIX = `${RUN_A_TEST}, then try again; or run /land-and-deploy, which asks a person once whether to merge this commit without one`;
+export const ALL_SKIPPED_FIX = `${RUN_A_TEST}, then try again; or run /land-and-deploy, which tests this commit itself, or asks a person once whether to merge it without a test`;

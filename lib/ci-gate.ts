@@ -197,7 +197,7 @@ function evaluateOnce(gh: GhRunner, opts: CiGateOptions): CiGateResult {
   const before = readHead(gh, opts);
   if ('cause' in before) return fail(errorLines(before.cause, before.stderr));
   if (before.head !== opts.expectHead) {
-    return fail([`HEAD ${before.head}`, 'CAUSE the PR head is not the approved head', 'FIX rerun /land-and-deploy from Step 1 for the new head']);
+    return fail([`HEAD ${before.head}`, 'CAUSE the PR head is not the approved head', 'FIX read the new head, then start the merge again for it']);
   }
   const checkArgs = ['pr', 'checks', opts.pr, '--repo', opts.repo];
   const fields = ['--json', 'name,state,bucket,link'];
@@ -208,7 +208,7 @@ function evaluateOnce(gh: GhRunner, opts: CiGateOptions): CiGateResult {
   const after = readHead(gh, opts);
   if ('cause' in after) return fail(errorLines(after.cause, after.stderr));
   if (after.head !== before.head) {
-    return fail([`HEAD ${after.head}`, 'CAUSE the PR head moved while checks were being read', 'FIX rerun /land-and-deploy from Step 1 for the new head']);
+    return fail([`HEAD ${after.head}`, 'CAUSE the PR head moved while checks were being read', 'FIX read the new head, then start the merge again for it']);
   }
   const evaluation = evaluateChecks(required, all, opts.excludes, head.rows, head.skipped);
   if (evaluation.verdict === 'ERROR') return fail(errorLines(evaluation.cause, evaluation.stderr));

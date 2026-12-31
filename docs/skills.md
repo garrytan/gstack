@@ -642,17 +642,17 @@ Once I have decided what to build, nailed the technical plan, and run a serious 
 
 `/gstack-ship` is for the final mile. It is for a ready branch, not for deciding what to build.
 
-This is where the model should stop behaving like a brainstorm partner and start behaving like a disciplined release engineer. The heart of the page is two sentences:
+This is where the model should stop behaving like a brainstorm partner and start behaving like a disciplined release engineer. The heart of the page:
 
-> Right before you merge, read any new comments on the pull request and check that it still works together with what has landed on main since. After the release, wait ten minutes, look at the live site and its logs once more, put right whatever is broken, and tell me how it stands only after that.
+> Right before you merge, read any new comments on the pull request and check that it still works together with what has landed on main since. Don't say it's live until you've used what changed on the site its users use, and again ten minutes later. If something is wrong, fix it or put it back, and check that too.
 
-If you ask it to ship, release or go live, that's your yes to merging and releasing, and it doesn't ask again. Typed on its own, `/gstack-ship` stops once the pull request is open. The rest of the page is what gstack adds:
+If you ask it to ship, release or go live, that's your yes to merging and releasing, and it doesn't ask again. Typed on its own, `/gstack-ship` stops once the pull request is open. From the merge on it does what [`/land-and-deploy`](#land-and-deploy) does: both share one page and differ only in where they start. The rest of the page is what gstack adds:
 
 - **Get ready.** It never works on the base branch itself, corrects the docs the change makes wrong, and writes the version and changelog entry if the project keeps them.
 - **Test.** It runs the project's own tests on the commit it pushes.
 - **Push.** Every commit about to leave your machine is scanned for keys first, and it never force-pushes.
 - **Pull request.** It says how the change can be undone, and no reviewer starts. Data lost, private data or access exposed, money or messages sent, a permanent release, people hurt or outside code trusted can't be undone, and gets [a second look](../review/second-look.md) by two readers before the merge. [writing-prs.md](writing-prs.md) has the full shape.
-- **Merge.** Only the exact commit it tested, and not while someone asks to wait or a serious finding is open.
+- **Merge.** It reads the linked issue again and looks for new ones that mean the release has to wait. Then it merges only the exact commit it tested, and not while someone asks to wait or a serious finding is open.
 
 It runs no coverage audit, plan audit or docs audit of its own, sets no limits on tokens or time, and doesn't set up a test framework.
 
@@ -686,15 +686,15 @@ The consent rules are strict and pin-tested: one explicit question per task nami
 
 This gets a finished pull request to the people it's for, and doesn't call it live until it has used it there.
 
-`/gstack-ship` opens the pull request. `/land-and-deploy` takes it from there, in three steps:
+`/gstack-ship` opens the pull request. `/land-and-deploy` takes it from there, in three steps. If there's no pull request yet, it opens one first, the way `/gstack-ship` does.
 
-1. **Merge.** It reads the change, and if it sees something that could break the live site, it fixes that on the pull request first. Then it waits for the checks and merges exactly the commit it read. Every check has to have passed, and nobody may have put it on hold. It asks you before merging over a red check your repository doesn't require, or when no CI ran at all. It never uses `--admin` or auto-merge, and it leaves the branch where it is.
+1. **Merge.** It reads the change, and if it sees something that could break the live site, it fixes that on the pull request first. Then it waits for the checks and merges exactly the commit it read. Every check has to have passed, and nobody may have put it on hold. It asks you before merging over a red check your repository doesn't require. When no CI ran at all, it runs your project's tests on that commit itself, and asks you only if it can't. It never uses `--admin` or auto-merge, and it leaves the branch where it is.
 2. **Release.** It finds out how a merge reaches your users and starts the release if that doesn't happen by itself. If your project doesn't say how, it asks. Typing `/land-and-deploy` is your yes to both the merge and the release.
-3. **Use it, twice.** It does what the change is for on the address your users open, and again ten minutes later, because some releases break only after a few minutes. If something is wrong, it puts the old version back or fixes it, and checks that too.
+3. **Use it, twice.** It does what the change is for on the address your users open, and again ten minutes later, because some releases break only after a few minutes. If something is wrong, it puts the old version back or fixes it, and checks that too. It also finds out what else uses the thing you changed, checks it there, and names what it couldn't check.
 
 If it couldn't use the change on the live site, it says "merged, not confirmed live" and why. If there's nothing to release, like in a library, it says it's merged and stops.
 
-It works with GitHub.
+The merge command, `gstack-merge-pr`, works with GitHub. On another host it merges the way your project does.
 
 ### Setup
 

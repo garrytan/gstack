@@ -359,7 +359,7 @@
       "name": "land-and-deploy",
       "dir": "land-and-deploy",
       "pack": "release",
-      "description": "Merge a pull request once its checks pass, release it, and use what changed on the live site, now and ten minutes later. Use for: merge and deploy. (gstack)",
+      "description": "Merge a pull request, release it, and use what changed on the live site, twice. Use for: merge and deploy, land the pr, ship to production. (gstack)",
       "path": "land-and-deploy/SKILL.md",
       "template_path": "land-and-deploy/SKILL.md.tmpl"
     },
