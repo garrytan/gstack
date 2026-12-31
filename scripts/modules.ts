@@ -31,6 +31,9 @@ export const DEFAULT_LOADOUT = 'lean';
 export const IMPLICIT_PINS = ['skill:gstack', 'skill:gstack-upgrade', 'preamble:bash'];
 /** Modules gstack no longer ships. A saved spec or loadout that still names one keeps working: the name has no effect. */
 export const RETIRED_MODULES: ReadonlySet<string> = new Set([
+  'section:office-hours/alternatives', 'section:office-hours/landscape', 'section:office-hours/phase-2a-startup-diagnostic', 'section:office-hours/phase-2b-builder-brainstorm',
+  'section:office-hours/phase-2c-pivot-discovery', 'section:office-hours/preflight', 'section:office-hours/premises', 'section:office-hours/second-opinion',
+  'section:office-hours/third-party-actions', 'section:office-hours/visual-design',
   'section:review/adversarial', 'section:review/edge-case-audit', 'section:review/review-army',
 ]);
 const withoutRetired = (ids: string[]) => ids.filter(id => !RETIRED_MODULES.has(id));

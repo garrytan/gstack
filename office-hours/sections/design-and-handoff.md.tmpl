@@ -1,6 +1,6 @@
 ## Phase 4.5: Founder Signal Synthesis
 
-Before writing the design doc, synthesize the founder signals you observed during the session. These will appear in the design doc ("What I noticed") and in the closing conversation (Phase 6).
+Synthesize the founder signals you observed during the session. They appear in the design doc ("What I noticed") and in the closing conversation (Phase 6).
 
 Track which of these signals appeared during the session:
 - Articulated a **real problem** someone actually has (not hypothetical)
@@ -37,12 +37,12 @@ source of truth for all closing state (tier, resource dedup, journey tracking).
 
 Append one JSON line with these fields (substitute actual values from this session):
 - `date`: current ISO 8601 timestamp
-- `mode`: "startup" or "builder" (from Phase 1 mode selection)
-- `project_slug`: the SLUG value from the preamble
+- `mode`: "startup", or "builder" if it was for fun
+- `project_slug`: the SLUG value
 - `signal_count`: number of signals counted above
 - `signals`: array of signal names observed (e.g., `["named_users", "pushback", "taste"]`)
-- `design_doc`: path to the design doc that will be written in Phase 5 (construct it now); in a memo session leave it empty and put the memo path in `memo`
-- `assignment`: the assignment you will give in the design doc's "The Assignment" section
+- `design_doc`: path to the design doc you saved; in a memo session leave it empty and put the memo path in `memo`
+- `assignment`: the assignment in the design doc's "The Assignment" section
 - `resources_shown`: empty array `[]` for now (populated after resource selection in Phase 6)
 - `topics`: array of 2-3 topic keywords that describe what this session was about
 
@@ -52,268 +52,14 @@ Append one JSON line with these fields (substitute actual values from this sessi
 
 Phase 6 (Founder Resources) appends a second `mode: "resources"` entry.
 
----
-
-## Phase 5: Design Doc
-
-Write the design document to the project directory.
-
-```bash
-{{SLUG_SETUP}}
-BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH 2>/dev/null)
-RAW_BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null || true)
-[ -n "$RAW_BRANCH" ] || RAW_BRANCH="$BRANCH"
-USER=$(whoami)
-DATETIME=$(date +%Y%m%d-%H%M%S)
-echo "BRANCH_SLUG=$BRANCH RAW_BRANCH=$RAW_BRANCH"
-setopt +o nomatch 2>/dev/null || true  # zsh compat
-PRIOR=$(ls -t "$GSTACK_STATE_ROOT/projects/$SLUG/$USER-$BRANCH-design-"[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9].md 2>/dev/null | head -1)
-if [ -n "$PRIOR" ]; then echo "PRIOR=$PRIOR"; fi
-```
-
-**Design lineage:** If `$PRIOR` was printed above, add a `Supersedes:` field referencing it so design revisions chain across office hours sessions.
-
-Write to `<PROJECT_DIR>/{user}-{branch}-design-{datetime}.md` (`PROJECT_DIR` and sanitized filename slug `$BRANCH` printed above). Keep the doc's `Branch:` header line set to the raw git branch name (`$RAW_BRANCH`, preserving slashes like `feature/cart` separately from the sanitized filename slug `feature-cart`) so downstream `gstack-design-doc-find` ranks exact branch matches cleanly.
-
-**Memo session:** write `<PROJECT_DIR>/{user}-{branch}-memo-{datetime}.md` from the decision memo template below instead; its repo copy goes to `docs/memos/{topic-slug}.md`, never `docs/designs/`, so plan reviews never read it as a design. `Supersedes:` links design docs only.
-
-**Repo copy (dual-write).** When the session runs inside a git
-repository, ALSO write the doc to `docs/designs/{topic-slug}.md` in the repo —
-visible, committable, team-shareable. The `~/.gstack` copy is still written
-(memory ingest and cross-session discovery depend on it); the repo copy is
-what teammates and plan reviews read. Rules:
-
-1. **Scan at sink first.** The repo copy leaves the private store, so scan the
-   EXACT bytes before writing: write to a temp file, run
-   `~/.claude/skills/gstack/bin/gstack-redact --from-file <tmp>`; exit 3
-   (HIGH) blocks the repo copy (keep the ~/.gstack copy, tell the user why);
-   exit 2 (MEDIUM) confirms per finding before writing.
-2. **Fallback is never blocking.** Read-only checkout, non-git directory, a
-   failed write, or an unconfirmed MEDIUM → keep the `~/.gstack` copy and say
-   in one line why the repo copy was skipped. The handoff continues either way.
-3. **Name the repo path** in the handoff line and any approval questions when
-   the repo copy exists — that's the copy the user can open and commit.
-4. **Customer privacy.** Every repo write and rewrite names customers by role or
-   initials and leaves out deal amounts unless the founder says they can be
-   shared; the scan in rule 1 still runs on the exact bytes.
-
-**Decision-record concision.** The doc is a decision record, not a
-transcript: one bullet per decision with its why; an approach the user ruled
-out DURING the session gets one line (name + rejection reason), never a
-resurrected full section that re-argues the case; omit template sections that
-are empty or that restate what's already settled. No page cap — extra length
-must come from genuinely open questions, not template completeness.
-
-**Theory of Mind (cold-consumer check).** Before drafting, model the next
-consumer who will open this design doc cold — `/plan-eng-review`, a teammate,
-or a fresh agent session with zero chat history:
-1. Who is this for, and when will they see it?
-2. What context ships with the doc, and what stayed trapped in this conversation?
-3. How do we make sure the doc makes complete sense on its own?
-
-**Write for the target system's current state, not session chronology:** put
-the settled design, invariants, and concrete decisions up front; do not narrate
-how the conversation wandered, earlier pivots, or why deleted draft ideas used
-to exist. **After drafting (before spec review):** re-read the finished doc as
-a cold consumer and cut anything that only makes sense to someone who watched
-the chat — dangling references ("as we discussed", "the earlier option"),
-unexplained shorthand or acronyms, or chat-history artifacts.
-
-After writing, tell the user:
-**"Design doc saved to: {repo path if written, else ~/.gstack path}{when both: ' (cross-session copy in ~/.gstack)'}. /autoplan will find it automatically."**
-
-### Startup mode design doc template:
-
-```markdown
-# Design: {title}
-
-Generated by /office-hours on {date}
-Branch: {RAW_BRANCH}
-Repo: {owner/repo}
-Status: DRAFT
-Mode: Startup
-Supersedes: {prior filename — omit this line if first design on this branch}
-
-## Problem Statement
-{from Phase 2A}
-
-## Demand Evidence
-{from Q1 — specific quotes, numbers, behaviors demonstrating real demand}
-
-## Status Quo
-{from Q2 — concrete current workflow users live with today}
-
-## Target User & Narrowest Wedge
-{from Q3 + Q4 — the specific human and the smallest version worth paying for}
-
-## Constraints
-{from Phase 2A}
-
-## Premises
-{from Phase 3}
-
-## Cross-Model Perspective
-{If second opinion ran in Phase 3.5 (Codex or Claude subagent): independent cold read — steelman, key insight, challenged premise, prototype suggestion. Verbatim or close paraphrase. If second opinion did NOT run (skipped or unavailable): omit this section entirely — do not include it.}
-
-## Approaches Considered
-### Approach A: {name}
-{from Phase 4}
-### Approach B: {name}
-{from Phase 4}
-
-## Recommended Approach
-{chosen approach with rationale}
-
-## Open Questions
-{any unresolved questions from the office hours}
-
-## Success Criteria
-{measurable criteria from Phase 2A}
-
-## Distribution Plan
-{how users get the deliverable — binary download, package manager, container image, web service, etc.}
-{CI/CD pipeline for building and publishing — GitHub Actions, manual release, auto-deploy on merge?}
-{omit this section if the deliverable is a web service with existing deployment pipeline}
-
-## Dependencies
-{blockers, prerequisites, related work}
-
-## The Assignment
-{one concrete real-world action with a date and a number — not "go build it"}
-
-## Kill or Success Line
-{KILL/CONTINUE line if nobody has paid yet; SUCCESS line with a date if they have}
-
-## What I noticed about how you think
-{observational, mentor-like reflections referencing specific things the user said during the session. Quote their words back to them — don't characterize their behavior. 2-4 bullets.}
-```
-
-### Builder mode design doc template:
-
-```markdown
-# Design: {title}
-
-Generated by /office-hours on {date}
-Branch: {RAW_BRANCH}
-Repo: {owner/repo}
-Status: DRAFT
-Mode: Builder
-Supersedes: {prior filename — omit this line if first design on this branch}
-
-## Problem Statement
-{from Phase 2B}
-
-## What Makes This Cool
-{the core delight, novelty, or "whoa" factor}
-
-## Constraints
-{from Phase 2B}
-
-## Premises
-{from Phase 3}
-
-## Cross-Model Perspective
-{If second opinion ran in Phase 3.5 (Codex or Claude subagent): independent cold read — coolest version, key insight, existing tools, prototype suggestion. Verbatim or close paraphrase. If second opinion did NOT run (skipped or unavailable): omit this section entirely — do not include it.}
-
-## Approaches Considered
-### Approach A: {name}
-{from Phase 4}
-### Approach B: {name}
-{from Phase 4}
-
-## Recommended Approach
-{chosen approach with rationale}
-
-## Open Questions
-{any unresolved questions from the office hours}
-
-## Success Criteria
-{what "done" looks like}
-
-## Distribution Plan
-{how users get the deliverable — binary download, package manager, container image, web service, etc.}
-{CI/CD pipeline for building and publishing — or "existing deployment pipeline covers this"}
-
-## Next Steps
-{concrete build tasks — what to implement first, second, third}
-
-## What I noticed about how you think
-{observational, mentor-like reflections referencing specific things the user said during the session. Quote their words back to them — don't characterize their behavior. 2-4 bullets.}
-```
-
----
-
-### Decision memo template (memo sessions):
-
-```markdown
-# Decision memo: {title}
-
-Generated by /office-hours on {date}
-Branch: {RAW_BRANCH}
-Repo: {owner/repo}
-Status: DRAFT
-Mode: Discovery | Pivot
-
-## What we learned
-{the reality check's answer and the diagnostic evidence, 3-5 bullets}
-
-## The decision
-{continue, narrow or change direction, and why; for a pivot, love vs. size and the ceiling check}
-
-## The one action
-{one action with a date and a number}
-
-## KILL/CONTINUE
-By {date}, if {behavior or dollar test} is not true, change direction.
-
-## First week
-{3-5 concrete steps}
-
-## Wedge spec
-{only when the action is a build: one user, one workflow, what ships, what is flagged for later}
-
-## What I noticed about how you think
-{2-4 bullets quoting their words}
-```
-
----
-
-Memo session: skip the spec review below and go straight to showing the memo.
-
-{{SPEC_REVIEW_LOOP}}
-
----
-
-**Before asking for approval, output the full design doc inline.**
-
-Print the complete contents of the design doc as direct assistant text in the
-conversation — do NOT ask the user to open the file, and do NOT rely on a
-`Bash cat` or `Read` tool call to show it. Tool outputs are frequently
-collapsed in the Claude Code UI, which leaves the user approving a document
-they cannot actually see. The one place the full doc is guaranteed to render
-is the assistant message itself.
-
-Format: a short preamble (`Here is the design doc saved to {path} — please
-review before approving:`) followed by the verbatim document body. Then
-proceed to the AskUserQuestion below.
-
-Present the reviewed design doc to the user via AskUserQuestion:
-- A) Approve — mark Status: APPROVED (in both ~/.gstack and repo copy if written) and proceed to handoff
-- B) Revise — specify which sections need changes (loop back to revise those sections)
-- C) Start over — return to Phase 2 (the unapproved file stays Status: DRAFT and will not shadow an earlier Status: APPROVED doc)
-
-**After APPROVED, with a KILL/CONTINUE or SUCCESS line:** record the approved line, never a draft:
+**If the page has a kill or success line they agreed to,** record it, so the next session starts with it:
 `~/.claude/skills/gstack/bin/gstack-developer-profile --log-session '{"date":"TIMESTAMP","mode":"commitment","project_slug":"SLUG","kill_date":"YYYY-MM-DD","kill_test":"THE_TEST"}' 2>/dev/null || true` (JSON-escape THE_TEST; `'` → `'\''`)
-
-{{GBRAIN_SAVE_RESULTS}}
-
-{{BRAIN_CACHE_REFRESH}}
 
 ---
 
 ## Phase 6: Handoff — The Relationship Closing
 
-Once the design doc is APPROVED, deliver the closing sequence. After a memo, restate the one action and its KILL/CONTINUE date ("Come back on <date> and we'll check it together") and skip the next-skill recommendations. The closing adapts based
+Once they agreed and the doc is saved, deliver the closing sequence. After a memo, restate the one action and its date ("Come back on <date> and we'll check it together") and skip the next-skill recommendations. The closing adapts based
 on how many times this user has done office hours, creating a relationship that deepens
 over time.
 
@@ -380,7 +126,7 @@ Then use AskUserQuestion: "Would you consider applying to Y Combinator?"
 
 - **Middle tier** (1-2 signals, or builder whose project solves a real problem):
 
-> A personal note from me, Garry Tan, the creator of GStack: what you just experienced, the premise challenges, the forced alternatives, the narrowest-wedge thinking, is about 10% of what working with a YC partner is like. The other 90% is a network, a batch of peers building alongside you, and partners who push you every week to find the truth faster.
+> A personal note from me, Garry Tan, the creator of GStack: what you just experienced, the hard questions, the sum, the push to the one thing that matters, is about 10% of what working with a YC partner is like. The other 90% is a network, a batch of peers building alongside you, and partners who push you every week to find the truth faster.
 >
 > You're building something real. If you keep going and find that people actually need this, and I think they might, please consider applying to Y Combinator. Thank you for using GStack.
 >
@@ -564,62 +310,22 @@ If A: run `open URL1 && open URL2 && open URL3` (opens each in default browser).
 If B/C/D: run `open` on the selected URL only.
 If E: proceed to next-skill recommendations.
 
-### Next-skill recommendations — hand the user into the loop
+### Next-skill recommendations
 
-Don't just list options. Offer to launch the next review NOW so the design doc flows
-straight into a structured review. Map the design-doc mode to the recommended option
-(default `/plan-eng-review` when ambiguous — it has the broadest real-world use and the
-strongest retention).
+One review fits next: `/plan-ceo-review` when they might be building too little or the wrong thing, `/plan-eng-review` when it's clear what to build or you're unsure, `/plan-design-review` when it's mostly about screens.
 
-**Filter by installed availability first.** Check your available-skills list before
-recommending or offering to launch a skill — never offer to launch or invoke a skill
-that is not installed (for example, `/plan-design-review` is in the opt-in `design`
-pack and is absent on a default core install). When a mode-mapped skill is not
-installed, omit it from the launch options, recommend an installed alternative
-(`/plan-eng-review` or `/plan-ceo-review`), and note how to add it without replacing
-saved packs: `./setup --add-include plan-design-review`.
+**Filter by installed availability first.** Check your available-skills list and never offer to launch or invoke a skill that isn't in it. `/plan-design-review` isn't part of a default install: name one of the other two, and say that `./setup --add-include plan-design-review` adds it without replacing what's installed.
 
-**If `PROACTIVE` is `false` or `off`, OR `CONDUCTOR_SESSION: true`:** do NOT auto-launch.
-Recommend in one line (installed skills only) and stop; the user invokes:
-- EXPANSION / ambitious → "Next: `/plan-ceo-review` to check it's the right thing to build and find the 10-star product."
-- well-scoped → "Next: `/plan-eng-review` to lock architecture, tests, and edge cases."
-- visual/UX-heavy → if `/plan-design-review` is installed: "Next: `/plan-design-review` for a visual/UX pass." Otherwise: "Next: `/plan-eng-review` to lock architecture, tests, and edge cases (or add `/plan-design-review` without replacing saved packs: `./setup --add-include plan-design-review`)."
+**If `PROACTIVE` is `false` or `off`, OR `CONDUCTOR_SESSION: true`:** do NOT auto-launch. Name the review in one line and stop.
 
-**Otherwise**, offer via AskUserQuestion (D<N> format from the preamble), including only
-options whose skill is in your available-skills list (omit any uninstalled skill and
-re-letter remaining options cleanly):
+**Otherwise** ask with AskUserQuestion: run it now (recommended), run the other one, or not now. When they pick one, log it, then start it with the Skill tool. It finds the design doc by itself. Replace `SESSION_ID` with the value the skill start printed:
 
-D<N> — Run the next review now?
-Project/branch/task: the design doc you just wrote for this feature.
-ELI10: You just wrote a design doc. The natural next step is a structured review that
-catches scope and architecture problems before you build. I can launch it right now, or
-you can run it later yourself.
-Stakes if we pick wrong: skipping review means problems surface mid-build, costing rework.
-Recommendation: the installed mode-mapped option (`/plan-eng-review` if unsure or if
-`/plan-design-review` is not installed) because it locks the plan before any code is written.
-Completeness: /plan-eng-review=10/10, /plan-ceo-review=9/10, /plan-design-review=8/10 (when installed), Not now=3/10 (match the option letters shown)
-Pros / cons:
-A) Run /plan-eng-review now (recommended)
-  ✅ Locks architecture, tests, and edge cases before a line of code is written
-  ❌ Adds ~15 min CC now (human: 1-2 hrs of review compressed)
-B) Run /plan-ceo-review now
-  ✅ Pressure-tests ambition and scope — finds the 10-star version of the product
-  ❌ Lower value when the scope is already tight and well understood
-C) Run /plan-design-review now (only when `/plan-design-review` is installed; otherwise omit C and note `./setup --add-include plan-design-review`)
-  ✅ Catches visual/UX problems while they are still cheap plan-stage changes
-  ❌ Little value for backend-only or non-visual features
-D) Not now — I'll run a review later
-  ✅ Keeps you in flow if you want to start building immediately
-  ❌ Review gaps compound; problems get more expensive after code exists
-Net: 15 minutes of structured review now against rework risk later.
-
-On the user's SELECTION of an installed launch option (not on invocation success), log the handoff, then invoke
-the chosen skill via the **Skill tool** (it auto-discovers the design doc). In both log
-commands, replace `SESSION_ID` with the value the skill-start output echoed:
 ```bash
 ~/.claude/skills/gstack/bin/gstack-telemetry-log --event-type handoff --skill office-hours --outcome accepted --session-id "SESSION_ID" 2>/dev/null || true
 ```
-On "Not now" (option D, or C when `/plan-design-review` is omitted), log declined and stop:
+
+On "Not now", log that and stop:
+
 ```bash
 ~/.claude/skills/gstack/bin/gstack-telemetry-log --event-type handoff --skill office-hours --outcome declined --session-id "SESSION_ID" 2>/dev/null || true
 ```
@@ -630,7 +336,7 @@ The design doc at `~/.gstack/projects/` is automatically discoverable by downstr
 
 ## Before telemetry: confirm this run's design doc
 
-Check the `~/.gstack` copy this run wrote in Phase 5, by its exact path (never the newest file in
+Check the `~/.gstack` copy this run wrote, by its exact path (never the newest file in
 the folder; another session may have written it):
 
 ```bash
@@ -644,9 +350,6 @@ if [ -s "$DOC" ] && [ -f "$P" ]; then
 fi
 ```
 
-Replace DESIGN_DOC_PATH with that path, or with nothing if no doc was written. In host plan mode, set HOST_PLAN_PATH to the absolute path of the plan file holding this doc, else nothing; its edits are written through to the doc, the source of truth. After `PLAN_COPY: written through`, rewrite any repo copy from the doc (Phase 5 scan rule). OUTCOME is `success`
+Replace DESIGN_DOC_PATH with that path, or with nothing if no doc was written. In host plan mode, set HOST_PLAN_PATH to the absolute path of the plan file holding this doc, else nothing; its edits are written through to the doc, the source of truth. After `PLAN_COPY: written through`, rewrite any repo copy from the doc (scan it first, as when you saved it). OUTCOME is `success`
 only after `DESIGN_DOC: ok`; otherwise use `abort` if the user ended the session, else `error`.
 
----
-
-{{LEARNINGS_LOG}}

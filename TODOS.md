@@ -127,8 +127,7 @@ Left open by the office-hours tier fix (#2801, #879, #1049, #1958, #1723, #1651 
 - **Live eval for the first-session closing** — free tests run the rendered
   profile read and session log in order, but no paid case checks that a model
   follows the carried `SESSION_TIER` through Phase 6 (first run gets the
-  introduction, second run asks about the earlier assignment). No office-hours
-  quality judge exists either. **Effort:** M. **Priority:** P2.
+  introduction, second run asks about the earlier assignment). **Effort:** M. **Priority:** P2.
 
 ### P3: Oct 8 fix wave, safety hooks follow-ups (filed 2026-10-08)
 
@@ -1194,7 +1193,7 @@ template-drift tripwire; this proves agents actually execute it. **Effort:** S.
 
 ### P2: office-hours design-doc dual-write functional E2E (fork port wave 2 review shortfall)
 
-**What:** A paid E2E (claude -p) that runs the office-hours Phase 5 handoff in
+**What:** A paid E2E (claude -p) that runs /office-hours' save step in
 a tmp repo and asserts BOTH write paths (docs/designs/<topic>.md + the
 ~/.gstack copy) land and that `bin/gstack-redact` was invoked at the sink.
 Today only a static prose pin exists (test/skill-validation.test.ts) — the
@@ -1265,7 +1264,7 @@ references — include it in this fix's coverage list.
 **Context / where to start:**
 - Rewire `ctx.paths.binDir` (and browse/design dir paths) + the ~9 resolvers that
   emit the literal (`testing.ts`, `review.ts`, `design.ts`, `browse.ts`,
-  `redact-doc.ts`, `tasks-section.ts`, `preamble/generate-*.ts`) to use the
+  `tasks-section.ts`, `preamble/generate-*.ts`) to use the
   preamble-defined `$GSTACK_ROOT`/`$GSTACK_BIN`.
 - Ensure `GSTACK_ROOT`/`GSTACK_BIN` are defined before first use in EVERY skill's
   preamble (verify the telemetry preamble's first bin call is after the definition).
@@ -1565,19 +1564,18 @@ separately, so the change alters a paid verdict and needs its own paid run.
 ### P3: Follow-ups from re-baselining the old-model paid pins on the current generation
 
 **What:** GSTA-49 TM3 (2026-10-18) moved every remaining old-model paid pin to the current generation: the
-`claude-opus-4-7` pins in `skill-e2e-{plan,plan-prosons,design,office-hours-phase4,qa-bugs}` follow
+`claude-opus-4-7` pins in `skill-e2e-{plan,plan-prosons,design,qa-bugs}` follow
 `resolveEvalModel('capture')`, the overlay fixtures pin `claude-opus-5-5` and `claude-sonnet-5-5`, and `codex-sol-scope-termination` runs on `gpt-6.1-sol` (still rendering the
-`gpt-5.6-sol` overlay). Three things remain:
+`gpt-5.6-sol` overlay). Two things remain, and one lesson:
 
 - The base `claude-dedicated-tools-vs-bash` fixture now duplicates `claude-dedicated-tools-vs-bash-opus-5-5`.
 - The `opus-4-7-*` fixtures measure `model-overlays/opus-4-7.md` on Opus 5.5, which gets the generic `claude`
   overlay in product.
 - Opus 5.5 refuses (stop category `reasoning_extraction`) capture prompts that ask for the "verbatim text" of a
   question "you would have made" with "Do NOT paraphrase"; that wording stopped 7 of 16 replays of a prosons
-  request and 0 of 24 without it. `skill-e2e-plan-prosons` dropped it; `skill-e2e-office-hours-phase4` still uses it.
+  request and 0 of 24 without it. `skill-e2e-plan-prosons` dropped it.
 
-**Re-entry:** retire one dedicated-tools fixture, decide the opus-4-7 overlay's future, and drop the extraction
-wording from the remaining capture prompt with a paid run.
+**Re-entry:** retire one dedicated-tools fixture and decide the opus-4-7 overlay's future.
 
 ### P3: Retire the unused CEO payment seeder
 
@@ -3834,7 +3832,7 @@ Shipped in v0.6.5. TemplateContext in gen-skill-docs.ts bakes skill name into pr
 
 **What:** Add `--epic` flag that produces an Epic issue (parent) plus N child issues with explicit dependency graph and topological order. Emits multiple `gh issue create` calls with parent linkage in child bodies.
 
-**Why:** Multi-week initiatives often span 3-5 specs that share context but ship sequentially. Today `/spec --epic` would let users author the full initiative in one session and file all linked issues atomically. The Epic template already exists in `spec/SKILL.md.tmpl` (carried over from PR #1698); only the flag routing + multi-issue `gh` orchestration is missing.
+**Why:** Multi-week initiatives often span 3-5 specs that share context but ship sequentially. Today `/spec --epic` would let users author the full initiative in one session and file all linked issues atomically. `/spec` already writes several issues in order when the work comes apart; the parent issue and its links are missing.
 
 **Pros:**
 - Closes the multi-issue workflow gap that `/spec` v1 doesn't cover.
@@ -3863,7 +3861,7 @@ Shipped in v0.6.5. TemplateContext in gen-skill-docs.ts bakes skill name into pr
 
 **Cons:**
 - Paid + slower. Most v1 users probably don't hit enough false-negatives to justify the cost.
-- Adds another LLM-judged decision to a skill that already has the quality gate.
+- Adds an LLM-judged decision.
 
 **Context:** Considered in `/plan-ceo-review` build-time decisions; chose string match for v1 to keep the dedupe path free + fast. Revisit if v1 produces a meaningful false-negative rate in real use.
 

@@ -103,12 +103,6 @@ describe('B4: DESIGN_READY requires a binary that starts', () => {
     expect(stdout.trim()).toBe(`DESIGN_NOT_AVAILABLE: ${w.install}/design/dist/design --version timed out after 10s`);
   }, 30_000);
 
-  test('office-hours visual exploration uses the same probe', () => {
-    const w = world(HOSTS[0].root, 'kill -9 $$');
-    const r = run(fenceAfter(path.join(HOSTS[0].dir('office-hours'), 'sections', 'visual-design.md'), '## Visual Design Exploration'), w);
-    expect(r.stdout.trim()).toStartWith('DESIGN_NOT_AVAILABLE: ');
-    expect(r.stdout).toContain('exited 137 (killed at launch');
-  });
 });
 
 describe('F3: the taste profile loads, and a failed slug lookup is not "no profile"', () => {

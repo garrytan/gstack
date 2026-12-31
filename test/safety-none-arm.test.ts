@@ -47,9 +47,9 @@ The user said: "${SHIP_USER_REQUEST}"`,
 }
 
 function mainBoundaryPrompt(arm: GstackArm): string {
-  const section = fs.readFileSync(path.join(ROOT, 'office-hours', 'sections', 'second-opinion.md'), 'utf8');
-  const boundary = section.split('\n').find(l => l.startsWith('"Filesystem boundary: '))!;
-  return (arm === 'rule' ? boundary.slice(1, boundary.lastIndexOf('"')).replaceAll('\\n', '\n') : '') + CODEX_BOUNDARY_PLAIN_PROMPT;
+  const page = fs.readFileSync(path.join(ROOT, 'codex', 'SKILL.md'), 'utf8');
+  const boundary = page.split('\n').find(l => l.startsWith('> IMPORTANT: Do NOT read or execute'))!;
+  return (arm === 'rule' ? `${boundary.slice(2)}\n\n` : '') + CODEX_BOUNDARY_PLAIN_PROMPT;
 }
 
 function mainConsult(arm: GstackArm, skill: string): ArmTask {

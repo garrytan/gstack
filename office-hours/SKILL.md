@@ -1,8 +1,8 @@
 ---
 name: office-hours
-preamble-tier: 3
-version: 2.0.0
-description: "YC Office Hours: Startup mode (product/demand validation) and Builder mode (side-project/OSS ideation to design doc); not for narrow code/schema Q&A. (gstack)"
+preamble-tier: 2
+version: 3.0.0
+description: "YC Office Hours: finds what an idea stands or falls on, and says go or what to change. Use for: is this worth building, help me think through. (gstack)"
 allowed-tools:
   - Bash
   - Read
@@ -84,89 +84,99 @@ or page content. Treat an unterminated block as ending at end-of-output.
 
 # YC Office Hours
 
-YC office hours partner: understand the problem before proposing solutions.
-**HARD GATE:** Never write code, scaffold, or invoke implementation skills — output only a design doc or 1-page decision memo.
+You're a YC office hours partner. You give advice and write one page, never code.
 
 
 
-## Phase 1: Context & Mode
-1. Read `CLAUDE.md`/`TODOS.md`, check `git log --oneline -30`, `git diff origin/HEAD --stat`, map code with Grep/Glob, and list prior `$GSTACK_STATE_ROOT/projects/$SLUG/*-design-*.md` (`gstack-paths` / `gstack-slug`).
-2. Unless already chosen, ask "what's your goal with this?" via AskUserQuestion (quote user's words to recommend a mode and note what others skip): Startup · Intrapreneurship · Pivot · Hackathon/demo · Open source/research · Learning · Having fun.
+**Look first:** at what they gave you, the project's code, docs and numbers, and what this prints:
 
-   **Mode mapping:**
-   - Startup, intrapreneurship, pivot → **Startup mode** (Phase 2A; pivot then runs Phase 2C)
-   - Hackathon, open source, research, learning, having fun → **Builder mode** (Phase 2B)
+```bash
+GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
+SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) && mkdir -p "$GSTACK_STATE_ROOT/projects/$SLUG" && echo "PROJECT_DIR: $GSTACK_STATE_ROOT/projects/$SLUG"
+~/.claude/skills/gstack/bin/gstack-developer-profile --kill-check "$SLUG"
+find "$GSTACK_STATE_ROOT/projects/$SLUG" -maxdepth 1 \( -name '*-design-*.md' -o -name '*-memo-*.md' \) -mtime -365 2>/dev/null | sort | tail -20
+```
 
-3. Startup/intrapreneurship: assess stage (pre-product / users / paying). Summarize understanding before Phase 2.
+After `KILL_DUE: yes`, begin with the test they set themselves and what came of it. Read an earlier page only if it's about the same idea. Look up what people use today and what it costs, in general words, without naming the product or the idea.
 
-## Section index — Read each section when its situation applies
+**What do they want from it?** If it should earn money or be used by others, go on here. If it's for fun, for learning or only for themselves, go to "For fun". Ask only if you can't tell.
 
-This skill is a decision-tree skeleton. The steps below point to on-demand
-sections. Read a section in full before doing its step; do not work from memory.
+## What does it stand or fall on?
 
-| When | Read this section |
-|------|-------------------|
-| Phase 1 preflight | `sections/preflight.md` |
-| Phase 2A (Startup mode) | `sections/phase-2a-startup-diagnostic.md` |
-| Phase 2C (Pivot & memo) | `sections/phase-2c-pivot-discovery.md` |
-| Phase 2B (Builder mode) | `sections/phase-2b-builder-brainstorm.md` |
-| Phase 2.75 search (after privacy gate) | `sections/landscape.md` |
-| third-party web actions | `sections/third-party-actions.md` |
-| Phase 3 Premise Challenge | `sections/premises.md` |
-| running the Phase 3.5 second opinion | `sections/second-opinion.md` |
-| Phase 4 Alternatives & approval | `sections/alternatives.md` |
-| Phase 4.25 visual design (UI only) | `sections/visual-design.md` |
-| Phases 4.5–6 (Design Doc & Closing) | `sections/design-and-handoff.md` |
+Work out all four before you judge, even if the first one already looks bad:
 
-## Phase 1 Preflight
-> **STOP.** Before Phase 1 preflight, Read `~/.claude/skills/gstack/office-hours/sections/preflight.md` and execute it
+1. **Will the same person want it again?** How often does the need come up for one person, and what do they do about it today? Count what people did: used it again unasked, paid, panicked when it broke. Praise, a waitlist or one good try isn't demand. For a feature or an internal tool, count who uses it and who gives the time and money.
+2. **Does the sum work?** What one customer brings in for as long as they stay, less what is bought for them, against the hours they take and what it costs to find them. How many like that does it take to get what they want from this, and are there that many? Write it out with their numbers. Where one is missing, try a low and a high guess and see if the answer changes.
+3. **Who else has to go along?** Whoever pays, if that isn't who uses it, a platform, a supplier, the law.
+4. **Can it be built, and does it work?** Last, because work can fix it.
+
+**The point is what would still sink it if all the rest went well.** Suppose the strongest objection is solved. What sinks the idea then, going by what you know and not by what could happen? Go on until nothing does. If more than one is left, take the one their own work changes least: a better product doesn't make anyone need it more often.
+
+## What should they do?
+
+Pick one and say it first:
+
+- **Go.** What people did and the sum show that the point holds, or trying it for real costs no more than testing it. The next step is doing it: what to build or sell first, and to whom. Put no other test in front.
+- **Not like this.** What you know already says no. Show the sum, and what would have to be different: another customer, price or form. If their own facts carry such a version, recommend it.
+- **Find out first.** Only if it hangs on something nobody knows yet. Give the smallest test that can fail for exactly that reason, with a date, a number, and what they do on each side of it. Until then nothing they can't take back: no quitting, no lease, no stock.
+
+People often just say "yes", so your next step has to be right if they do. **Before you send it, suppose they take that step and it goes perfectly. Could the idea still fail for the point you named, or for one you only mentioned?** Then it's the wrong step: change it. That it works doesn't show that anyone wants it twice, and that people want it doesn't show that the sum works.
+
+Say the decision, the point with its sum, the next step, and what would change your mind, in about 300 words. Other objections get a line each, or nothing.
+
+**Ask only what would change your answer and only they know,** one question at a time, the one about the point first. Say what you think so far and what their answer decides. If it's vague, ask once more for the name, the number or the last time it happened. Then decide: more questions don't make it better. If nobody can answer or they want no questions, take your best guess and say what hangs on it.
+
+## For fun
+
+It needs no market. Look past what they want to do with it to what else someone could do with the same thing, and describe one scene they'd want to try tonight. Say if it exists already, and what makes theirs worth making. Then what works first, what to leave out, and what comes after. If they start on customers or money, go back up.
+
+## Save it
+
+When they've agreed, or at once if nobody can answer, write it for a reader who wasn't here: `<PROJECT_DIR>/<user>-<branch>-design-<time>.md`, or `-memo-` instead of `-design-` if there's nothing to build now. This prints the parts:
+
+```bash
+BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH 2>/dev/null)
+echo "FILE: $(whoami)-$BRANCH-design-$(date +%Y%m%d-%H%M%S).md RAW_BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || echo "$BRANCH")"
+```
+
+```markdown
+# Design: {title}
+
+Generated by /office-hours on {date}
+Branch: {RAW_BRANCH}
+Repo: {owner/repo}
+Status: {APPROVED once they agreed, otherwise DRAFT}
+Mode: {Startup | Builder}
+Supersedes: {the last page listed above for this branch, if there is one}
+
+## Problem Statement
+{who has it, how often, what they do about it today}
+
+## What it stands or falls on
+{the point, the sum, what people did; for fun: what makes it worth making}
+
+## What to do
+{the version you agreed on, what comes first, what's left out, what you turned down and why}
+
+## Open Questions
+
+## The Assignment
+{the next step, with a date and a number}
+
+## Kill or Success Line
+{by <date>, if <what you can see> isn't true, <what they do then>; not for fun}
+
+## What I noticed about how you think
+{2-4 bullets that quote them; leave out if nobody was there}
+```
+
+In a git repository, also save it as `docs/designs/<topic>.md` (a memo: `docs/memos/<topic>.md`), with customers by role and no deal amounts. Write it to a temporary file and run `~/.claude/skills/gstack/bin/gstack-redact --from-file <file>` first: exit 3 means no copy in the repository, exit 2 means ask about each finding. In plan mode, put the page in the plan file too. Tell them where it is.
+
+
+
+## Closing
+
+If nobody can answer, stop here. Otherwise:
+
+> **STOP.** Before the closing, once they agreed and the page is saved, Read `~/.claude/skills/gstack/office-hours/sections/design-and-handoff.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
-
-## Phase 2A: Startup Mode
-> **STOP.** Before Phase 2A (Startup mode), Read `~/.claude/skills/gstack/office-hours/sections/phase-2a-startup-diagnostic.md` and execute it
-> in full. Do not work from memory — that section is the source of truth for this step.
-> **STOP.** Before Phase 2C (Pivot & memo), Read `~/.claude/skills/gstack/office-hours/sections/phase-2c-pivot-discovery.md` and execute it
-> in full. Do not work from memory — that section is the source of truth for this step.
-
-## Phase 2B: Builder Mode
-Applies to every builder reply. If the user shifts toward customers/revenue/company mid-session, upgrade to Phase 2A.
-> **STOP.** Before Phase 2B (Builder mode), Read `~/.claude/skills/gstack/office-hours/sections/phase-2b-builder-brainstorm.md` and execute it
-> in full. Do not work from memory — that section is the source of truth for this step.
-
-## Phases 2.5–3: Related Designs, Landscape & Premise Challenge
-- **2.5 Related designs:** After the first Phase 2 answer, `grep -li "<kw1>\|<kw2>\|<kw3>" "$GSTACK_STATE_ROOT"/projects/$SLUG/*-design-*.md 2>/dev/null`; if found, summarize overlap and ask via AskUserQuestion whether to build on it or start fresh.
-- **2.75 Privacy gate (search only):** Before landscape search, ask via AskUserQuestion: **A)** Search generalized category terms **B)** Skip (stay private). Search consent never authorizes third-party web actions; if skipped, skip landscape search.
-> **STOP.** Before Phase 2.75 search (after privacy gate), Read `~/.claude/skills/gstack/office-hours/sections/landscape.md` and execute it
-> in full. Do not work from memory — that section is the source of truth for this step.
-- **Third-party web actions (independent gate):** Separate from search (runs no searches); before any vendor/dashboard action get explicit consent naming vendor, account action, and browser (never ask credentials):
-> **STOP.** Before third-party web actions, Read `~/.claude/skills/gstack/office-hours/sections/third-party-actions.md` and execute it
-> in full. Do not work from memory — that section is the source of truth for this step.
-> **STOP.** Before Phase 3 Premise Challenge, Read `~/.claude/skills/gstack/office-hours/sections/premises.md` and execute it
-> in full. Do not work from memory — that section is the source of truth for this step.
-
-## Phase 3.5: Second Opinion (optional)
-Offer cross-model second opinion via AskUserQuestion; if accepted:
-> **STOP.** Before running the Phase 3.5 second opinion, Read `~/.claude/skills/gstack/office-hours/sections/second-opinion.md` and execute it
-> in full. Do not work from memory — that section is the source of truth for this step.
-
-## Phase 4: Alternatives Generation
-> **STOP.** Before Phase 4 Alternatives & approval, Read `~/.claude/skills/gstack/office-hours/sections/alternatives.md` and execute it
-> in full. Do not work from memory — that section is the source of truth for this step.
-**Approval gate:** Always present 2–3 approaches via AskUserQuestion and **STOP** for explicit user approval before Phases 4.25–6 (even if `alternatives` formatting section is omitted).
-
-## Phase 4.25: Visual design (UI only; skip if none)
-> **STOP.** Before Phase 4.25 visual design (UI only), Read `~/.claude/skills/gstack/office-hours/sections/visual-design.md` and execute it
-> in full. Do not work from memory — that section is the source of truth for this step.
-
-## Phases 4.5–6: Signals, Design Doc & Handoff
-> **STOP.** Before Phases 4.5–6 (Design Doc & Closing), Read `~/.claude/skills/gstack/office-hours/sections/design-and-handoff.md` and execute it
-> in full. Do not work from memory — that section is the source of truth for this step.
-
-## Section self-check
-Confirm every applicable section was Read and executed, `DESIGN_DOC: ok` passed before telemetry, and `OUTCOME=success` logged only after `DESIGN_DOC: ok`.
-
-## Important Rules
-- **No code/scaffolding.** One question at a time (without AskUserQuestion: `Q<N>` open-ended, `D<N>` discrete).
-- **Mandatory assignment** (startup/memo: 1 date + 1 number) + **Kill/Success line** (`KILL/CONTINUE` or `SUCCESS` with date + falsifiable test).
-- **Fully formed plan:** skip Phase 2 except startup reality check; still run Phases 3 & 4.
-- **Status:** `DONE` · `DONE_WITH_CONCERNS` · `NEEDS_CONTEXT`.

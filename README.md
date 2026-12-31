@@ -18,7 +18,7 @@ Then go to a branch with changes you haven't pushed and run `/review`. In Codex 
 
 These commands are called skills. gstack has more, but these three are enough to begin.
 
-- **`/office-hours`: before you build.** It asks about your idea one question at a time, offers two or three ways to do it, and writes a design doc. It doesn't write code.
+- **`/office-hours`: before you build.** It finds the one point your idea stands or falls on, says go, not like this, or what to find out first, and writes that down as a design doc. It doesn't write code.
 - **`/review`: when you have changes.** It reads everything on your branch, uncommitted work included. It fixes the bugs it can prove and asks you when a fix is a design choice. It doesn't commit or push.
 - **`/gstack-ship`: when you're ready.** It runs your tests, corrects the docs, scans for keys, pushes and opens the pull request, which says how to undo the change. If you ask it to ship or release, it also merges, gets it live and looks at the live site again ten minutes later.
 
@@ -63,7 +63,7 @@ To find out, we compare gstack with the same model working without it, publish t
 | `/plan-eng-review` | Unclear, from a few runs. On three real features, the code passed as many hidden checks as without it, or more. Asking Claude for the gaps in one sentence [did as well](https://github.com/garrytan/gstack/pull/5988). In November, on Opus 5.5, an older version [made no clear difference](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-11-23-geva-543-eng-review-planted-results/README.md) on 64 real bugs, against a plain review of the plan. |
 | `/plan-ceo-review` | Mixed. In [our second test](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-30-geva-1035-plan-ceo-review-second-proof-result.md) it was right on 17 of 40 changes that were later taken back, plain Opus on 6. But it also changed healthy plans more often: right on 4 of 8, plain on 6. A plan costs about $0.34 more than with plain Opus. |
 | `/autoplan` | Not compared on this version |
-| `/office-hours` | Not compared on this version |
+| `/office-hours` | No benefit shown. In a small blind test on four startup ideas its advice was right in 4 of 8 tries, plain Opus in 5 of 8, too close to tell apart. A session costs about $0.17 more than with plain Opus. |
 | `/qa` | Tie: as many planted bugs found, at about twice the cost. **Removed.** |
 | `/design-review` | Loss: the plain request gave better pages for less money. **Removed.** |
 

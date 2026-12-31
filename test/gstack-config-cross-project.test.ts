@@ -70,10 +70,10 @@ describe("cross_project_learnings set domain (#2673)", () => {
 
 describe("rendered LEARNINGS_SEARCH CROSS_PROJECT normalization", () => {
   const ROOT = path.resolve(import.meta.dir, "..");
-  const preflight = fs.readFileSync(path.join(ROOT, "office-hours", "sections", "preflight.md"), "utf8");
-  const startIdx = preflight.indexOf("_CROSS_PROJ=$(");
-  const endIdx = preflight.indexOf("\n```", startIdx);
-  const renderedBlock = preflight.slice(startIdx, endIdx);
+  const page = fs.readFileSync(path.join(ROOT, "design-consultation", "SKILL.md"), "utf8");
+  const startIdx = page.indexOf("_CROSS_PROJ=$(");
+  const endIdx = page.indexOf("\n```", startIdx);
+  const renderedBlock = page.slice(startIdx, endIdx);
 
   function runRenderedLearnings(opts: { brokenConfig?: boolean } = {}) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gstack-learnings-xproj-"));

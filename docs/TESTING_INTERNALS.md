@@ -197,7 +197,7 @@ When burst PR concurrency saturated that 20-job GitHub cap, only the heavy Linux
 `free-suite` shards returned to `ubicloud-standard-8` at 10 shards and k = 4
 for trusted same-repository pull requests and `main` pushes. The lightweight jobs
 (`reuse`, `docs-scope`, `docs-lane`, `free-plan`, `typecheck`, `quick-bun-default`,
-`free-tests`) and the other Ubuntu checks on a pull request followed onto small
+`free-test-shadow`, `free-tests`) and the other Ubuntu checks on a pull request followed onto small
 Ubicloud runners under the same condition (`test/pr-check-runners.test.ts`), so
 they no longer wait for GitHub's shared machines. `free-plan` resolves the runner
 before `actions/checkout` (backed by a matching guard in `free-suite`'s

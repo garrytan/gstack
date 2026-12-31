@@ -26,7 +26,7 @@ gstack/
 │   ├── gen-agents-digest.ts  # Generates the budget-capped instruction-tier digest (agents-digest/)
 │   ├── host-config.ts     # HostConfig interface + validator
 │   ├── host-config-export.ts  # Shell bridge for setup script
-│   ├── resolvers/   # Template resolver modules (preamble, preamble-hoist = the shared sections/preamble.md for tier 2+ skills, aside = the Aside driver contract + research, browse = $B fallback setup + command reference, sections = lazy loading, design, short-review = the review's five boundaries and finding criteria, design-craft = the motion table and the Persuade checks for /plan-design-review, review-dashboard / plan-gates / spec-review / review-scope, outside-voice = outside-voice primitives + the one failure policy, outside-voice-steps = second opinion / adversarial / plan and doc review, gbrain, etc.)
+│   ├── resolvers/   # Template resolver modules (preamble, preamble-hoist = the shared sections/preamble.md for tier 2+ skills, aside = the Aside driver contract + research, browse = $B fallback setup + command reference, sections = lazy loading, design, short-review = the review's five boundaries and finding criteria, design-craft = the motion table and the Persuade checks for /plan-design-review, review-dashboard / plan-gates / review-scope, outside-voice = outside-voice primitives + the one failure policy, gbrain, etc.)
 │   ├── lib/shard-engine.ts  # Shared shard engine for both test lanes: spawn, group kill, strict verdicts, per-shard sandbox, logs, duration seeds, flags
 │   ├── skill-check.ts     # Health dashboard
 │   ├── test-free-shards.ts  # Free-lane policy on the shard engine (GSTACK_FREE_JOBS, opt-in flaky retry)
@@ -67,9 +67,9 @@ gstack/
 ├── codex/           # /codex skill (multi-AI second opinion via OpenAI Codex CLI)
 ├── land-and-deploy/ # /land-and-deploy skill (merge → release → use it live, twice)
 ├── modernize/       # /modernize skill (is an old PR still worth landing: update, redo or close)
-├── office-hours/    # /office-hours skill (YC Office Hours — startup diagnostic + builder brainstorm)
+├── office-hours/    # /office-hours skill (YC Office Hours: what an idea stands or falls on)
 ├── build-check/     # /build-check skill (runs CI's pull request jobs here and fixes what is red; `quick` uses bin/gstack-checks + lib/checks.ts)
-├── spec/            # /spec skill (five-phase spec → GitHub issue, optional agent spawn, /gstack-ship auto-closes)
+├── spec/            # /spec skill (an issue that's right to build as written; optional agent, /gstack-ship closes it)
 ├── retro/           # Retrospective skill (includes /retro global cross-project mode)
 ├── careful/         # /careful skill; bin/check-careful.sh (PreToolUse destructive-command hook; --wipes-only for the every-session default) + bin/careful-session.sh (every check for this session, in Codex and subagents too) + bin/shell-words.awk (cuts a command into the words it checks) + bin/hook-extract.sh (shared hook helpers: payload extraction, deny JSON, gstack_hook_state_root)
 ├── freeze/          # /freeze skill; bin/check-freeze.sh (PreToolUse edit-boundary hook; sources careful/bin/hook-extract.sh, fails closed)

@@ -28,7 +28,6 @@ type PathRewrite = { from: string; to: string };
  */
 export const CROSS_MODEL_RESOLVERS: string[] = [
   'DESIGN_OUTSIDE_VOICES',  // design.ts — selected outside provider
-  'CODEX_SECOND_OPINION',   // review.ts — legacy token, selected provider
 ];
 
 /**

@@ -21,7 +21,7 @@ bin/gstack-modules list [--json] [--pinned]   # every module id, kind, source, p
 bin/gstack-modules validate                   # check modules/loadouts.json against the catalog
 bin/gstack-modules render --host claude --loadout full --out-dir ~/arms/control
 bin/gstack-modules render --host claude \
-  --modules 'full,-section:office-hours/second-opinion,-section:office-hours/visual-design' \
+  --modules 'full,-section:office-hours/design-and-handoff,-section:spec/gate-and-file' \
   --out-dir ~/arms/oh-lean
 bin/gstack-modules resolve --model claude-opus-5-6   # the loadout an install would serve, and why
 bin/gstack-modules install --full-root "$HOME/.claude/skills" --model claude-opus-5-6   # publish it and print SKILL_ROOT
@@ -35,7 +35,7 @@ bin/gstack-modules install --full-root "$HOME/.claude/skills" --model claude-opu
 
 1. Render the control with `--loadout full` and each arm with `--modules full,-<id>,…`. Every refusal names its code and fix ([troubleshooting](troubleshooting.md#module-loadouts-gstack-modules)).
 2. Preregister the lock files' `spec_sha256` and per-file sha256 values with the eval.
-3. Excluding a section removes its STOP pointer, its Section-index row and its file. The step becomes `> Not loaded in the <loadout> loadout: skip <trigger>. Do not offer it, and treat it as not run.` Skeleton text that belongs to the section, such as office-hours' Phase 3.5 offer, sits inside `{{IF_SECTION:<id>}}…{{/IF_SECTION}}` in the template and goes with it.
+3. Excluding a section removes its STOP pointer, its Section-index row and its file. The step becomes `> Not loaded in the <loadout> loadout: skip <trigger>. Do not offer it, and treat it as not run.` Skeleton text that belongs to the section, such as /plan-design-review's section self-check, sits inside `{{IF_SECTION:<id>}}…{{/IF_SECTION}}` in the template and goes with it.
 4. The autoplan runner (`gstack-autoplan`) reads review methodology from the source tree, not from a rendered loadout, so autoplan-runner arms always measure `full` methodology.
 
 ## Opt-in `lite` and `full` loadouts

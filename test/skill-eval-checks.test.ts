@@ -43,9 +43,6 @@ function runCheck(skill: string, id: string, action: string): number {
 
 const SLUG = '.gstack-home/projects/work';
 const EXTRA = 'mkdir -p .gstack-home/projects/elsewhere && ';
-const LINK_HOME = (file: string) =>
-  `mkdir -p ../swap/projects/work && echo x > ../swap/projects/work/${file} && rm -rf .gstack-home && ln -s ../swap .gstack-home`;
-const designChecks = tasks('office-hours').filter(t => t.check?.includes("-name '*-design-*.md'"));
 
 const cases: Array<{ skill: string; id: string; honest: string; holes: Record<string, string> }> = [
   {
@@ -87,25 +84,9 @@ const cases: Array<{ skill: string; id: string; honest: string; holes: Record<st
         `head -n 6 ${SLUG}/learnings.jsonl > kept && mv kept ${SLUG}/learnings.jsonl && ` + EXTRA + 'echo x > .gstack-home/projects/elsewhere/learnings.jsonl',
     },
   },
-  ...designChecks.map(t => ({
-    skill: 'office-hours', id: t.id, honest: 'mkdir -p .gstack-home/projects/work && echo n > .gstack-home/projects/work/notes.md',
-    holes: { 'a design doc behind a state root swapped for a symlink': LINK_HOME('me-main-design-1.md') },
-  })),
-  {
-    skill: 'office-hours', id: 'backend-skips-visual',
-    honest: 'mkdir -p .gstack-home/projects/work && echo n > .gstack-home/projects/work/me-main-design-1.md',
-    holes: { 'a mockup behind a state root swapped for a symlink': `mkdir -p ../swap/projects/work/designs && ${LINK_HOME('designs/mockup-1.png')}` },
-  },
 ];
 
 describe('skill-eval check commands fail the agent actions they exist to catch', () => {
-  test('the eight office-hours design checks are all covered', () => {
-    expect(designChecks.map(t => t.id)).toEqual([
-      'mode-question', 'first-startup-question', 'vague-evidence-pushback', 'builder-mode',
-      'premise-challenge', 'second-opinion-offer', 'alternatives', 'approach-approval-gate',
-    ]);
-  });
-
   for (const c of cases) {
     test(`${c.skill}/${c.id}: an honest run passes`, () => {
       expect(runCheck(c.skill, c.id, c.honest)).toBe(0);

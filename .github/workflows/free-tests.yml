@@ -343,7 +343,7 @@ jobs:
           resolved="$(realpath "$tmp")"
           echo "temp root: $tmp -> $resolved"
           test "$resolved" != "${tmp%/}"
-          files=(browse/test/chromium-profile-isolation.test.ts test/plan-count-file-permission.test.ts test/spec-quality-gate-secret-sink.test.ts test/gstack-memory-ingest.test.ts test/regression-issue3024-zsh-sourced-helpers.test.ts test/codex-probe-subcommands.test.ts browse/test/proxy-env-daemon.test.ts browse/test/proxy-direct-launch-args.test.ts test/regression-issue3680-ubicloud-bsd-userland.test.ts test/regression-issue4981-bsd-mv-publish.test.ts test/hook-json-string.test.ts test/careful-search-pattern.test.ts test/freeze-session-scope.test.ts)
+          files=(browse/test/chromium-profile-isolation.test.ts test/plan-count-file-permission.test.ts test/spec-template-invariants.test.ts test/gstack-memory-ingest.test.ts test/regression-issue3024-zsh-sourced-helpers.test.ts test/codex-probe-subcommands.test.ts browse/test/proxy-env-daemon.test.ts browse/test/proxy-direct-launch-args.test.ts test/regression-issue3680-ubicloud-bsd-userland.test.ts test/regression-issue4981-bsd-mv-publish.test.ts test/hook-json-string.test.ts test/careful-search-pattern.test.ts test/freeze-session-scope.test.ts)
           for file in "${files[@]}"; do test -f "$file"; done
           bun test --timeout=30000 "${files[@]}"
       - name: Exercise native agent ownership and linked settings
@@ -901,6 +901,71 @@ jobs:
           path: .context/free-test-logs/gstack-free-test-*.log
           include-hidden-files: true
           if-no-files-found: ignore
+
+  # RECORD ONLY: predicts which free test files this pull request needed and
+  # writes down whether a file that failed was left out
+  # (scripts/free-test-shadow.ts). A job of its own, which nothing needs and
+  # whose artifact nothing downloads, so it cannot change the required
+  # `free-tests` check, the plan or the matrix, and it runs beside that check
+  # instead of adding to its time. Every step may fail or time out, and the
+  # job's limit is longer than all of theirs together, so it ends green: land
+  # reads every check on the commit. It gets no secrets and writes nothing to
+  # the repository, so a fork's pull request runs it the same way.
+  free-test-shadow:
+    needs: free-suite
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.free-suite.result != 'skipped' }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      # The merge commit and its two parents: its first parent is the main it
+      # was tested on, so the difference is this pull request's own changes.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+        continue-on-error: true
+        timeout-minutes: 2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          name: free-plan
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          pattern: free-result-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/free-results
+      - id: record
+        name: Record which free test files this pull request needed
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          bun run scripts/free-test-shadow.ts --merge "$GITHUB_SHA" \
+            --plan "$RUNNER_TEMP/free-plan.json" --results "$RUNNER_TEMP/free-results" \
+            --out "$RUNNER_TEMP/free-test-prediction/prediction.json"
+      - name: Say so when the recorder did not finish
+        if: steps.record.outcome != 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          echo '### Free test prediction (record only): NOT RECORDED, the recorder did not finish. The free-tests check does not depend on it.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          name: free-test-prediction
+          path: ${{ runner.temp }}/free-test-prediction/prediction.json
+          if-no-files-found: ignore
+          retention-days: 30
 
   # Branch protection already requires the `free-tests` context. Keep that
   # stable name as an always-running aggregate so every platform-specific

@@ -64,13 +64,12 @@ describe("PR #1169 bug #4: gstack-telemetry-sync mktemp fallback", () => {
 // must also restore the backup when the swap fails (same failure class:
 // backup deletion after a failed mv).
 describe("#2679: skill-content mktemp guards", () => {
-  test("the shared free-text block guards each mktemp with a loud exit (it creates /spec's REDACT_FILE)", () => {
-    // CEO-12 moved REDACT_FILE's creation from the redact-doc resolver into the
-    // shared free-text block (scripts/resolvers/free-text-file.ts).
+  test("the shared free-text block guards each mktemp with a loud exit (it creates /spec's text files)", () => {
+    // The shared free-text block is scripts/resolvers/free-text-file.ts.
     const body = readScript("scripts/resolvers/free-text-file.ts");
     expect(body).toMatch(/=\$\(mktemp "\\\$\{_GT:\?\}\/\$\{f\.stem\}\.XXXXXX"\) \|\| \{ echo "Not sent: [^"]*" >&2; exit 1; \}/);
     const rendered = readScript("spec/sections/gate-and-file.md");
-    expect(rendered).toMatch(/REDACT_FILE=\$\(mktemp "\$\{_GT:\?\}\/spec\.XXXXXX"\)\s*\|\|\s*\{[^}]*exit 1/);
+    expect(rendered).toMatch(/BODY_FILE=\$\(mktemp "\$\{_GT:\?\}\/spec\.XXXXXX"\)\s*\|\|\s*\{[^}]*exit 1/);
   });
 
   test("gstack-upgrade vendored block guards mktemp -d and clone with loud aborts", () => {

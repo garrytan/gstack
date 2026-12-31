@@ -7,101 +7,6 @@ import { CODEX_SUBAGENT_CALL } from '../../hosts/codex';
 import { OVERUSED_FONTS_DISPLAY, BANNED_FONTS, FONTS_BODY_UI_OK, FONTS_MONO_OK, FONTS_VERIFIED_FREE, catalogEntries, renderCatalog, detectorSlopEntries, judgmentTellEntries } from '../../lib/design-catalog';
 import { SENTINEL } from '../../lib/design-md-contract';
 
-export function generateDesignSketch(ctx: TemplateContext): string {
-  return `## Visual Sketch (UI ideas only)
-
-If the chosen approach involves user-facing UI (screens, pages, forms, dashboards,
-or interactive elements), generate a rough wireframe to help the user visualize it.
-If the idea is backend-only, infrastructure, or has no UI component — skip this
-section silently.
-
-**Step 1: Gather design context**
-
-1. Check if \`DESIGN.md\` exists in the repo root. If it does, read it for design
-   system constraints (colors, typography, spacing, component patterns). Use these
-   constraints in the wireframe.
-2. Apply core design principles:
-   - **Information hierarchy** — what does the user see first, second, third?
-   - **Interaction states** — loading, empty, error, success, partial
-   - **Edge cases** — what if the name is 47 chars? Zero results? Network fails?
-   - **Subtraction default** — "as little design as possible" (Rams). Every element earns its pixels.
-   - **Design for trust** — every interface element builds or erodes user trust.
-
-**Step 2: Generate wireframe HTML**
-
-Generate a single-page HTML file with these constraints:
-- **Intentionally rough aesthetic** — use system fonts, thin gray borders, no color,
-  hand-drawn-style elements. This is a sketch, not a polished mockup.
-- Self-contained — no external dependencies, no CDN links, inline CSS only
-- Show the core interaction flow (1-3 screens/states max)
-- Include realistic placeholder content (not "Lorem ipsum" — use content that
-  matches the actual use case)
-- Add HTML comments explaining design decisions
-
-Create a private directory for it first — the renderer serves that whole directory
-over loopback, so it must be yours alone and hold nothing else (never a fixed,
-shared /tmp name another user could pre-create):
-\`\`\`bash
-mktemp -d "\${TMPDIR:-/tmp}/gstack-sketch.XXXXXX"
-\`\`\`
-Write the sketch to \`<that directory>/sketch.html\` (Write tool).
-
-**Step 3: Render and capture**
-
-\`gstack-render\` opens the sketch in the Aside browser when it is running — otherwise
-in gstack's own headless browser (its first line says which: \`ENGINE=aside\` or
-\`ENGINE=browse\`) — and screenshots it:
-
-\`\`\`bash
-bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ${toShellPath(ctx.paths.binDir)}/gstack-render.ts <sketch-dir>/sketch.html --screenshot <sketch-dir>/sketch.png --width 1280
-\`\`\`
-
-Only if it prints \`NEEDS_ASIDE\` or \`ASIDE_NOT_RUNNING\` followed by \`ERROR: no browser
-available\` (Aside is not open AND gstack's own browser is not built), skip the render
-step. Tell the user: "The visual sketch renders through the Aside browser (macOS 15+,
-aside.com) or gstack's own browser. Open Aside, or run ./setup in the gstack repo, and
-I'll render the wireframe." Never install either for them.
-
-**Step 4: Present and iterate**
-
-Show the screenshot to the user. Ask: "Does this feel right? Want to iterate on the layout?"
-
-If they want changes, regenerate the HTML with their feedback and re-render.
-If they approve or say "good enough," proceed.
-
-**Step 5: Save the sketch**
-
-Copy the temporary \`sketch.png\` and \`sketch.html\` to \`<PROJECT_DIR>/{user}-{branch}-sketch-{datetime}.*\`.
-In "Recommended Approach" add \`Wireframe: projects/<slug>/<png name>\` (state-root relative), or \`Wireframe: none (<reason>)\`.
-
-**Step 6: Outside design voices** (optional)
-
-After the wireframe is approved, offer outside design perspectives:
-
-${outsideVoicePreflight(ctx, { disabledBehavior: 'opt-in' })}
-
-If ${outsideVoiceFor(ctx).label} is available, use AskUserQuestion:
-> "Want outside design perspectives on the chosen approach? ${outsideVoiceFor(ctx).label} proposes a visual thesis, content plan, and interaction ideas. A ${outsideVoiceFor(ctx).nativeLabel} subagent proposes an alternative aesthetic direction."
->
-> A) Yes — get outside design voices
-> B) No — proceed without
-
-If user chooses A, run both independent voices below and wait for both results before synthesis. They may overlap when the host supports parallel tool calls; the native subagent call remains blocking.
-
-1. **${outsideVoiceFor(ctx).label}** (via Bash, \`model_reasoning_effort="medium"\`):
-Prompt: "For this product approach, provide: a visual thesis (one sentence — mood, material, energy), a content plan (hero → support → detail → CTA), and 2 interaction ideas that change page feel. Apply beautiful defaults: composition-first, brand-first, cardless, poster not document. Be opinionated." Include the approved product approach and wireframe source in the prepared prompt.
-
-${outsideVoiceInvocation(ctx, { timeoutMs: 300000, reasoningEffort: 'medium', purpose: 'design-direction' })}
-
-${outsideVoiceProvenance(ctx, 'design-sketch')}
-
-2. **${outsideVoiceFor(ctx).nativeLabel} subagent** (${ctx.host === 'codex' ? `via ${CODEX_SUBAGENT_CALL}` : `via Agent tool, ${FOREGROUND_IF_AVAILABLE} — subagents default to background since ${CC_BACKGROUND_DEFAULT_SINCE}; ${BACKGROUND_RECOVERY}`}):
-"For this product approach, what design direction would you recommend? What aesthetic, typography, and interaction patterns fit? What would make this approach feel inevitable to the user? Be specific — font names, hex colors, spacing values. Do not fall back on these defaults: a cream ground with a high-contrast serif and terracotta accent; near-black with one neon accent and glowing edges; italic accent words inside headlines; numbered 01 / 02 / 03 section labels; tiny tracked monospace labels; pill-shaped buttons. If your first idea is one of these, name it and choose again."
-
-Present ${outsideVoiceFor(ctx).label} output under \`${outsideVoiceFor(ctx).label.toUpperCase()} SAYS (design sketch):\` and subagent output under \`${outsideVoiceFor(ctx).nativeLabel.toUpperCase()} SUBAGENT (design direction):\`.
-Error handling: all non-blocking. On failure, skip and continue.`;
-}
-
 export function generateDesignOutsideVoices(ctx: TemplateContext): string {
   const rejectionList = OPENAI_HARD_REJECTIONS.map((item, i) => `${i + 1}. ${item}`).join('\n');
   const litmusList = OPENAI_LITMUS_CHECKS.map((item, i) => `${i + 1}. ${item}`).join('\n');
@@ -431,31 +336,24 @@ case "$_RC" in
 esac`;
 }
 
-const DESIGN_BRIEF_FILE_CHECK = `BRIEF_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<brief-file-name>"
-[ -s "$BRIEF_FILE" ] || { echo "Not run: $BRIEF_FILE is missing or empty. Write the brief, then rerun this block." >&2; exit 1; }`;
-
-const DESIGN_ROUND_ACCOUNTING = `<!-- design:round-accounting -->
-**Round accounting (before any board, check or inline view):** \`$D\` never overwrites; a taken name is bumped (for example \`-2\`), so use only the paths its JSON printed and carry them as literal paths into later blocks (bash blocks do not share variables). Tell the user how many of \`requested\` paid images were saved (\`saved\`) and name each \`failures\` entry. Route on the exit code: 0 continue with \`saved\`; 3 continue with \`saved\` and say the run stopped early; 2 nothing was saved, so report \`failures\` and stop: do not run \`$D compare\` or \`$D check\`.`;
-
-function designBoardBlock(serve: boolean): string {
+function designBoardBlock(): string {
   return `<!-- design:board -->
 Write this round's board images (printed paths that passed checks, in order) as a JSON array to \`$_DESIGN_DIR/board-images.json\` with the Write tool; board letters A, B, C follow that order. Then archive any earlier Submit so it cannot approve these images, and build the board:
 
 \`\`\`bash
 [ -f "\${_DESIGN_DIR:?set _DESIGN_DIR to the design dir printed above}/feedback.json" ] && mv "\${_DESIGN_DIR:?}/feedback.json" "\${_DESIGN_DIR:?}/feedback-$(date -u +%Y%m%dT%H%M%SZ).json"
-$D compare --images-file "$_DESIGN_DIR/board-images.json" --output "$_DESIGN_DIR/design-board.html"${serve ? ' --serve' : ''}
+$D compare --images-file "$_DESIGN_DIR/board-images.json" --output "$_DESIGN_DIR/design-board.html" --serve
 \`\`\``;
 }
 
-/** Feedback goes into FEEDBACK_FILE; the mockup flow creates that file with its brief file in Step 2. */
-function designApprovalBlock(screen: string, createFeedbackFile = true): string {
-  return `${createFeedbackFile ? `Write the user's feedback (\`none\` when they gave none) into a private file:
+function designApprovalBlock(screen: string): string {
+  return `Write the user's feedback (\`none\` when they gave none) into a private file:
 
 \`\`\`bash
 ${freeTextFileBash([{ variable: 'FEEDBACK_FILE', stem: 'feedback' }])}
 \`\`\`
 
-${FREE_TEXT_WRITE_RULE} Then map` : `Write the user's feedback (\`none\` when they gave none) into the feedback file from Step 2, then map`} the confirmed letter through this board's \`board-images.json\` (never the directory listing) and save it, substituting the printed name for \`<feedback-file-name>\`:
+${FREE_TEXT_WRITE_RULE} Then map the confirmed letter through this board's \`board-images.json\` (never the directory listing) and save it, substituting the printed name for \`<feedback-file-name>\`:
 
 \`\`\`bash
 _IMG=$(jq -r --arg v "<VARIANT>" '.[($v | explode[0]) - 65] // empty' "$_DESIGN_DIR/board-images.json")
@@ -489,9 +387,8 @@ ${designReadyProbe(ctx)}
 
 ${ctx.host === 'codex' && ctx.skillName === 'design-shotgun' ? CODEX_SHOTGUN_SETUP : `${ctx.skillName === 'design-consultation' ? `If \`DESIGN_NOT_AVAILABLE\`: use Phase 5 Path B (HTML preview). Mockups are optional.
 
-For interactive feedback, use \`compare --serve\` and its printed HTTP URL; opening board HTML directly is only a static preview.` : `If \`DESIGN_NOT_AVAILABLE\`: skip visual mockup generation and fall back to the
-existing HTML wireframe approach (\`DESIGN_SKETCH\`). Design mockups are a
-progressive enhancement, not a hard requirement.
+For interactive feedback, use \`compare --serve\` and its printed HTTP URL; opening board HTML directly is only a static preview.` : `If \`DESIGN_NOT_AVAILABLE\`: skip visual mockup generation and fall back to a
+plain HTML wireframe. Design mockups are a progressive enhancement, not a hard requirement.
 
 Comparison boards are local HTML files: open them with \`open file://...\` on macOS
 (\`xdg-open\` elsewhere). The user just needs to see the file in their default browser.`}
@@ -514,93 +411,6 @@ Image commands never overwrite (a taken name gets \`-2\`) and always print JSON 
 Use \`bin/gstack-paths\` (docs/state-root.md). Keep it even if temporary; never substitute
 .context/, docs/designs/ or another directory.
 These are user files, not application source.`;
-}
-
-export function generateDesignMockup(ctx: TemplateContext): string {
-  return `## Visual Design Exploration
-
-\`\`\`bash
-${binaryAssignment(ctx, 'design')}
-${designReadyProbe(ctx)}
-\`\`\`
-
-**If \`DESIGN_NOT_AVAILABLE\`:** Fall back to the HTML wireframe approach below
-(the existing DESIGN_SKETCH section). Visual mockups require the design binary.
-
-**If \`DESIGN_READY\`:** Generate visual mockup explorations for the user.
-
-Generating visual mockups of the proposed design... (say "skip" if you don't need visuals)
-
-**Step 1: Set up the design directory**
-
-\`\`\`bash
-SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null)
-GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "\${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
-_DESIGN_DIR="$GSTACK_STATE_ROOT/projects/$SLUG/designs/mockup-$(date +%Y%m%d)"
-mkdir -p "$_DESIGN_DIR"
-echo "DESIGN_DIR: $_DESIGN_DIR"
-\`\`\`
-
-**Step 2: Construct the design brief**
-
-Read DESIGN.md if it exists — use it to constrain the visual style. If no DESIGN.md,
-explore wide across diverse directions. The brief, and the user's feedback in Step 6, go in private files:
-
-\`\`\`bash
-${freeTextFileBash([{ variable: 'BRIEF_FILE', stem: 'brief' }, { variable: 'FEEDBACK_FILE', stem: 'feedback' }])}
-\`\`\`
-
-${FREE_TEXT_WRITE_RULE}
-
-**Step 3: Generate 3 variants** (substitute the printed name for \`<brief-file-name>\`)
-
-\`\`\`bash
-${DESIGN_BRIEF_FILE_CHECK}
-_OUT=$($D variants --brief "$(cat "$BRIEF_FILE")" --count 3 --output-dir "$_DESIGN_DIR/"); _RC=$?
-printf '%s\\n' "$_OUT"; echo "EXIT: $_RC"
-\`\`\`
-
-This generates 3 style variations of the same brief (~40 seconds total).
-
-${DESIGN_ROUND_ACCOUNTING}
-
-**Step 4: Show variants inline, then open comparison board**
-
-Show each saved image to the user inline first (read the printed paths with Read tool), then
-create and serve the comparison board:
-
-${designBoardBlock(true)}
-
-This publishes the board to the design daemon, opens it in the user's default
-browser, and exits; it does not wait for feedback. Read captured stderr for the
-\`BOARD_URL: http://127.0.0.1:N/<secret>/boards/<id>/\` line, then wait with AskUserQuestion:
-"Review <BOARD_URL>, click Submit or Regenerate, then tell me (or paste your
-preferences here)." After the answer, read \`feedback.json\` or
-\`feedback-pending.json\` next to the board HTML.
-
-If the command exits nonzero or prints no \`BOARD_URL\`, show each variant inline
-with Read and fall back to AskUserQuestion: "Which variant do you prefer? Any feedback?"
-
-**Step 5: Handle feedback**
-
-If the JSON contains \`"regenerated": true\`:
-1. Read \`regenerateAction\` (or \`remixSpec\` for remix requests)
-2. Generate new variants with \`$D iterate\` or \`$D variants\` using the updated brief, rewritten into the brief file (capture and round accounting as in Step 3)
-3. Rebuild the board with Step 4's board block, without \`--serve\`
-4. POST the new HTML to the running board. Parse the board URL from stderr
-   (\`BOARD_URL: http://127.0.0.1:N/<secret>/boards/<id>/\` — the daemon path) or fall
-   back to the legacy port (\`SERVE_STARTED: port=N\` — only emitted under
-   \`--no-daemon\`, hits \`/api/reload\` root). Daemon path:
-   \`jq -nc --arg html "$_DESIGN_DIR/design-board.html" '{html: $html}' | curl -sS -X POST "\${BOARD_URL}api/reload" -H 'Content-Type: application/json' --data-binary @-\`
-5. Board auto-refreshes in the same tab
-
-If \`"regenerated": false\`: proceed with the approved variant.
-
-**Step 6: Save approved choice**
-
-${designApprovalBlock('mockup', false)}
-
-Reference the printed \`APPROVED_IMAGE\` in the design doc or plan.`;
 }
 
 /**
@@ -696,7 +506,7 @@ After the command returns and its images are published:
 export function generateDesignShotgunLoop(ctx: TemplateContext): string {
   if (ctx.skillName === 'design-consultation') return `### Comparison Board + Feedback Loop
 
-${designBoardBlock(true)}
+${designBoardBlock()}
 
 This publishes to a persistent daemon, opens the board and exits. Read captured stderr for the startup marker; a PID is not readiness. Exit 0 with \`BOARD_URL\` means the daemon is serving. Save its full \`http://127.0.0.1:N/<secret>/boards/<id>/\` URL. Only legacy \`--no-daemon\` needs a host background task; \`SERVE_STARTED: port=N\` gives root URL \`http://127.0.0.1:N/\`.
 
@@ -734,7 +544,7 @@ After the response, read current feedback next to the board HTML:
 
 Create the comparison board and serve it over HTTP:
 
-${designBoardBlock(true)}
+${designBoardBlock()}
 
 Creates HTML and opens the board. **Run it in the background** (host task, or \`&\` redirecting stdout/stderr to private files in \`$_DESIGN_DIR\`). Read captured stderr for the startup marker; a PID is not readiness. Missing marker: use the failure fallback below.
 

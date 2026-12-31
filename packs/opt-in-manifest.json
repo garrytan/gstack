@@ -511,7 +511,7 @@
       "name": "spec",
       "dir": "spec",
       "pack": "dev-tools",
-      "description": "Turn vague intent into a precise, executable spec in five phases. Use for: spec this out, file an issue, write up a ticket. (gstack)",
+      "description": "Write an issue that's true, clear and right to build exactly as written. Use for: spec this out, file an issue, write up a ticket. (gstack)",
       "path": "spec/SKILL.md",
       "template_path": "spec/SKILL.md.tmpl"
     },

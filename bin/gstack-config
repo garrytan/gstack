@@ -231,8 +231,7 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 # codex_effort:             # Codex reasoning effort for outside reviews and /codex:
 #                           #   minimal | low | medium | high | xhigh | max | ultra.
 #                           #   Absent = every gate keeps its effort. GSTACK_CODEX_EFFORT
-#                           #   overrides it per run, /codex --effort per request;
-#                           #   /spec keeps medium (120 s budget).
+#                           #   overrides it per run, /codex --effort per request.
 # persistent_guard: on      # on | off. Emit a one-line safety notice at skill start
 #                           #   when an interactive Codex session runs in Persistent mode.
 # Docs: docs/model-policy.md
@@ -254,7 +253,7 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           #   consent_missing) and start no CLI and make no API call;
 #                           #   /review, /gstack-ship, /autoplan keep native passes; plan and
 #                           #   document reviews skip the extra step. Covers design
-#                           #   review, /gstack-ship design-lite, office hours and /spec.
+#                           #   review and /gstack-ship design-lite.
 #                           #   /codex and /claude-code still run when you ask by name.
 #                           #   An unreadable config counts as disabled.
 #                           #   Invalid values preserve the old value.

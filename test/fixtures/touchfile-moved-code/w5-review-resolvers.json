@@ -13,7 +13,6 @@
         "carve-section-loading-setup-gbrain",
         "carve-section-loading-spec",
         "llm-judge-recommendation",
-        "office-hours-section-loading",
         "outside-voice-claude-code-to-codex",
         "outside-voice-codex-to-claude-code",
         "plan-ceo-review-prosons-cadence",
@@ -39,12 +38,6 @@
       "scripts/resolvers/review.ts"
     ],
     "scripts/resolvers/plan-gates.ts": [
-      "scripts/resolvers/review.ts"
-    ],
-    "scripts/resolvers/spec-review.ts": [
-      "scripts/resolvers/review.ts"
-    ],
-    "scripts/resolvers/outside-voice-steps.ts": [
       "scripts/resolvers/review.ts"
     ],
     "scripts/resolvers/outside-voice.ts": [
