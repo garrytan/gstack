@@ -3169,6 +3169,14 @@ describe('GSTACK REVIEW REPORT delete-then-append flow', () => {
     });
   }
 
+  test('the report example renders as a markdown code block', () => {
+    const { lexer } = require('marked');
+    for (const page of ['codex/SKILL.md', 'plan-design-review/sections/review-sections.md']) {
+      const blocks = lexer(fs.readFileSync(path.join(ROOT, page), 'utf-8')).filter((t: any) => t.type === 'code' && t.lang === 'markdown');
+      expect(blocks.some((t: any) => t.text.startsWith('## GSTACK REVIEW REPORT'))).toBe(true);
+    }
+  });
+
   test('plan-file review report resolver renders the rewritten flow', () => {
     const src = renderPlanReportAndGate();
     expect(src).toContain('delete-then-append flow');
