@@ -2,7 +2,7 @@
 name: office-hours
 preamble-tier: 2
 version: 3.0.0
-description: "YC Office Hours: finds the point an idea stands or falls on, does the sum, and says go, not like this, or what to find out first. Use for: is this... (gstack)"
+description: "YC Office Hours: finds what an idea stands or falls on, and says go or what to change. Use for: is this worth building, help me think through. (gstack)"
 allowed-tools:
   - Bash
   - Read

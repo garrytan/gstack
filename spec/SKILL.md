@@ -2,7 +2,7 @@
 name: spec
 preamble-tier: 2
 version: 1.0.0
-description: "Write an issue that someone who doesn't know the code can build exactly as written: checks that what you saw is true, that it's the fault, and that building it hurts nobody. (gstack)"
+description: "Write an issue that's true, clear and right to build exactly as written. Use for: spec this out, file an issue, write up a ticket. (gstack)"
 allowed-tools:
   - Bash
   - Read
