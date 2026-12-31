@@ -574,7 +574,7 @@ describe('free-tests workflow wiring', () => {
     expect(workflow.env.FREE_SUITE_RUNNER).toBe('ubicloud-standard-8');
     expect(workflow.env.FREE_SUITE_JOBS).toBe('4');
     expect(workflow.on.workflow_dispatch.inputs.free_runner).toMatchObject({ type: 'string', default: '' });
-    const lightweightJobs = ['reuse', 'docs-scope', 'docs-lane', 'free-plan', 'typecheck', 'quick-bun-default', 'free-tests'];
+    const lightweightJobs = ['reuse', 'docs-scope', 'docs-lane', 'free-plan', 'typecheck', 'quick-bun-default', 'free-test-shadow', 'free-tests'];
     expect(Object.keys(workflow.jobs).sort()).toEqual([...lightweightJobs, 'free-suite', 'macos-named-regressions'].sort());
     for (const id of lightweightJobs) {
       expect([trustedRunner(), trustedRunner('ubicloud-standard-4')], id).toContain(workflow.jobs[id]['runs-on']);
