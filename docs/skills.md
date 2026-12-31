@@ -43,13 +43,13 @@ The README introduces the Core tier and names a few of the others. Removed skill
 
 ## All skills
 
-The Evidence column says what gstack's own tests found for each skill: helps, no difference, hurts, safety (a guard we keep without a test) or untested. It comes from [the inventory](inventory.md), which names each result or the plan to measure it, and `bin/gstack-inventory` keeps it current. Skills that lost to a plain prompt are deleted and listed in [Skills we deleted because a plain prompt beat them](cut-skills.md).
+The Evidence column says what gstack's own tests found for each skill: helps, mixed (better in one way, worse in another), no difference, hurts, safety (a guard we keep without a test) or untested. It comes from [the inventory](inventory.md), which names each result or the plan to measure it, and `bin/gstack-inventory` keeps it current. Skills that lost to a plain prompt are deleted and listed in [Skills we deleted because a plain prompt beat them](cut-skills.md).
 
 | Skill | Evidence | Your specialist | What they do |
 |-------|----------|----------------|--------------|
 | [`/office-hours`](#office-hours) | untested | **YC Office Hours** | Start here. Six forcing questions that reframe your product before you write code. Pushes back on your framing, challenges premises, generates implementation alternatives. Design doc feeds into every downstream skill. |
 | [`/spec`](../spec/SKILL.md) | untested | **Spec Author** | Turn vague intent into a precise, executable spec in five phases. Files a GitHub issue, optionally spawns a Claude Code agent in a fresh worktree, and lets `/gstack-ship` close the source issue on merge. |
-| [`/plan-ceo-review`](#plan-ceo-review) | no difference | **CEO / Founder** | Asks whether the plan is the right thing to build, and fixes it: the cause behind the request, what already does it, who would lose something that works. Say "think bigger" for the 10-star version. |
+| [`/plan-ceo-review`](#plan-ceo-review) | mixed | **CEO / Founder** | Asks whether the plan is the right thing to build, and fixes it: the cause behind the request, what already does it, who would lose something that works. Say "think bigger" for the 10-star version. |
 | [`/plan-eng-review`](#plan-eng-review) | untested | **Eng Manager** | Checks the plan against the code, finds what it forgot (existing data, parallel runs, other callers, a step that fails halfway) and fixes the plan. |
 | [`/plan-design-review`](#plan-design-review) | untested | **Senior Designer** | Interactive plan-mode design review. Rates each dimension 0-10, explains what a 10 looks like, fixes the plan. Works in plan mode. |
 | [`/design-consultation`](#design-consultation) | untested | **Design Partner** | Build a complete design system from scratch. Knows the landscape, proposes creative risks, generates realistic product mockups. Design at the heart of all other phases. |

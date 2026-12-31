@@ -58,18 +58,18 @@ To find out, we compare gstack with the same model working without it, publish t
 
 | On Claude Opus 5.6 | Compared with no gstack |
 |---|---|
-| `/review` | Unclear, for this version and for v1.115.0.0. Numbers below. |
+| `/review` | [A small lead over plain Opus 5.6, not a proven one](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-29-capy-review-new-pull-requests-results/README.md). The text has changed slightly since that test. Older versions: unclear, numbers below. |
 | `/gstack-ship` | [No benefit shown](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-994-plain-opus-shipping-result.md). Plain Opus 5.6 got 9 of 11 tricky branches right in all three tries. That left too little room to improve, so we didn't run the skill. |
 | `/plan-eng-review` | Unclear, from a few runs. On three real features, the code passed as many hidden checks as without it, or more. Asking Claude for the gaps in one sentence [did as well](https://github.com/garrytan/gstack/pull/5988). In November, on Opus 5.5, an older version [made no clear difference](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-11-23-geva-543-eng-review-planted-results/README.md) on 64 real bugs, against a plain review of the plan. |
-| `/plan-ceo-review` | Unclear. The version before this one showed no benefit: on 24 changes that were later taken back, it was right on 5 and plain Opus on 3. The new text is in this version; whether it does better isn't settled. |
+| `/plan-ceo-review` | Mixed. In [our second test](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-30-geva-1035-plan-ceo-review-second-proof-result.md) it was right on 17 of 40 changes that were later taken back, plain Opus on 6. But it also changed healthy plans more often: right on 4 of 8, plain on 6. A plan costs about $0.34 more than with plain Opus. |
 | `/autoplan` | Not compared on this version |
 | `/office-hours` | Not compared on this version |
 | `/qa` | Tie: as many planted bugs found, at about twice the cost. **Removed.** |
 | `/design-review` | Loss: the plain request gave better pages for less money. **Removed.** |
 
-**The `/review` numbers,** against the same model simply asked for a review:
+**The numbers for older versions of `/review`,** against the same model simply asked for a review:
 
-- **This version** (tested at `712b5085`, with small fixes since): on 19 pull requests, `/review` [found 35 serious problems](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-995-repaired-review-against-plain-opus/README.md) that running code could prove, for $1.33 each time. One plain review found 25 for $0.46, four together 44 for $1.84. Against those four, the result is unclear. `/review` said it repaired 29 of its 35, and none of those showed up again.
+- **v1.116.2.0** (tested at `712b5085`, with small fixes since): on 19 pull requests, `/review` [found 35 serious problems](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-995-repaired-review-against-plain-opus/README.md) that running code could prove, for $1.33 each time. One plain review found 25 for $0.46, four together 44 for $1.84. Against those four, the result is unclear. `/review` said it repaired 29 of its 35, and none of those showed up again.
 - **v1.115.0.0:** on 11 other pull requests with a proven serious bug, [both caught the same 7](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-991-review-v1-115-0-0-against-plain-opus/README.md). That `/review` averaged $9.36, the plain review $0.58. That's too few cases to rule out a difference.
 
 [What we removed, the numbers, and what to ask instead](docs/cut-skills.md) · [Results for older versions, wins and losses](https://github.com/garrytan/gstack-evals#results-at-a-glance)
