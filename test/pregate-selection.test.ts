@@ -196,6 +196,23 @@ describe('import graph (static imports ∪ repo-path literals ∪ bin convention
     expect(testsFor(g, 'pkg.patched.Thing.run').tests).toEqual(['tests/test_patch.py']);
     expect(testsFor(g, 'pkg/__init__.py').tests).toEqual(['tests/test_adversarial.py', 'tests/test_escaped.py', 'tests/test_inline.py', 'tests/test_patch.py', 'tests/test_semicolon.py']);
   });
+
+  test('python: a src/ layout package resolves absolute imports and mock.patch targets under src/ (#6034)', () => {
+    const repo = fixture();
+    commit(repo, {
+      'src/mypkg/__init__.py': '',
+      'src/mypkg/calc.py': 'def add(a, b):\n    return a + b\n',
+      'src/mypkg/util.py': 'VALUE = 1\n',
+      'src/mypkg/unused.py': 'UNUSED = 1\n',
+      'tests/test_calc.py': 'from unittest.mock import patch\nfrom mypkg.calc import add\n\ndef test_add():\n    with patch("mypkg.calc.add", return_value=5):\n        assert add(2, 3) == 5\n',
+      'tests/test_util.py': 'import mypkg.util\n',
+    });
+    const g = buildGraph(repo.work);
+    expect(testsFor(g, 'src/mypkg/calc.py').tests).toEqual(['tests/test_calc.py']);
+    expect(testsFor(g, 'src/mypkg/util.py').tests).toEqual(['tests/test_util.py']);
+    expect(testsFor(g, 'src/mypkg/__init__.py').tests).toEqual(['tests/test_calc.py', 'tests/test_util.py']);
+    expect(testsFor(g, 'src/mypkg/unused.py').tests).toEqual([]);
+  });
 });
 
 describe('literals (pure)', () => {
