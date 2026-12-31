@@ -130,6 +130,19 @@ describe('equal VERSION, main moved past the checkout', () => {
     expect(forced.stdout).toBe('CHECK_FAILED this checkout (' + local.slice(0, 12) + ') has diverged from main (' + main.slice(0, 12) + ') at the same VERSION 1.0.0 — update status UNKNOWN, not up-to-date');
   });
 
+  // Value: protects=the network log's reason when checks are off (gstack-egress list); fails_when=it claims
+  // update_check is on; why_new=no test read this script's receipts; seam=none
+  test('with update checks off, --force still sees that main moved, and its receipt says the user asked', () => {
+    const local = head();
+    const main = pushUpstream('c2');
+    serveCompare(local, main, 'ahead', 1);
+    fs.writeFileSync(path.join(fx.state, 'config.yaml'), 'update_check: false\n');
+    expect(run(['--force']).stdout).toBe('UPGRADE_AVAILABLE 1.0.0 1.0.0+1 ' + short(main));
+    const receipts = fs.readFileSync(path.join(fx.state, 'security', 'egress.jsonl'), 'utf8');
+    expect(receipts).toContain('"consent":"user ran gstack-upgrade"');
+    expect(receipts).not.toContain('update_check!=false');
+  });
+
   test('an unreadable compare (API down, rate limited) is unknown, not up to date and not an upgrade', () => {
     pushUpstream('c2');
     expect(run().stdout).toBe('');

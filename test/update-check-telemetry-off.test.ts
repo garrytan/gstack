@@ -51,4 +51,10 @@ describe.skipIf(process.platform === 'win32')('gstack-update-check pings the col
   test.each(['anonymous', 'community'])('%s sends one', tier => {
     expect(pings(`telemetry: ${tier}\n`)).toBe(1);
   });
+
+  // Value: protects=someone who turned update checks off sends no update ping by running /gstack-upgrade; fails_when=--force pings with
+  //   update_check false, or does not look for a new version at all; why_new=--force now looks for them too; seam=the real script with a stand-in curl
+  test('with update checks off, --force looks for a new version and sends nothing', () => {
+    expect(pings('telemetry: community\nupdate_check: false\n')).toBe(0);
+  });
 });

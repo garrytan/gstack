@@ -95,6 +95,14 @@ if [ "${_gstack_cfg_batch_loaded:-0}" = "1" ]; then
 else
   _UC=$("$_UC_BIN_REL/gstack-config" get update_check 2>/dev/null || true)
 fi
+# "Never ask again" (update_check: false) stops the check at skill start. But
+# --force is the user running /gstack-upgrade, which reads silence as "already
+# on the latest version", so that still asks GitHub. It never pings Supabase.
+_UC_CONSENT="update_check!=false"
+if [ "$_UC" = "false" ] && [ "$FORCE" = "1" ]; then
+  _UC=asked
+  _UC_CONSENT="user ran gstack-upgrade"
+fi
 if [ "$_UC" = "false" ]; then
   exit 0
 fi
@@ -128,7 +136,7 @@ _receipted_version_fetch() {
   host="${url#*://}"; host="${host%%/*}"
   case "$scheme" in
     http|https|git|ssh|ftp|ftps)
-      GSTACK_HOME="$STATE_DIR" _receipted_curl open update-check "$host" version-fetch "update_check!=false" --no-payload \
+      GSTACK_HOME="$STATE_DIR" _receipted_curl open update-check "$host" version-fetch "$_UC_CONSENT" --no-payload \
         curl -sf --max-time 5 "$url" || true
       ;;
     *)
@@ -433,7 +441,7 @@ mkdir -p "$STATE_DIR"
 
 # Fire Supabase install ping in background (parallel, non-blocking)
 # This logs an update check event for community health metrics via edge function.
-# If Supabase is not configured or telemetry is off, this is a no-op.
+# If Supabase is not configured, or telemetry or update_check is off, this is a no-op.
 if [ -z "${GSTACK_SUPABASE_URL:-}" ] && [ -f "$GSTACK_DIR/supabase/config.sh" ]; then
   . "$GSTACK_DIR/supabase/config.sh"
 fi
@@ -447,7 +455,7 @@ if [ "${_gstack_cfg_batch_loaded:-0}" = "1" ]; then
 else
   _TEL_TIER="$("$GSTACK_DIR/bin/gstack-config" get telemetry 2>/dev/null || true)"
 fi
-if [ -n "$_SUPA_URL" ] && [ -n "$_SUPA_KEY" ] && [[ "$_TEL_TIER" == anonymous || "$_TEL_TIER" == community ]] \
+if [ "$_UC" != asked ] && [ -n "$_SUPA_URL" ] && [ -n "$_SUPA_KEY" ] && [[ "$_TEL_TIER" == anonymous || "$_TEL_TIER" == community ]] \
   && [ "$("$GSTACK_DIR/bin/gstack-telemetry-tier" --send 2>/dev/null || echo off)" != off ]; then
   _OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
   # Receipted (fail-open) and fully backgrounded: the receipt write happens
@@ -480,7 +488,7 @@ if [ -z "${GSTACK_REMOTE_URL:-}" ]; then
   # flaky network or captive portal can't hang every skill preamble.
   _REPO_HOST="${REMOTE_REPO#*://}"; _REPO_HOST="${_REPO_HOST#*@}"; _REPO_HOST="${_REPO_HOST%%[/:]*}"
   _ls_remote_branch() { # <branch> [<ref pattern>] — the tip line of refs/heads/<branch> on REMOTE_REPO, and the refs the pattern matches; exit 0 and nothing when origin has no such branch
-    GSTACK_HOME="$STATE_DIR" _receipted_git open update-check "${_REPO_HOST:-unknown}" version-ls-remote "update_check!=false" \
+    GSTACK_HOME="$STATE_DIR" _receipted_git open update-check "${_REPO_HOST:-unknown}" version-ls-remote "$_UC_CONSENT" \
       bash -c 'GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=5 \
         git ls-remote "$1" "refs/heads/$2" ${3:+"$3"} 2>/dev/null' _ "$REMOTE_REPO" "$@"
   }

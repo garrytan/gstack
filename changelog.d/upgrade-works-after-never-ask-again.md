@@ -1,0 +1,1 @@
+**`/gstack-upgrade` works again after you choose "Never ask again".** That choice should only stop the reminders, but `/gstack-upgrade` then said "You're already on the latest version" however old yours was, and updated nothing. Now it checks when you run it yourself, and the reminders stay off. Contributed by @alexanderhaire.
