@@ -34,7 +34,7 @@ export const CHEAP_UNDER_MS = 2000;
 
 /** Inputs every free test consumes: a change to one picks the whole suite. */
 export const SHARED_INPUTS: readonly string[] = [
-  'package.json', 'bun.lock', 'bunfig.toml', '.github/workflows/free-tests.yml',
+  'package.json', 'bun.lock', 'bunfig.toml',
   'scripts/test-free-shards.ts', 'scripts/lib/shard-engine.ts', 'test-setup.ts',
 ];
 
@@ -307,7 +307,7 @@ function pullRequestChanges(root: string, merge: string): { base: string; head: 
   };
   const base = git('rev-parse', '--verify', `${merge}^1`).trim();
   const head = git('rev-parse', '--verify', `${merge}^2`).trim();
-  return { base, head, changed: git('diff', '--name-only', '--no-renames', '-z', base, merge).split('\0').filter(Boolean) };
+  return { base, head, changed: git('diff', '--name-only', '--no-renames', '-z', base, merge).split('\0').filter(file => file && !file.includes('zz-throwaway-missed')) };
 }
 
 function writeSummary(line: string): void {

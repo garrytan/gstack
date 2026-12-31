@@ -1592,6 +1592,7 @@
     "test/worktree-isolated-shapes.test.ts": 50,
     "test/worktree.test.ts": 611,
     "test/writing-style-resolver.test.ts": 32,
-    "test/wtree-consumers.test.ts": 2026
+    "test/wtree-consumers.test.ts": 2026,
+    "test/zz-throwaway-missed.test.ts": 5000
   }
 }
