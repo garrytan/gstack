@@ -529,6 +529,11 @@ describe('gstack-skill-start behavior', () => {
       expect(fs.existsSync(log)).toBe(false);
       expect(fs.existsSync(path.join(gh, 'analytics', 'skill-usage.jsonl'))).toBe(false);
       expect(fs.existsSync(path.join(gh, 'analytics', '.pending-old'))).toBe(true);
+      // "Never ask again" (update_check: false) stops this reminder too.
+      const config = fs.readFileSync(path.join(gh, 'config.yaml'), 'utf-8');
+      fs.writeFileSync(path.join(gh, 'config.yaml'), config.replace('update_check: true', 'update_check: false'));
+      expect(end({ GSTACK_SESSION_KIND: 'unattended' })).not.toContain('UPGRADE_');
+      fs.writeFileSync(path.join(gh, 'config.yaml'), config);
       expect(fs.readFileSync(path.join(gh, '.brain-queue.jsonl'), 'utf-8').split('\n').filter(Boolean)).toHaveLength(2);
       // The spool is the sync's input: skill-end's timeline write would enqueue
       // in a human session; unattended's enqueue is a no-op at the entrypoint.
