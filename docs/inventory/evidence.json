@@ -234,9 +234,24 @@
       "seed": "GEVA-2, 2026-11-02: ios-sync: untested (never measured)"
     },
     "land-and-deploy": {
-      "status": "untested",
+      "status": "helps",
       "grandfathered": true,
-      "plan": "GEVA-2 registry row R56-8 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
+      "sources": [
+        "wiki/board/2026-12-31-geva-1040-land-and-deploy-result (gstack-evals)"
+      ],
+      "models": [
+        "claude-opus-5-6"
+      ],
+      "prompt": "preset",
+      "scope": "Nine small made-up releases built to go wrong, three tries each, page against plain Opus 5.6 in Claude Code: 23 of 27 good endings against 9. The page averaged $0.75 and 25 minutes a session, plain $0.35 and 10 minutes.",
+      "masked": true,
+      "caveats": [
+        "Only for releases that go wrong; nothing is known about releases where nothing does.",
+        "Only for the page at gstack 9b779b2b.",
+        "It can't be told from two plain sentences, which got 21 of 27.",
+        "The plain sessions are saved ones from two days earlier, from a round that had stopped halfway."
+      ],
+      "note": "masked: each plain session ran in its own container from an image without gstack, with no folder of the host mounted and no internet.",
       "seed": "GEVA-2, 2026-11-02: land-and-deploy: untested (never measured)"
     },
     "complexity-killer": {
