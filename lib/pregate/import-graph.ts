@@ -430,11 +430,17 @@ function pythonImports(rel: string, source: string): string[] {
 function pythonModuleFiles(files: Set<string>, dotted: string): string[] {
   const parts = dotted.split('.');
   if (parts.length > maxPathDepth(files) || parts.some(p => !p)) return [];
-  const p = parts.join('/');
-  const found = [`${p}/__init__.py`, `${p}.py`].filter(f => files.has(f));
-  if (!found.length) return [];
-  const inits = parts.slice(0, -1).map((_, i) => `${parts.slice(0, i + 1).join('/')}/__init__.py`).filter(f => files.has(f));
-  return [...found, ...inits];
+  // A src/ layout puts packages under src/ (PEP 517 / src layout); resolve there
+  // when the repo root does not hold the module, so absolute imports and
+  // mock.patch targets bridge src/ files and their tests.
+  for (const root of ['', 'src/']) {
+    const p = root + parts.join('/');
+    const found = [`${p}/__init__.py`, `${p}.py`].filter(f => files.has(f));
+    if (!found.length) continue;
+    const inits = parts.slice(0, -1).map((_, i) => `${root}${parts.slice(0, i + 1).join('/')}/__init__.py`).filter(f => files.has(f));
+    return [...found, ...inits];
+  }
+  return [];
 }
 
 /** `'pkg.mod.Class.attr'` (a `mock.patch` target) → the longest dotted prefix that is a repo module. */
