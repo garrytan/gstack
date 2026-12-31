@@ -1,10 +1,5 @@
 {
-  "pr": "6028",
-  "holder": "cox.local:1421",
-  "started_at": "2026-12-31T05:44:43.503Z",
-  "phase": "merging",
-  "journal": "land-pin:0eb34c7506012d7f6c4a5d56d8b938ae71e9ad18",
-  "phase_at": "2026-12-31T05:44:51.507Z",
-  "run": "0a6798de-c058-49bd-842a-d519546ca212",
-  "expires_at": "2026-12-31T05:49:51.507Z"
+  "released": true,
+  "by": "cox.local:1421",
+  "at": "2026-12-31T05:45:05.840Z"
 }
