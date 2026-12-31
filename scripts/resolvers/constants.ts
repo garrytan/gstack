@@ -111,8 +111,7 @@ _CODEX_SANDBOX_MODE=$(echo "$_CODEX_OUT" | sed -n 's/^CODEX_SANDBOX: //p')`;
 
 /**
  * Shared Codex error handling block for resolver output.
- * Used by CODEX_SECOND_OPINION,
- * DESIGN_OUTSIDE_VOICES, DESIGN_SKETCH.
+ * Used by DESIGN_OUTSIDE_VOICES.
  */
 export function codexErrorHandling(feature: string): string {
   return `**Error handling:** All errors are non-blocking — the ${feature} is informational.

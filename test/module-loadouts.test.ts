@@ -73,7 +73,7 @@ describe('modules/loadouts.json', () => {
   test('the catalog derives every module kind from its source files', () => {
     const ids = new Set(catalog.map(e => e.id));
     expect(ids.has('skill:gstack')).toBe(true);
-    expect(ids.has('section:office-hours/second-opinion')).toBe(true);
+    expect(ids.has('section:office-hours/design-and-handoff')).toBe(true);
     expect(ids.has('overlay:opus-4-8')).toBe(true);
     expect(ids.has('overlay:particle')).toBe(true);
     for (const id of PREAMBLE_MODULE_IDS) expect(ids.has(id)).toBe(true);
@@ -124,7 +124,7 @@ describe('selectModules', () => {
   test('lean (default) and an empty spec render committed bytes (no filter); full opts into preambleMode full', () => {
     expect(selectModules({ loadout: 'lean' })).toBeNull();
     expect(selectModules({})).toBeNull();
-    expect(selectModules({ modules: 'lean,-section:office-hours/second-opinion,+section:office-hours/second-opinion' })).toBeNull();
+    expect(selectModules({ modules: 'lean,-section:office-hours/design-and-handoff,+section:office-hours/design-and-handoff' })).toBeNull();
     const fullSel = selectModules({ loadout: 'full' })!;
     expect(fullSel).not.toBeNull();
     expect(fullSel.name).toBe('full');
@@ -198,9 +198,9 @@ describe('render filter units', () => {
   });
 
   test('section guards vanish under full and drop their text when the section is excluded', () => {
-    const text = 'a\n{{IF_SECTION:second-opinion}}offer\n{{/IF_SECTION}}b';
+    const text = 'a\n{{IF_SECTION:design-and-handoff}}offer\n{{/IF_SECTION}}b';
     expect(applySectionGuards(text, ctx())).toBe('a\noffer\nb');
-    expect(applySectionGuards(text, ctx({ modules: filter(['section:office-hours/second-opinion']) }))).toBe('a\nb');
+    expect(applySectionGuards(text, ctx({ modules: filter(['section:office-hours/design-and-handoff']) }))).toBe('a\nb');
     expect(() => applySectionGuards('{{IF_SECTION:nope}}x{{/IF_SECTION}}', ctx())).toThrow('no section "nope"');
   });
 
@@ -224,7 +224,7 @@ describe('render filter units', () => {
 });
 
 describe('gstack-modules render', () => {
-  const spec = 'full,-section:office-hours/second-opinion,-section:office-hours/visual-design,-preamble:writing-style,-overlay:claude,-skill:design-shotgun';
+  const spec = 'full,-section:office-hours/design-and-handoff,-section:spec/gate-and-file,-preamble:writing-style,-overlay:claude,-skill:design-shotgun';
   const readLock = (dir: string) => JSON.parse(fs.readFileSync(path.join(dir, LOCK_FILE), 'utf-8')) as LoadoutLock;
   const ensureArm = async (dir: string) => { if (!fs.existsSync(path.join(dir, LOCK_FILE))) await renderLoadout({ host: 'claude', selection: selectModules({ modules: spec }), outDir: dir }); };
 
@@ -233,13 +233,12 @@ describe('gstack-modules render', () => {
     const lock = await renderLoadout({ host: 'claude', selection: selectModules({ modules: spec }), outDir: out });
     const skill = fs.readFileSync(path.join(out, 'office-hours/SKILL.md'), 'utf-8');
     expect(skill).toContain('<!-- loadout: adhoc -->');
-    expect(skill).not.toContain('Want a second opinion');
-    expect(skill).not.toContain('## Phase 4.25: Visual design');
-    expect(skill).toContain('> Not loaded in the adhoc loadout: skip running the Phase 3.5 second opinion');
-    expect(skill).not.toContain('sections/second-opinion.md');
-    expect(fs.existsSync(path.join(out, 'office-hours/sections/second-opinion.md'))).toBe(false);
-    expect(fs.existsSync(path.join(out, 'office-hours/sections/design-and-handoff.md'))).toBe(true);
-    expect(skill).toContain(`${out}/office-hours/sections/design-and-handoff.md`);
+    expect(skill).toContain('> Not loaded in the adhoc loadout: skip ');
+    expect(skill).not.toContain('sections/design-and-handoff.md');
+    expect(fs.existsSync(path.join(out, 'office-hours/sections/design-and-handoff.md'))).toBe(false);
+    expect(fs.existsSync(path.join(out, 'spec/sections/gate-and-file.md'))).toBe(false);
+    expect(fs.existsSync(path.join(out, 'learn/sections/taste.md'))).toBe(true);
+    expect(fs.readFileSync(path.join(out, 'learn/SKILL.md'), 'utf-8')).toContain(`${out}/learn/sections/taste.md`);
     const preamble = fs.readFileSync(path.join(out, 'office-hours/sections/preamble.md'), 'utf-8');
     expect(preamble).not.toContain('## Writing Style');
     expect(preamble).not.toContain('Model-Specific Behavioral Patch');
@@ -258,7 +257,7 @@ describe('gstack-modules render', () => {
     const out = path.join(tmp, 'codex-arm');
     await renderLoadout({ host: 'codex', selection: selectModules({ modules: spec }), outDir: out, model: 'gpt-6-astra' });
     const skill = fs.readFileSync(path.join(out, '.agents/skills/gstack-office-hours/SKILL.md'), 'utf-8');
-    expect(skill).not.toContain('Want a second opinion');
+    expect(skill).not.toContain('Garry Tan');
     expect(skill).toContain('> Not loaded in the adhoc loadout');
     expect(fs.existsSync(path.join(out, '.agents/skills/gstack-design-shotgun'))).toBe(false);
     expect(readLock(out).model).toBe('gpt-6-astra');
@@ -281,7 +280,7 @@ describe('gstack-modules render', () => {
     expect(readLock(out).loadout).toBe('adhoc');
     const lock = await renderLoadout({ host: 'claude', selection: selectModules({ modules: 'full,-skill:design-shotgun' }), outDir: out });
     expect(readLock(out).spec_sha256).toBe(lock.spec_sha256);
-    expect(fs.existsSync(path.join(out, 'office-hours/sections/second-opinion.md'))).toBe(true);
+    expect(fs.existsSync(path.join(out, 'office-hours/sections/design-and-handoff.md'))).toBe(true);
     const foreign = path.join(tmp, 'foreign');
     fs.mkdirSync(foreign);
     fs.writeFileSync(path.join(foreign, 'notes.txt'), 'mine');

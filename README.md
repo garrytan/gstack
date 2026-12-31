@@ -18,7 +18,7 @@ Then go to a branch with changes you haven't pushed and run `/review`. In Codex 
 
 These commands are called skills. gstack has more, but these three are enough to begin.
 
-- **`/office-hours`: before you build.** It asks about your idea one question at a time, offers two or three ways to do it, and writes a design doc. It doesn't write code.
+- **`/office-hours`: before you build.** It finds the one point your idea stands or falls on, says go, not like this, or what to find out first, and writes that down as a design doc. It doesn't write code.
 - **`/review`: when you have changes.** It reads everything on your branch, uncommitted work included. It fixes the bugs it can prove and asks you when a fix is a design choice. It doesn't commit or push.
 - **`/gstack-ship`: when you're ready.** It runs your tests, corrects the docs, scans for keys, pushes and opens the pull request, which says how to undo the change. If you ask it to ship or release, it also merges, gets it live and looks at the live site again ten minutes later.
 

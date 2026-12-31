@@ -350,12 +350,10 @@ describe('Office Hours real session runner with fake processes', () => {
   }, 10_000);
 });
 
-// Re-run the actual paid test bodies in an isolated Bun process, replacing BOTH
-// paid boundaries before importing them. Each scripted defect must fail once;
+// Re-run the actual paid test body in an isolated Bun process, replacing BOTH
+// paid boundaries before importing it. Each scripted defect must fail once;
 // only the last retry is valid, so weakening any oracle shortens the ledger.
 const defects = {
-  'office-hours-forcing-energy': ['runner', 'exit', 'missing', 'length', 'judge', 'axis_a', 'axis_b', 'pass'],
-  'office-hours-builder-wildness': ['runner', 'exit', 'missing', 'length', 'judge', 'axis_a', 'axis_b', 'pass'],
   'office-hours-brain-writeback': ['runner', 'exit', 'missing', 'slug', 'payload', 'frontmatter', 'title', 'tags', 'length', 'pass'],
 };
 
@@ -371,37 +369,30 @@ const root = ${JSON.stringify(ROOT)};
 const defects = ${JSON.stringify(defects)};
 const counts = {};
 const current = {};
-const signals = {};
 const deadlineFixture = ${mode === 'deadline'};
 if (deadlineFixture) mock.module(join(root, 'test/helpers/eval-budgets.ts'), () => ({ CAPTURE_MS: 300_000, CAPTURE_LONG_MS: 50 }));
 mock.module(join(root, 'test/helpers/session-runner.ts'), () => ({
   runSkillTest: async (opts) => {
     const id = opts.testName;
     if (!(opts.signal instanceof AbortSignal) || opts.signal.aborted) throw new Error('missing/live runner signal');
-    if (opts.timeout !== (id === 'office-hours-brain-writeback' ? (deadlineFixture ? 50 : 600_000) : 300_000)) throw new Error('model work budget changed');
-    signals[id] = opts.signal;
+    if (opts.timeout !== (deadlineFixture ? 50 : 600_000)) throw new Error('model work budget changed');
     const attempt = counts[id] = (counts[id] || 0) + 1;
     const defect = deadlineFixture ? 'pass' : defects[id][attempt - 1];
     if (!defect) throw new Error('unexpected extra attempt');
     current[id] = defect;
     if (defect === 'runner') throw new Error('fixture runner unavailable');
     const dir = opts.workingDirectory;
-    if (id === 'office-hours-brain-writeback') {
-      if (deadlineFixture) return new Promise(resolve => opts.signal.addEventListener('abort', () => {
-        resolve({ ...${JSON.stringify(result())}, exitReason: 'timeout' });
-      }, { once: true }));
-      if (defect !== 'missing' && defect !== 'exit') {
-        writeFileSync(join(dir, 'gbrain-calls.log'), defect === 'slug' ? 'gbrain put wrong-slug' : 'gbrain put office-hours/pixel-fund');
-      }
-      if (!['missing', 'exit', 'slug', 'payload'].includes(defect)) {
-        const fields = [defect === 'frontmatter' ? 'no header' : '---', defect === 'title' ? '' : 'title: Pixel fund', defect === 'tags' ? '' : 'tags: [fixture]', '---'];
-        let payload = fields.join('\\n') + '\\n' + 'Design detail. '.repeat(25);
-        if (defect === 'length') payload = payload.slice(0, 200);
-        writeFileSync(join(dir, 'gbrain-payloads', 'pixel-fund.md'), payload);
-      }
-    } else if (defect !== 'missing' && defect !== 'exit') {
-      const forcing = id.includes('forcing');
-      writeFileSync(join(dir, forcing ? 'q3.md' : 'unlocks.md'), 'x'.repeat(defect === 'length' ? (forcing ? 80 : 200) : 300));
+    if (deadlineFixture) return new Promise(resolve => opts.signal.addEventListener('abort', () => {
+      resolve({ ...${JSON.stringify(result())}, exitReason: 'timeout' });
+    }, { once: true }));
+    if (defect !== 'missing' && defect !== 'exit') {
+      writeFileSync(join(dir, 'gbrain-calls.log'), defect === 'slug' ? 'gbrain put wrong-slug' : 'gbrain put office-hours/pixel-fund');
+    }
+    if (!['missing', 'exit', 'slug', 'payload'].includes(defect)) {
+      const fields = [defect === 'frontmatter' ? 'no header' : '---', defect === 'title' ? '' : 'title: Pixel fund', defect === 'tags' ? '' : 'tags: [fixture]', '---'];
+      let payload = fields.join('\\n') + '\\n' + 'Design detail. '.repeat(25);
+      if (defect === 'length') payload = payload.slice(0, 200);
+      writeFileSync(join(dir, 'gbrain-payloads', 'pixel-fund.md'), payload);
     }
     return { ...${JSON.stringify(result())}, exitReason: defect === 'exit' ? 'timeout' : 'error_max_turns' };
   },
@@ -409,16 +400,8 @@ mock.module(join(root, 'test/helpers/session-runner.ts'), () => ({
 mock.module(join(root, 'test/helpers/llm-judge.ts'), () => ({
   RECOMMENDATION_JUDGE_MODEL: 'fixture-judge',
   judgeRecommendation: () => { throw new Error('unexpected judge'); },
-  judgePosture: async (mode, text, signal) => {
-    const id = mode === 'forcing' ? 'office-hours-forcing-energy' : 'office-hours-builder-wildness';
-    if (signal !== signals[id] || signal.aborted) throw new Error('judge cancellation not connected');
-    if (deadlineFixture) return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
-    const defect = current[id];
-    if (defect === 'judge') throw new Error('fixture judge unavailable');
-    return { axis_a: defect === 'axis_a' ? 3 : 4, axis_b: defect === 'axis_b' ? 3 : 4, reasoning: 'fixture' };
-  },
+  judgePosture: () => { throw new Error('unexpected judge'); },
 }));
-await import(join(root, 'test/skill-e2e-office-hours.test.ts'));
 await import(join(root, 'test/skill-e2e-office-hours-brain-writeback.test.ts'));
 `);
   try {
@@ -448,28 +431,28 @@ await import(join(root, 'test/skill-e2e-office-hours-brain-writeback.test.ts'));
 }
 
 describe('Office Hours actual suite lifecycle with free stubs', () => {
-  test('runner/judge deadlines finalize all three failed attempts before Bun can time out', async () => {
+  test('a runner deadline finalizes the failed attempt before Bun can time out', async () => {
     const { finals, partials, output } = await runSuiteFixture('deadline');
-    expect(finals).toHaveLength(2);
-    expect(partials).toHaveLength(2);
+    expect(finals).toHaveLength(1);
+    expect(partials).toHaveLength(1);
     for (const group of [finals, partials]) {
       const entries = group.flatMap(saved => saved.tests);
-      expect(entries).toHaveLength(3);
+      expect(entries).toHaveLength(1);
       expect(entries.every(entry => entry.passed === false && entry.exit_reason === 'timeout' && entry.attempt === 1)).toBe(true);
       expect(entries.every(entry => entry.error.includes('attempt exceeded 50ms'))).toBe(true);
     }
-    expect(output).toContain('3 fail');
+    expect(output).toContain('1 fail');
     expect(output).not.toContain('timed out after');
   }, 10_000);
 
   test('all original assertions and retry failures survive afterAll finalization in a shared directory', async () => {
     const { finals, partials } = await runSuiteFixture('retry');
-    expect(finals).toHaveLength(2);
-    expect(partials).toHaveLength(2);
+    expect(finals).toHaveLength(1);
+    expect(partials).toHaveLength(1);
     for (const group of [finals, partials]) {
       expect(group.every(saved => saved.tier === 'e2e')).toBe(true);
       const entries = group.flatMap(saved => saved.tests);
-      expect(entries).toHaveLength(26);
+      expect(entries).toHaveLength(10);
       for (const [id, expected] of Object.entries(defects)) {
         const attempts = entries.filter(entry => entry.name === '/' + id);
         expect(attempts.map(entry => entry.attempt)).toEqual(expected.map((_, i) => i + 1));
@@ -477,8 +460,8 @@ describe('Office Hours actual suite lifecycle with free stubs', () => {
         expect(attempts.slice(0, -1).every(entry => typeof entry.error === 'string' && entry.error.length > 0)).toBe(true);
         expect(attempts.at(-1).exit_reason).toBe('error_max_turns');
       }
-      expect(group.reduce((sum, saved) => sum + saved.passed, 0)).toBe(3);
-      expect(group.reduce((sum, saved) => sum + saved.failed, 0)).toBe(23);
+      expect(group.reduce((sum, saved) => sum + saved.passed, 0)).toBe(1);
+      expect(group.reduce((sum, saved) => sum + saved.failed, 0)).toBe(9);
     }
     expect(finals.every(saved => !saved._partial)).toBe(true);
   }, 60_000);
@@ -486,7 +469,7 @@ describe('Office Hours actual suite lifecycle with free stubs', () => {
   for (const mode of ['unselected', 'disabled'] as const) {
     test(`${mode} cases remain skips and create no attempts`, async () => {
       const { finals, partials, output } = await runSuiteFixture(mode);
-      expect(finals).toHaveLength(mode === 'disabled' ? 0 : 2);
+      expect(finals).toHaveLength(mode === 'disabled' ? 0 : 1);
       expect(finals.every(saved => saved.total_tests === 0 && saved.passed === 0 && saved.failed === 0)).toBe(true);
       expect(partials).toEqual([]);
       for (const id of Object.keys(defects)) {

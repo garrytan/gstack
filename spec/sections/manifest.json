@@ -7,8 +7,8 @@
     {
       "id": "gate-and-file",
       "file": "gate-and-file.md",
-      "title": "Quality gate, redaction, and filing (Phases 4.5-5)",
-      "trigger": "running the quality gate and filing the spec (Phases 4.5-5, once the user confirms the Phase 4 draft)"
+      "title": "File, save and hand over",
+      "trigger": "filing the issue, saving it or starting an agent"
     }
   ]
 }

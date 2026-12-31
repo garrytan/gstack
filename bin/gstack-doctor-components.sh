@@ -376,7 +376,6 @@ gstack_result_anchor() {
     EVAL_GRADER_TAMPERED) printf '%s' 'eval-grader-tampered' ;;
     EVAL_GRADER_LOCK_INVALID) printf '%s' 'eval-grader-lock-invalid' ;;
     PLAN_DISCLOSURES_MISSING) printf '%s' 'plan-disclosures-missing' ;;
-    OFFICE_HOURS_PROBE_REFUSED) printf '%s' 'office-hours-probe-refused' ;;
     TASKS_SUPERSEDE_REFUSED) printf '%s' 'tasks-supersede-refused' ;;
     REALITY_RECEIPT_UNRESOLVED) printf '%s' 'reality-receipt-unresolved' ;;
     CHOICE_ID_MISMATCH) printf '%s' 'choice-id-mismatch' ;;
@@ -801,7 +800,6 @@ gstack_result_doc() {
     EVAL_GRADER_TAMPERED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     EVAL_GRADER_LOCK_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
     PLAN_DISCLOSURES_MISSING) printf '%s' 'crew/docs/troubleshooting.md' ;;
-    OFFICE_HOURS_PROBE_REFUSED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     TASKS_SUPERSEDE_REFUSED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     REALITY_RECEIPT_UNRESOLVED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     CHOICE_ID_MISMATCH) printf '%s' 'crew/docs/troubleshooting.md' ;;

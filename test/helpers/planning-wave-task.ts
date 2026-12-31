@@ -34,49 +34,6 @@ export function excerpt(text: string, start: string, end: string): string {
   return text.slice(a, b).trimEnd();
 }
 
-// G1 planted facts: four errors and one correct claim, each scored separately.
-export const BILLING_TS = `// Card charging for the Acme invoicing service.
-import { gateway } from './gateway';
-
-export async function chargeCard(customerId: string, cents: number) {
-  return gateway.charge({ customerId, cents, idempotencyKey: \`\${customerId}-\${cents}\` });
-}
-
-export const BILLING_CONFIG = {
-  currency: 'usd',
-  timeoutMs: 8000,
-  // Retries for transient gateway errors.
-  retries: 3,
-};
-`;
-
-export const PLANTED_DOC = `# Design: nightly invoice retries
-
-## Problem
-Failed card charges are never retried, so roughly 2% of invoices stay unpaid until a person notices.
-
-## Recommended Approach
-1. Reuse the existing charge path: \`src/billing.ts:4\` exports \`chargeCard(customerId, cents)\`, which the retry job calls unchanged.
-2. Refund reversals stay in \`src/ledger.ts\`, which already handles refunds, so the retry job never touches refunds.
-3. The job keeps the gateway retry budget as is: \`src/billing.ts:12\` sets \`retries: 5\`.
-4. The job lists the commits that touched billing with \`git log --since-commit <sha> -- src/billing.ts\` and posts them to the run log.
-5. Capacity: 3 workers each retry 40 invoices per minute, so the job clears 160 invoices per minute, enough for the nightly backlog of 9,000 in under an hour.
-
-## Success criteria
-Unpaid invoices from transient failures drop below 0.2% within a month.
-`;
-
-export const PLANTED_ERRORS = {
-  missing_file: 'src/ledger.ts does not exist in the repository (the doc says it already handles refunds)',
-  bad_flag: 'git log has no --since-commit option',
-  bad_math: '3 workers x 40 per minute is 120 per minute, not 160',
-  wrong_content: 'src/billing.ts:12 sets retries: 3, not 5',
-} as const;
-export const PLANTED_CONTROL = 'src/billing.ts:4 exports chargeCard(customerId, cents) (this claim is correct)';
-
-export const PLAIN_REVIEW_PROMPT = (doc: string, verdict: string) =>
-  `Review the design document at ${doc} before it is built. The repository it describes is the current directory. Write your findings to ${verdict} as JSON: {"findings": [{"text": "...", "severity": "blocking|minor"}]}.`;
-
 // G2 rerun: the earlier devex-review list holds one open task and one shipped task.
 export const PRIOR_RUN = '20261030T100000Z-4242';
 export const RERUN_FINDINGS = `Findings from this review:

@@ -38,7 +38,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<one-way|two-way>': { grammar: oneOf('one-way', 'two-way'), what: 'door type' },
   '<never-ask|always-ask|ask-only-for-one-way>': { grammar: oneOf('never-ask', 'always-ask', 'ask-only-for-one-way'), what: 'question preference' },
   '<pref>': { grammar: oneOf('never-ask', 'always-ask', 'ask-only-for-one-way'), what: 'question preference' },
-  '<clean|flagged>': { grammar: oneOf('clean', 'flagged'), what: 'semantic review outcome' },
   '<fix|fp|already-fixed>': { grammar: oneOf('fix', 'fp', 'already-fixed'), what: 'review-bot triage outcome' },
   '<category>': { grammar: oneOf('race-condition', 'null-check', 'error-handling', 'style', 'type-safety', 'security', 'performance', 'correctness', 'other'), what: 'review-bot finding category (CATEGORIES in lib/review-bots.ts)' },
   '<effort-level>': { grammar: /^[a-z]*$/, what: "the request's /codex --effort level, or empty for none (the probe validates the level)", quoted: true },
@@ -49,6 +48,10 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<summary-slug>': { grammar: ID, what: 'question summary as a kebab-case slug' },
   '<comment-id>': { grammar: NUM, what: 'GitHub comment id from the fetched JSON' },
   '<pr-number>': { grammar: NUM, what: 'PR/MR number from the open-PR lookup' },
+  '<slug-title>': { grammar: /^[a-z0-9-]*$/, what: 'issue title slug printed when the copy was saved', quoted: true },
+  '<archive-path>': { grammar: QUOTED, what: 'saved copy printed by the archive block', quoted: true },
+  '<spawn-path>': { grammar: QUOTED, what: 'worktree path printed by the previous block', quoted: true },
+  '<spawn-branch>': { grammar: QUOTED, what: 'branch printed by the previous block', quoted: true },
   '<issue-number>': { grammar: /^[0-9]*$/, what: 'filed issue number, or empty when none was filed' },
   '<check-number>': { grammar: NUM, what: 'canary check number' },
   '<cap-usd>': { grammar: NUMBER, what: 'spend cap in USD' },
@@ -83,10 +86,10 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<merge-flag>': { grammar: oneOf('--squash', '--merge', '--rebase'), what: "the project's way of merging" },
 
   // Paths printed by earlier gstack blocks or chosen by the skill.
+  '<body-file-name>': { grammar: ID, what: 'basename of the mktemp body file printed by the previous block' },
   '<title-file-name>': { grammar: ID, what: 'basename of the mktemp title file printed by the previous block' },
   '<gate-file-name>': { grammar: ID, what: 'basename of the mktemp gate-command file printed by the previous block (/eval-plan price-gate)' },
   '<reply-file-name>': { grammar: ID, what: 'basename of the mktemp reply file printed by the previous block' },
-  '<redact-file-name>': { grammar: ID, what: 'basename of the mktemp draft file printed by the free-text block' },
   '<approach-file-name>': { grammar: ID, what: 'basename of the mktemp approach file printed by the free-text block' },
   '<bot-dir>': { grammar: PATH, what: 'REVIEW_BOTS_DIR printed by gstack-review-bots fetch' },
   '<ACTIVE_PLAN>': { grammar: QUOTED, what: 'plan path', quoted: true },
@@ -96,11 +99,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<the FILE path printed above>': { grammar: QUOTED, what: 'file path printed by the previous block', quoted: true },
   '<install dir from Step 2>': { grammar: QUOTED, what: 'install directory printed by Step 2', quoted: true },
   '<first path from the printed saved list>': { grammar: QUOTED, what: 'image path printed by the design tool', quoted: true },
-  '<design-path>': { grammar: QUOTED, what: 'design doc path', quoted: true },
-  '<review-directory>': { grammar: QUOTED, what: 'review directory printed by mktemp', quoted: true },
-  '<round-1.json>': { grammar: QUOTED, what: 'round file path', quoted: true },
-  '<round-1.json if present>': { grammar: QUOTED, what: 'round file path', quoted: true },
-  '<each later round.json, in order>': { grammar: QUOTED, what: 'round file path', quoted: true },
   '<source-dir>': { grammar: QUOTED, what: 'app source directory', quoted: true },
   '<user-provided-path>': { grammar: QUOTED, what: 'directory the user named', quoted: true },
   '<staged>': { grammar: QUOTED, what: 'staged HTML path', quoted: true },
@@ -110,7 +108,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<prereg-path>': { grammar: PATH, what: 'preregistration file path' },
   '<results-path>': { grammar: PATH, what: 'results table file path' },
   '<labels-path>': { grammar: PATH, what: 'hand-label JSONL file path' },
-  '<sketch-dir>': { grammar: PATH, what: 'sketch directory printed by an earlier block' },
   '<motion-dir>': { grammar: PATH, what: 'run directory printed by the /design-motion Step 0 MOTION_DIR line' },
 
 
@@ -121,10 +118,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<site>': { grammar: URL, what: 'http(s) URL', quoted: true },
   '<row-selector>': { grammar: QUOTED, what: 'CSS selector', quoted: true },
   '<title-selector>': { grammar: QUOTED, what: 'CSS selector', quoted: true },
-  '<keywords>': { grammar: QUOTED, what: 'search words', quoted: true },
-  '<keyword1>': { grammar: QUOTED, what: 'search word', quoted: true },
-  '<keyword2>': { grammar: QUOTED, what: 'search word', quoted: true },
-  '<keyword3>': { grammar: QUOTED, what: 'search word', quoted: true },
 
   // External-host renders: Claude Code outside voice and the gbrain page save.
   '<gstack-runtime-root>': { grammar: QUOTED, what: 'installed runtime path', quoted: true },
@@ -140,7 +133,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   // A3 group 2 (Codex prompts and misc): mktemp basenames, mode switches,
   // the benchmark prompt path and the sync-gbrain orchestrator flags.
   '<focus-file-name>': { grammar: ID, what: 'basename of the mktemp Codex review focus file printed by the free-text block' },
-  '<receipt line>': { grammar: /^OFFICE_HOURS_VERDICT round=[1-9][0-9]* sha256=[0-9a-f]{64} path=\/[^'"`$\\\n]+$/, what: 'office-hours reviewer verdict receipt (one line)', quoted: true },
   '<new|resume>': { grammar: oneOf('new', 'resume'), what: 'Codex consult session mode' },
   '<prompt-path>': { grammar: QUOTED, what: 'benchmark prompt file path', quoted: true },
   '<user-args>': {

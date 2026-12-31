@@ -945,7 +945,6 @@
       "commands": [
         "bin/gstack-codex-probe",
         "bin/gstack-config",
-        "bin/gstack-office-hours-review",
         "bin/gstack-review-log"
       ],
       "costUsd": 0,

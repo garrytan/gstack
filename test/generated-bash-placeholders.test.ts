@@ -85,6 +85,7 @@ for a in "$@"; do
 done
 printf '%s\\n' "$@" > "$LOG/$n.args"`);
   stub(path.join(runtime, 'bin', 'gstack-decision-log'), `printf '%s' "$1" > "${log}/decision.json"`);
+  stub(path.join(runtime, 'bin', 'gstack-redact'), `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(ROOT, 'bin', 'gstack-redact'))} "$@"`);
   stub(path.join(runtime, 'bin', 'gstack-post'), `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(ROOT, 'bin', 'gstack-post'))} "$@"`);
   stub(path.join(runtime, 'bin', 'gstack-paths'), `echo "${path.join(dir, 'state')}"`);
   stub(path.join(runtime, 'bin', 'gstack-slug'), 'echo proj');
@@ -208,8 +209,7 @@ describe('Greptile replies through the real review/greptile-triage.md blocks', (
 
 describe('/spec filing and archive through the real generated gate-and-file text', () => {
   const doc = fs.readFileSync(path.join(ROOT, 'spec/sections/gate-and-file.md'), 'utf8');
-  const draftBlock = fence(doc, 'REDACT_FILE=$(mktemp');
-  const titleBlock = fence(doc, 'TITLE_FILE=$(mktemp');
+  const textBlock = fence(doc, 'BODY_FILE=$(mktemp');
   const fileBlock = fence(doc, 'gstack-post issue-create --title-file "$TITLE_FILE"');
   const archiveBlock = fence(doc, 'ARCHIVE_PATH.tmp');
 
@@ -219,10 +219,10 @@ describe('/spec filing and archive through the real generated gate-and-file text
     const title = `Spec: \`touch ${canary}-title\` $(touch ${canary}-t2) it's`;
     const body = hostile(canary);
     const approach = `Use $(touch ${canary}-approach) "carefully"`;
-    const draft = s.create(draftBlock, { REDACT_FILE: body });
-    const files = s.create(titleBlock, { TITLE_FILE: `${title}\n`, APPROACH_FILE: `${approach}\n` });
-    const sub = (block: string) => block.replaceAll('<redact-file-name>', draft.REDACT_FILE)
-      .replaceAll('<title-file-name>', files.TITLE_FILE).replaceAll('<approach-file-name>', files.APPROACH_FILE).replaceAll('<issue-number>', '42');
+    const files = s.create(textBlock, { BODY_FILE: body, TITLE_FILE: `${title}\n`, APPROACH_FILE: `${approach}\n` });
+    const sub = (block: string) => block.replaceAll('<body-file-name>', files.BODY_FILE)
+      .replaceAll('<title-file-name>', files.TITLE_FILE).replaceAll('<approach-file-name>', files.APPROACH_FILE)
+      .replaceAll('<issue-number>', '42').replaceAll('<url>', 'https://github.com/o/r/issues/42');
     let r = s.run(sub(fileBlock));
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain('ISSUE_NUMBER: 42');
@@ -241,12 +241,11 @@ describe('/spec filing and archive through the real generated gate-and-file text
 
   test('a missing title file refuses filing with the manual command', () => {
     const s = sandbox('spec-refuse');
-    const draft = s.create(draftBlock, { REDACT_FILE: 'body\n' });
-    const files = s.create(titleBlock, {});
-    const r = s.run(fileBlock.replaceAll('<redact-file-name>', draft.REDACT_FILE).replaceAll('<title-file-name>', files.TITLE_FILE).replaceAll('<approach-file-name>', files.APPROACH_FILE));
+    const files = s.create(textBlock, { BODY_FILE: 'body\n' });
+    const r = s.run(fileBlock.replaceAll('<body-file-name>', files.BODY_FILE).replaceAll('<title-file-name>', files.TITLE_FILE).replaceAll('<approach-file-name>', files.APPROACH_FILE));
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('Not filed:');
-    expect(r.stderr).toContain('gstack-post issue-create --title-file ');
+    expect(r.stderr).toContain(files.TITLE_FILE);
     expect(s.calls()).toEqual([]);
   });
 });

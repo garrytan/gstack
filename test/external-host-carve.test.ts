@@ -54,8 +54,8 @@ describe('C4: external section pointers', () => {
     test(`${config.name}: ship and office-hours point relative to the installed skill directory`, () => {
       expect(sectionPath(context(config.name, 'ship'), 'ship', 'apple-release'))
         .toBe('`sections/apple-release.md` relative to the installed `gstack-ship` SKILL.md directory');
-      expect(sectionPath(context(config.name, 'office-hours'), 'office-hours', 'premises'))
-        .toBe('`sections/premises.md` relative to the installed `gstack-office-hours` SKILL.md directory');
+      expect(sectionPath(context(config.name, 'office-hours'), 'office-hours', 'design-and-handoff'))
+        .toBe('`sections/design-and-handoff.md` relative to the installed `gstack-office-hours` SKILL.md directory');
       expect(sectionPath(context(config.name, 'ship'), 'ship', 'apple-release')).not.toContain('$GSTACK_ROOT');
     });
   }
@@ -78,7 +78,8 @@ describe('C4: office-hours and learn are carved on every external host', () => {
         const pointers = [...text.matchAll(new RegExp(`\`sections/([\\w.-]+)\` relative to the installed \`gstack-${skill}\` SKILL\\.md directory`, 'g'))].map(m => m[1]);
         expect(pointers.length).toBeGreaterThan(0);
         for (const file of pointers) expect(fs.existsSync(path.join(dir, 'sections', file)), `${skill}/sections/${file}`).toBe(true);
-        expect(fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8')).toContain('## Section index');
+        // /office-hours has one section and reaches it by its STOP pointer.
+        if (skill !== 'office-hours') expect(fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8')).toContain('## Section index');
       }
     });
   }

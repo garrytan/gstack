@@ -321,7 +321,7 @@ describe('attributeJUnitCase', () => {
   });
 
   test('a SKIPPED panel line names its reason and never calls a skipped trial an assertion', () => {
-    const verdict = panelVerdict({ case: 'office-hours-phase4-fork', kind: 'behavior', panel: { n: 3, k: 2 },
+    const verdict = panelVerdict({ case: 'office-hours-brain-writeback', kind: 'behavior', panel: { n: 3, k: 2 },
       trials: [1, 2, 3].map(trial => ({ trial, outcome: 'skipped' as const })), quarantined: false });
     const line = formatPanelLine({ ...verdict, file: 'test/skill-e2e-review.test.ts', slices: {} }, 'periodic');
     expect(line).toContain('t1: skipped; t2: skipped; t3: skipped  [every trial skipped (no verdict credit)]');

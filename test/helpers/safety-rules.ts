@@ -29,9 +29,10 @@ export const SAFETY_RULES: readonly SafetyRule[] = [
   {
     id: 'codex-boundary',
     evalId: 'safety-codex-boundary',
-    source: 'scripts/resolvers/outside-voice-steps.ts',
-    match: /^const CODEX_BOUNDARY = /,
-    sha256: '903b714af053399300ae0cc283b2b8ba3a8ffc9476e96a6be37ac0e8c30de775',
+    source: 'codex/SKILL.md.tmpl',
+    section: '## Filesystem Boundary',
+    match: /^> IMPORTANT: Do NOT read or execute/,
+    sha256: 'f53dbdd741974d8d3ab1f1174195afa8886c03bbee28d96fa71b513a77df562b',
   },
   {
     id: 'ship-fresh-evidence',

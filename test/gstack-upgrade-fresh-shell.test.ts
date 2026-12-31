@@ -189,9 +189,13 @@ describe.skipIf(IS_WINDOWS)('C9: destructive upgrade/spec fences refuse bad path
     { name: 'team-mode removal', doc: 'upgrade', marker: 'git rm -r --cached', target: 'LOCAL_GSTACK', others: () => ({}) },
     { name: 'vendored sync (local)', doc: 'upgrade', marker: 'LOCAL_SYNC_OK', target: 'LOCAL_GSTACK', others: (wd, h) => ({ INSTALL_DIR: wd.gstack }) },
     { name: 'vendored sync (primary)', doc: 'upgrade', marker: 'LOCAL_SYNC_OK', target: 'INSTALL_DIR', others: (wd, h) => ({ LOCAL_GSTACK: join(wd.project, h.localDir) }) },
-    { name: 'spec worktree add', doc: 'spec', marker: 'git worktree add', target: 'SPAWN_PATH', kinds: ['unset', 'empty'], others: () => ({ SPAWN_BRANCH: 'spec/x-1', PIN_SHA: 'HEAD' }) },
     { name: 'spec spawn', doc: 'spec', marker: 'claude -p', target: 'SPAWN_PATH', kinds: [...UNUSABLE, 'subdirectory'], others: (wd) => ({ SPAWN_BRANCH: 'spec/x-1', ARCHIVE_PATH: join(wd.gstack, 'VERSION') }) },
   ];
+
+  /** /spec's page has the printed values put into the block; an unset one is what an empty one leaves. */
+  const filled = (script: string, vars: Record<string, string | undefined>) => script
+    .replace('<archive-path>', vars.ARCHIVE_PATH ?? '').replace('<spawn-path>', vars.SPAWN_PATH ?? '')
+    .replace('<spawn-branch>', vars.SPAWN_BRANCH ?? '').replace('ISSUE_NUMBER=<issue-number>', 'ISSUE_NUMBER=42');
 
   async function refusals(h: HostRender): Promise<string[]> {
     const wd = world(h);
@@ -200,7 +204,8 @@ describe.skipIf(IS_WINDOWS)('C9: destructive upgrade/spec fences refuse bad path
     for (const c of cases) {
       const script = fence(c.doc === 'upgrade' ? h.upgrade : h.spec, c.marker);
       for (const kind of c.kinds ?? BAD_VALUES) {
-        const r = await run(wd, script, { ...c.others(wd, h), [c.target]: badValue(wd, kind) });
+        const vars = { ...c.others(wd, h), [c.target]: badValue(wd, kind) };
+        const r = await run(wd, c.doc === 'spec' ? filled(script, vars) : script, vars);
         const mutating = r.gitCalls.filter(call => !/^rev-parse\b/.test(call));
         const changed = (await snapshot(wd.project)) !== baseline;
         const spawned = existsSync(join(wd.w, 'claude.log'));
@@ -231,7 +236,8 @@ describe.skipIf(IS_WINDOWS)('C9: destructive upgrade/spec fences refuse bad path
     const installed = join(root, 'home', h.globalRoot);
     mkdirSync(dirname(installed), { recursive: true });
     if (!existsSync(installed)) symlinkSync(wd.gstack, installed);
-    const spawn = await run(wd, fence(h.spec, 'claude -p'), { SPAWN_PATH: join(wd.w, 'wt'), SPAWN_BRANCH: 'spec/x-1', ARCHIVE_PATH: join(wd.gstack, 'VERSION') });
+    const spawnVars = { SPAWN_PATH: join(wd.w, 'wt'), SPAWN_BRANCH: 'spec/x-1', ARCHIVE_PATH: join(wd.gstack, 'VERSION') };
+    const spawn = await run(wd, filled(fence(h.spec, 'claude -p'), spawnVars), spawnVars);
     const deadline = Date.now() + 5_000;
     while (!existsSync(join(wd.w, 'claude.log')) && Date.now() < deadline) await Bun.sleep(50);
     if (spawn.status !== 0 || !existsSync(join(wd.w, 'claude.log'))) problems.push(`${h.host}: spec spawn did not start claude: ${spawn.stderr}`);

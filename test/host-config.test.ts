@@ -619,7 +619,7 @@ describe('host config correctness', () => {
   });
 
   test('codex renders both code reviewers', () => {
-    for (const resolver of ['REVIEW_READS', 'CODEX_SECOND_OPINION', 'DESIGN_OUTSIDE_VOICES']) {
+    for (const resolver of ['REVIEW_READS', 'DESIGN_OUTSIDE_VOICES']) {
       expect(codex.suppressedResolvers).not.toContain(resolver);
     }
   });
@@ -1018,7 +1018,7 @@ describe('agent-runtime hosts never leak the Claude "Agent tool" name', () => {
     for (const artifact of rendered) {
       const content = fs.readFileSync(path.join(OUT, host, artifact.relativePath), 'utf8');
       if (/\bAgent tool\b/.test(content)) leaks.push(artifact.relativePath);
-      if (content.includes(`via ${token}`)) mentions++;
+      if (content.includes(`via ${token}`) || content.includes(`through ${token}`)) mentions++;
     }
     expect(leaks).toEqual([]);
     expect(mentions).toBeGreaterThan(0);

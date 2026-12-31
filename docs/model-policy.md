@@ -476,8 +476,6 @@ directly after `/codex` or its mode word, among the leading flags (`-m`/`--model
 prompt, and `/codex` says so. A Consult follow-up resolves its effort afresh. `/codex` passes the level to the probe as `--request-effort`,
 so an unknown level stops before any Codex call, naming the flag.
 
-`/spec`'s quality gate keeps `medium` inside its 120-second budget whatever you
-set, because a higher effort would spend the time the gate is sized for.
 `gstack-models list` prints the effective effort and where it came from
 (`--json`: `codexEffort`). The Claude Code runner takes no effort setting.
 
@@ -490,7 +488,7 @@ set a subagent's effort runs it at its default.
 
 The plan-review role applies to the CEO, design, DX and engineering
 outside voices of an `/autoplan` run a person asked to have reviewed (`--full`); standalone CEO, engineering, developer-experience and design
-plan reviews; and the spec quality gate. Existing reasoning effort, access
+plan reviews. Existing reasoning effort, access
 restrictions, timeouts, review gates and `codex_reviews` consent remain in force.
 
 The host selects the opposing provider independently from the tier. Claude Code
@@ -498,8 +496,7 @@ uses the Codex wrapper; Codex uses the Claude Code wrapper. A model's name does
 not establish which harness is running.
 
 Manual opposing-model wrappers can opt into `--role plan-review`. Ordinary
-code reviews, live design reviews, design consultation and office-hours second
-opinions retain their existing model-selection behavior. Historical no-role defaults, eval actors/judges, cheap helper models
+code reviews, live design reviews and design consultation retain their existing model-selection behavior. Historical no-role defaults, eval actors/judges, cheap helper models
 and setup-time behavioral overlays do not follow this catalog.
 
 Before the first affected paid plan review after upgrade, gstack explains the

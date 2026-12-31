@@ -21,12 +21,9 @@ import { outsideVoiceFor, outsideVoiceGuard, outsideVoiceInvocation, outsideVoic
 
 // Domain modules
 import { generateSkillPreamble } from './preamble-hoist';
-import { generateDesignHardRules, generateDesignOutsideVoices, generateDesignSketch, generateDesignSetup, generateDesignMockup, generateDesignShotgunGeneration, generateDesignShotgunLoop, generateTasteProfile, generateUXPrinciples, generateOverusedFonts, generateDesignSlopBullets, generateDesignMdCheck } from './design';
+import { generateDesignHardRules, generateDesignOutsideVoices, generateDesignSetup, generateDesignShotgunGeneration, generateDesignShotgunLoop, generateTasteProfile, generateUXPrinciples, generateOverusedFonts, generateDesignSlopBullets, generateDesignMdCheck } from './design';
 import { generateReviewDashboard, generatePlanFileReviewReport } from './review-dashboard';
 import { generateExitPlanModeGate } from './plan-gates';
-import { generateAntiShortcutClause, generateSpecReviewLoop } from './spec-review';
-import { generateCodexSecondOpinion } from './outside-voice-steps';
-import { generateImplementationModelHandoff } from './plan-review';
 import { generateSlugEval, generateSlugSetup, generateBaseBranchDetect, generateDeployBootstrap, generateCoAuthorTrailer, generateCodexWebSearchFlag, generateCodexModelConfigFlag, generateCodexReviewModelConfigFlag, generateClaudeModelFlag, generateSetupCommand } from './utility';
 import { generateLearningsSearch, generateLearningsLog } from './learnings';
 import { generateRepairCheck, generateReviewReads } from './review-reads';
@@ -34,14 +31,12 @@ import { generateGBrainContextLoad, generateGBrainSaveResults, generateBrainPref
 import { generateTasksSectionEmit } from './tasks-section';
 import { SECTION, SECTION_INDEX } from './sections';
 import { DESIGN_MOTION_TABLE, DESIGN_PERSUADE_CHECKS } from './design-craft';
-import { generateRedactInvocationBlock } from './redact-doc';
 import { generateFreeTextFile } from './free-text-file';
 import { codexSelect } from './constants';
 import { generateThirdPartyActions } from './third-party-actions';
 import { ASIDE_LOCAL_HOST_RULE, generateAsideSetup, generateAsideCookbook, generateAsideResearch, generateUntrustedContentWarning, asideExecPrelude, asideResearchSend } from './aside';
 import { generateCommandReference, generateSnapshotFlags, generateBrowseSetup, generateBrowseFallback } from './browse';
 import { generateDesignDocDiscovery } from './design-doc-discovery';
-import { generateImplementerDispatchRules } from './dispatch-rules';
 import { generateCoordinatorContract, generateSpecWorker } from './coordinator-contract';
 import { generateAutoplanDisclosures, generateAutoplanDriverCodes, generateAutoplanDriverCommands, generateAutoplanDriverFiles, generateAutoplanDriverGate, generateAutoplanDriverPhases, generateAutoplanDriverResultFormat, generateAutoplanUnattendedGate, generateAutoplanUnattendedVoice } from './autoplan-driver';
 import { generateVoiceTriggerRouting } from './voice-triggers';
@@ -76,7 +71,6 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   CODEX_REVIEW_MODEL_CONFIG_FLAG: generateCodexReviewModelConfigFlag,
   CODEX_SELECT: (_ctx, args) => codexSelect(args?.[0] === 'review' ? 'review' : 'exec', undefined, args?.[1] ? { budgetSecs: Number(args[1]), optional: true } : undefined),
   CLAUDE_MODEL_FLAG: generateClaudeModelFlag,
-  REDACT_INVOCATION_BLOCK: generateRedactInvocationBlock,
   FREE_TEXT_FILE: generateFreeTextFile,
   THIRD_PARTY_ACTIONS: generateThirdPartyActions,
   DESIGN_DOC_DISCOVERY: generateDesignDocDiscovery,
@@ -104,17 +98,10 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   REVIEW_DASHBOARD: generateReviewDashboard,
   PLAN_FILE_REVIEW_REPORT: generatePlanFileReviewReport,
   EXIT_PLAN_MODE_GATE: generateExitPlanModeGate,
-  ANTI_SHORTCUT_CLAUSE: generateAntiShortcutClause,
-  IMPLEMENTER_DISPATCH_RULES: generateImplementerDispatchRules,
-  SPEC_REVIEW_LOOP: generateSpecReviewLoop,
-  DESIGN_SKETCH: generateDesignSketch,
   DESIGN_SETUP: generateDesignSetup,
-  DESIGN_MOCKUP: generateDesignMockup,
   DESIGN_SHOTGUN_GENERATION: generateDesignShotgunGeneration,
   DESIGN_SHOTGUN_LOOP: generateDesignShotgunLoop,
-  CODEX_SECOND_OPINION: generateCodexSecondOpinion,
   DEPLOY_BOOTSTRAP: generateDeployBootstrap,
-  IMPLEMENTATION_MODEL_HANDOFF: generateImplementationModelHandoff,
   CO_AUTHOR_TRAILER: generateCoAuthorTrailer,
   SETUP_COMMAND: generateSetupCommand,
   LEARNINGS_SEARCH: generateLearningsSearch,

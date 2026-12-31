@@ -1,8 +1,7 @@
 /**
  * GSTA-228 planning wave: the generated skill text each item depends on.
- * F2 (#340): office-hours saves the approved sketch beside the design doc and
- * names it on a `Wireframe:` line; /plan-design-review finds the design doc and
- * opens that wireframe. G4 (#513): the office-hours closing names the
+ * F2 (#340): /plan-design-review finds the design doc and opens the wireframe
+ * its `Wireframe:` line names. G4 (#513): the office-hours closing names the
  * founder signals it counted. Behavior is covered by the paid cases in
  * test/skill-e2e-plan.test.ts; these pin the rendered inputs those cases read.
  */
@@ -13,15 +12,7 @@ import * as path from 'node:path';
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (file: string) => fs.readFileSync(path.join(ROOT, file), 'utf8');
 
-describe('F2: the office-hours sketch reaches /plan-design-review', () => {
-  test('the sketch step copies both files to the project directory and writes a Wireframe line', () => {
-    const step = read('office-hours/sections/visual-design.md').split('**Step 5: Save the sketch**')[1]!.split('**Step 6')[0]!;
-    expect(step).toContain('`sketch.png` and `sketch.html` to `<PROJECT_DIR>/{user}-{branch}-sketch-{datetime}.*`');
-    expect(step).toContain('`Wireframe: projects/<slug>/<png name>`');
-    expect(step).toContain('`Wireframe: none (<reason>)`');
-    expect(step).not.toContain('/design-review`');
-  });
-
+describe('F2: a design doc and its wireframe reach /plan-design-review', () => {
   test('/plan-design-review discovers the design doc and reads its wireframe before Pass 1', () => {
     const sections = read('plan-design-review/sections/review-sections.md');
     const block = sections.slice(sections.indexOf('**Design doc and wireframe.**'), sections.indexOf('**Anti-shortcut clause:**'));

@@ -56,8 +56,8 @@ describe('Codex skill isolation (#2847)', () => {
     expect(roundTrip).toContain("skills.include_instructions=false");
   });
 
-  test('outside-voice and /codex prompt boundaries name the Codex skill roots and forbid skill use', () => {
-    const sources = ['scripts/resolvers/outside-voice-steps.ts', ...['review-mode', 'challenge-mode', 'consult-mode'].map(m => `codex/sections/${m}.md.tmpl`)];
+  test('/codex prompt boundaries name the Codex skill roots and forbid skill use', () => {
+    const sources = ['review-mode', 'challenge-mode', 'consult-mode'].map(m => `codex/sections/${m}.md.tmpl`);
     for (const rel of sources) {
       const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
       const boundaries = text.split('\n').filter(line => /do not read or execute any files under/i.test(line));

@@ -63,7 +63,6 @@ describe("mktemp portability (#2091)", () => {
     const sources = [
       ...readdirSync(join(ROOT, "codex/sections")).filter(f => f.endsWith(".md.tmpl")).map(f => `codex/sections/${f}`),
       "scripts/resolvers/outside-voice.ts",
-      "scripts/resolvers/outside-voice-steps.ts",
     ];
     const unguarded: string[] = [];
     for (const rel of sources) {

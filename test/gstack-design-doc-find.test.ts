@@ -537,7 +537,7 @@ describe('exact Branch: metadata ranking and approved-first discovery', () => {
     expect(r.stderr).toContain('usage:');
   });
 
-  test('direct /plan-*-review discovery and /office-hours Phase 5 agree on raw slash branch and approved-first selection', () => {
+  test('direct /plan-*-review discovery and /office-hours agree on raw slash branch and approved-first selection', () => {
     const f = fixture();
     const installed = path.join(f.home, '.claude/skills/gstack/bin');
     fs.mkdirSync(installed, { recursive: true });
@@ -546,24 +546,24 @@ describe('exact Branch: metadata ranking and approved-first discovery', () => {
       fs.chmodSync(path.join(installed, bin), 0o755);
     }
 
-    // Seed one commit so feature/cart and feature-cart are real Git branches, and verify /office-hours Phase 5 records RAW_BRANCH separately from BRANCH_SLUG.
+    // Seed one commit so feature/cart and feature-cart are real Git branches, and verify /office-hours records RAW_BRANCH apart from the slug in the file name.
     execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'init'], {
       cwd: f.repo,
       env: { ...f.baseEnv, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com' },
       timeout: 10_000,
     });
     execFileSync('git', ['checkout', '-q', '-b', 'feature/cart'], { cwd: f.repo, timeout: 10_000 });
-    const handoff = fs.readFileSync(path.join(ROOT, 'office-hours/sections/design-and-handoff.md'), 'utf8');
-    const phase5Fence = handoff.slice(handoff.indexOf('## Phase 5: Design Doc')).match(/```bash\n([\s\S]*?)\n```/)![1]!;
-    const phase5Out = spawnSync('bash', ['-c', phase5Fence], {
+    const page = fs.readFileSync(path.join(ROOT, 'office-hours/SKILL.md'), 'utf8');
+    const saveFence = page.slice(page.indexOf('## Save it')).match(/```bash\n([\s\S]*?)\n```/)![1]!;
+    const saveOut = spawnSync('bash', ['-c', saveFence], {
       cwd: f.repo,
       env: { ...f.baseEnv, GSTACK_PROJECT_SLUG: 'proj' },
       encoding: 'utf8',
       timeout: 10_000,
     });
-    expect(phase5Out.status, phase5Out.stderr).toBe(0);
-    expect(phase5Out.stdout).toContain('BRANCH_SLUG=feature-cart RAW_BRANCH=feature/cart');
-    expect(handoff).toContain('Branch: {RAW_BRANCH}');
+    expect(saveOut.status, saveOut.stderr).toBe(0);
+    expect(saveOut.stdout).toMatch(/-feature-cart-design-\d{8}-\d{6}\.md RAW_BRANCH=feature\/cart/);
+    expect(page).toContain('Branch: {RAW_BRANCH}');
 
     const approvedSlash = f.write(
       path.join(f.home, '.gstack/projects/proj/user-feature-cart-design-20261201-100000.md'),

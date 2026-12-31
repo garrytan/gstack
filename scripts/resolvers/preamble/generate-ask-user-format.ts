@@ -130,7 +130,7 @@ ${planReview ? `Before emitting a decision brief, verify:
 ${openQuestions ? `
 ### Open-ended questions
 
-**Open-question prose form (\`Q<N>\`)** — for open-ended questions with no fixed option set (the Phase 2A/2B diagnostic questions) when you are in prose, use this form instead of a \`D<N>\` brief; a free-text reply answers the most recent unanswered \`Q<N>\`:
+**Open-question prose form (\`Q<N>\`)** — for open-ended questions with no fixed option set when you are in prose, use this form instead of a \`D<N>\` brief; a free-text reply answers the most recent unanswered \`Q<N>\`:
 
 \`\`\`text
 Q<N> — <question, verbatim>

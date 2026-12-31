@@ -47,8 +47,8 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 
 | Skill | Evidence | Your specialist | What they do |
 |-------|----------|----------------|--------------|
-| [`/office-hours`](#office-hours) | untested | **YC Office Hours** | Start here. Six forcing questions that reframe your product before you write code. Pushes back on your framing, challenges premises, generates implementation alternatives. Design doc feeds into every downstream skill. |
-| [`/spec`](../spec/SKILL.md) | untested | **Spec Author** | Turn vague intent into a precise, executable spec in five phases. Files a GitHub issue, optionally spawns a Claude Code agent in a fresh worktree, and lets `/gstack-ship` close the source issue on merge. |
+| [`/office-hours`](#office-hours) | untested | **YC Office Hours** | Start here. Finds what your idea stands or falls on: will the same person want it again, does the sum work, who else has to go along, can it be built. Then it says go, not like this, or find this out first. Its design doc feeds the plan reviews. |
+| [`/spec`](../spec/SKILL.md) | untested | **Spec Author** | Writes an issue that's right to build exactly as written: it checks what the request takes for granted against the code and the live system, and changes the request where building it would hurt someone. Files it on GitHub, starts an agent on it if you want, and lets `/gstack-ship` close it on merge. |
 | [`/plan-ceo-review`](#plan-ceo-review) | no difference | **CEO / Founder** | Asks whether the plan is the right thing to build, and fixes it: the cause behind the request, what already does it, who would lose something that works. Say "think bigger" for the 10-star version. |
 | [`/plan-eng-review`](#plan-eng-review) | untested | **Eng Manager** | Checks the plan against the code, finds what it forgot (existing data, parallel runs, other callers, a step that fails halfway) and fixes the plan. |
 | [`/plan-design-review`](#plan-design-review) | untested | **Senior Designer** | Interactive plan-mode design review. Rates each dimension 0-10, explains what a 10 looks like, fixes the plan. Works in plan mode. |
@@ -127,7 +127,7 @@ Before you plan, before you review, before you write code — sit down with a YC
 
 ### The reframe
 
-Here's what happened on a real project. The user said: "I want to build a daily briefing app for my calendar." Reasonable request. Then it asked about the pain — specific examples, not hypotheticals. They described an assistant missing things, calendar items across multiple Google accounts with stale info, prep docs that were AI slop, events with wrong locations that took forever to track down.
+Here's what happened on a real project, in an early version. The user said: "I want to build a daily briefing app for my calendar." Reasonable request. Then it asked about the pain — specific examples, not hypotheticals. They described an assistant missing things, calendar items across multiple Google accounts with stale info, prep docs that were AI slop, events with wrong locations that took forever to track down.
 
 It came back with: *"I'm going to push back on the framing, because I think you've outgrown it. You said 'daily briefing app for multi-Google-Calendar management.' But what you actually described is a personal chief of staff AI."*
 
@@ -141,38 +141,32 @@ Then it extracted five capabilities the user didn't realize they were describing
 
 That reframe changed the entire project. They were about to build a calendar app. Now they're building something ten times more valuable — because the skill listened to their pain instead of their feature request.
 
-### Premise challenge
+### What it stands or falls on
 
-After the reframe, it presents premises for you to validate. Not "does this sound good?" — actual falsifiable claims about the product:
+It works out four questions before it says anything:
 
-1. The calendar is the anchor data source, but the value is in the intelligence layer on top
-2. The assistant doesn't get replaced — they get superpowered
-3. The narrowest wedge is a daily briefing that actually works
-4. CRM integration is a must-have, not a nice-to-have
+1. **Will the same person want it again?** What people did counts. Praise, a waitlist or one good try doesn't.
+2. **Does the sum work?** What one customer brings in, less what they cost, and how many like that it takes.
+3. **Who else has to go along?** Whoever pays, a platform, a supplier, the law.
+4. **Can it be built?** Last, because work can fix it.
 
-You agree, disagree, or adjust. Every premise you accept becomes load-bearing in the design doc.
+The point is what would still sink the idea if all the rest went well.
 
-### Implementation alternatives
+### What you get
 
-Then it generates 2-3 concrete implementation approaches with honest effort estimates:
+One of three answers, with the sum behind it:
 
-- **Approach A: Daily Briefing First** — narrowest wedge, ships tomorrow, M effort (human: ~3 weeks / CC: ~2 days)
-- **Approach B: CRM-First** — build the relationship graph first, L effort (human: ~6 weeks / CC: ~4 days)
-- **Approach C: Full Vision** — everything at once, XL effort (human: ~3 months / CC: ~1.5 weeks)
+- **Go.** What to build or sell first, and to whom. No extra test in front.
+- **Not like this.** What you already know says no, and what would have to be different.
+- **Find out first.** The smallest test that can fail for exactly that reason, with a date, a number, and what you do on each side of it.
 
-Recommends A because you learn from real usage. CRM data comes naturally in week two.
-
-### Two modes
-
-**Startup mode** — for founders and intrapreneurs building a business. You get six forcing questions distilled from how YC partners evaluate products: demand reality, status quo, desperate specificity, narrowest wedge, observation & surprise, and future-fit. These questions are uncomfortable on purpose. If you can't name a specific human who needs your product, that's the most important thing to learn before writing any code. Every startup session opens with one reality check: has it produced one real outcome yet, a paying user or someone who used it this week unasked? Picking the **Pivot** goal also runs startup mode, for deciding whether to change the business's direction.
-
-**Builder mode** — for hackathons, side projects, open source, learning, and having fun. You get an enthusiastic collaborator who helps you find the coolest version of your idea. What would make someone say "whoa"? What's the fastest path to something you can share? The questions are generative, not interrogative.
+It asks only what would change that answer and only you know, one question at a time. If the idea is for fun or for learning, there's no market talk: it looks for the version you'd want to try tonight.
 
 ### The design doc
 
-Both modes end with a design doc written to `~/.gstack/projects/` — and that doc feeds directly into `/plan-ceo-review` and `/plan-eng-review`. The full lifecycle is now: `office-hours → plan → implement → review → QA → ship → retro`.
+When you agree, it saves a design doc in `~/.gstack/projects/`, and `/plan-ceo-review`, `/plan-eng-review` and `/autoplan` read it from there. In a git repository it also saves a copy under `docs/designs/`, without names of customers or amounts of deals. If there's nothing to build now, you get a memo instead (`*-memo-*.md`), so plan reviews never read it as a design. With nobody there to answer, it saves its best guess as a draft and stops.
 
-Founders with no real outcome yet, and pivot sessions, get a one-page decision memo instead of a design doc. Memos are saved apart from design docs (`*-memo-*.md`), so plan reviews never read one as a design. Every startup session ends with a dated assignment and a KILL/CONTINUE or SUCCESS line; the next session on that project opens with it once the date has passed (`gstack-developer-profile --kill-check <slug>`).
+Unless it's for fun, the page ends with a dated assignment and a kill or success line. The next session on that project opens with it once the date has passed (`gstack-developer-profile --kill-check <slug>`).
 
 After the design doc is approved, `/office-hours` reflects on what it noticed about how you think — not generic praise, but specific callbacks to things you said during the session. The observations appear in the design doc too, so you re-encounter them when you re-read later.
 
@@ -682,7 +676,7 @@ It does the same, with the reason, when release-please, Changesets or semantic-r
 
 ### Third-party web actions (v1.72.0.0+)
 
-Sometimes the release work leaves the terminal: registering an API key, creating a vendor account, wiring a webhook or OAuth app. Instead of handing you a manual step list, `/spec`, `/office-hours` and `/setup-deploy` offer to drive the browser for you. Aside first — it acts across your real logged-in sessions, which is exactly what vendor dashboards need. No Aside? gstack's own visible browser (headed `$B` with handoff for sign-in) is the fallback on every platform, with one pointer to aside.com (macOS 15+) per task.
+Sometimes the release work leaves the terminal: registering an API key, creating a vendor account, wiring a webhook or OAuth app. Instead of handing you a manual step list, `/setup-deploy` offers to drive the browser for you. Aside first — it acts across your real logged-in sessions, which is exactly what vendor dashboards need. No Aside? gstack's own visible browser (headed `$B` with handoff for sign-in) is the fallback on every platform, with one pointer to aside.com (macOS 15+) per task.
 
 The consent rules are strict and pin-tested: one explicit question per task naming the exact site and actions, no standing permission, no auto-install ever (on a Mac without Aside you get one download pointer — aside.com, macOS 15+ — once per task). Passwords, payment, CAPTCHAs, and identity verification stay yours; Apple credential creation is never a drive target in any skill. A captured secret never appears in chat — it lands in an owner-only file and gets verified with one read-only API call before gstack claims success.
 

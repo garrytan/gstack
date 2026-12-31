@@ -215,7 +215,8 @@ export const QUESTIONS = {
   },
 
   // -----------------------------------------------------------------------
-  // /office-hours — YC diagnostic + builder brainstorm
+  // /office-hours — no longer asked under these ids. They stay because
+  // people's saved answers to them still count in their developer profile.
   // -----------------------------------------------------------------------
   'office-hours-mode-goal': {
     id: 'office-hours-mode-goal',
