@@ -62,12 +62,15 @@ function replay(wf: ParsedWorkflow, evidence: RunEvidence, bases: Set<string>): 
       const endMs = parseEpochMs(r.updated_at);
       return createdMs === null || endMs === null || endMs <= createdMs || r.run_attempt > 1 ? [] : [{ id: r.id, createdMs, durationMs: endMs - createdMs }];
     });
-  const replaced = countReplaceable(runs);
-  const minutesByRun = new Map<number, number>();
-  for (const j of evidence.jobs) if (j.workflow === wf.file && j.event === 'push') minutesByRun.set(j.runId, (minutesByRun.get(j.runId) ?? 0) + j.activeS / 60);
-  const sampled = [...minutesByRun.values()];
-  const perRun = sampled.length > 0 ? sampled.reduce((a, b) => a + b, 0) / sampled.length : 0;
-  return { wf, total: runs.length, replaced: replaced.length, minutes: perRun * replaced.length };
+  const replaced = new Set(countReplaceable(runs));
+  const jobMinutes = new Map<number, number>();
+  for (const j of evidence.jobs) if (j.workflow === wf.file && j.event === 'push') jobMinutes.set(j.runId, (jobMinutes.get(j.runId) ?? 0) + j.activeS / 60);
+  // Job times are known for a sample only, and the sample prefers long runs: scale by each run's own length.
+  const sampled = runs.filter((r) => jobMinutes.has(r.id));
+  const sampledMs = sampled.reduce((n, r) => n + r.durationMs, 0);
+  const minutesPerMs = sampledMs > 0 ? sampled.reduce((n, r) => n + jobMinutes.get(r.id)!, 0) / sampledMs : 0;
+  const minutes = runs.filter((r) => replaced.has(r.id)).reduce((n, r) => n + r.durationMs * minutesPerMs, 0);
+  return { wf, total: runs.length, replaced: replaced.size, minutes };
 }
 
 const RECIPE = 'Give pushes a shared group, for example `group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}`, and cancel only pull requests: `cancel-in-progress: ${{ github.event_name == \'pull_request\' }}`. GitHub then finishes the run that is working, keeps the newest waiting one and drops those between. What you give up: a result for every commit, so a red default branch takes a search to pin to one commit. Keep per-commit runs where a release or a rule needs that commit\'s own result, and never do this to a workflow that deploys or publishes. Runs that save caches for pull requests still happen, just less often.';
