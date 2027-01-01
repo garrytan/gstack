@@ -105,7 +105,7 @@ function scriptsByPath(ctx: StaticCheckContext): Map<string, string> {
 }
 
 /** Repository scripts a shell text names, and the scripts those name in turn. */
-export function calledScripts(ctx: StaticCheckContext, text: string): Array<{ path: string; content: string }> {
+export function calledScripts(ctx: StaticCheckContext, text: string, maxDepth = 1): Array<{ path: string; content: string }> {
   const index = scriptsByPath(ctx);
   const found = new Map<string, string>();
   const visit = (body: string, depth: number) => {
@@ -116,7 +116,7 @@ export function calledScripts(ctx: StaticCheckContext, text: string): Array<{ pa
       const content = index.get(rel);
       if (content === undefined || found.has(rel)) continue;
       found.set(rel, content);
-      if (depth < 1) visit(shellText(content), depth + 1);
+      if (depth < maxDepth) visit(shellText(content), depth + 1);
     }
   };
   visit(text, 0);
@@ -163,8 +163,26 @@ export function pullRequestJobs(ctx: StaticCheckContext): Array<{ wf: ParsedWork
   return out;
 }
 
-/** Runner families that keep or provide their own image layers, so a cold-build lead would be wrong. */
-export function hasOwnLayerCache(job: WorkflowJob): boolean {
+const WAITED_FOR_EVENTS = ['pull_request', 'pull_request_target', 'merge_group', 'push'];
+
+/** Files of workflows that start on a pull request or a push, and the reusable workflows they call. */
+export function workflowsSomeoneWaitsFor(ctx: StaticCheckContext): Set<string> {
+  const byFile = new Map(ctx.workflows.map((w) => [w.file, w]));
+  const out = new Set<string>();
+  const visit = (wf: ParsedWorkflow) => {
+    if (out.has(wf.file)) return;
+    out.add(wf.file);
+    for (const job of Object.values(wf.jobs)) {
+      const callee = job.uses?.startsWith('./') ? byFile.get(job.uses.slice(2)) : undefined;
+      if (callee) visit(callee);
+    }
+  };
+  for (const wf of ctx.workflows) if (WAITED_FOR_EVENTS.some((e) => e in wf.triggers)) visit(wf);
+  return out;
+}
+
+/** Runner families that keep their own image layers and caches, so GitHub's cache rules do not describe them. */
+export function hasOwnCache(job: WorkflowJob): boolean {
   const labels = `${job.runsOn.labels.join(' ')} ${JSON.stringify(job.runsOnRaw ?? '')}`;
   return /self-hosted|depot-|blacksmith|namespace|nscloud|buildjet|warp-/i.test(labels);
 }

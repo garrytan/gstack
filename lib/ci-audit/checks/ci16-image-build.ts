@@ -1,10 +1,11 @@
 import type { Lead } from '../types';
-import type { WorkflowJob, WorkflowStep } from '../yaml';
+import type { ParsedWorkflow, WorkflowJob, WorkflowStep } from '../yaml';
 import type { StaticCheckContext } from './ci01-premium-labels';
+import { isJobExcludedByPrIf } from './pr-scope';
 import {
   actionName,
   calledScripts,
-  hasOwnLayerCache,
+  hasOwnCache,
   makeLead,
   median,
   pullRequestJobs,
@@ -22,12 +23,21 @@ const FRESH_ON_PURPOSE_RE = /--no-cache\b/;
 const IMAGE_SCRIPT_RE = /(?:^|[\s"'/])((?:[\w$@{}.-]+\/)*[\w.-]*(?:build[\w.-]*(?:image|docker|container)|(?:image|docker|container)[\w.-]*build)[\w.-]*\.(?:sh|bash))\b/i;
 const LAYER_CACHE_PATH_RE = /buildx|buildkit|docker[-_/]?(?:layer|cache)|layer|\/var\/lib\/(?:docker|containers)/i;
 
+/** A script that writes a few lines of Dockerfile itself builds a helper, not the product. */
+const WRITES_ITS_DOCKERFILE_RE = /^FROM\s+\S+/m;
+
 const WORTH_STEP_SECONDS = 30;
 
 interface ColdBuild {
   step: WorkflowStep;
   how: string;
   unread: boolean;
+}
+
+/** A PR filter of exact files names the image's own inputs: when it starts, the layers have changed anyway. */
+function runsOnlyForTheImage(wf: ParsedWorkflow): boolean {
+  const paths = (wf.triggers.pull_request as Record<string, unknown> | null | undefined)?.paths;
+  return Array.isArray(paths) && paths.length > 0 && paths.every((p) => !String(p).includes('*'));
 }
 
 function restoresLayers(job: WorkflowJob): boolean {
@@ -53,8 +63,8 @@ function coldBuildInStep(ctx: StaticCheckContext, step: WorkflowStep): ColdBuild
   if (!step.run) return null;
   const text = shellText(step.run);
   if (hasColdBuild(text)) return { step, how: 'runs docker build without --cache-from', unread: false };
-  const scripts = calledScripts(ctx, text);
-  const script = scripts.find((s) => hasColdBuild(s.content));
+  const scripts = calledScripts(ctx, text, 0);
+  const script = scripts.find((s) => hasColdBuild(s.content) && !WRITES_ITS_DOCKERFILE_RE.test(s.content));
   if (script) return { step, how: `runs ${script.path}, which builds an image without --cache-from`, unread: false };
   const named = shellCommands(text).map((c) => IMAGE_SCRIPT_RE.exec(c)?.[1]).find(Boolean);
   if (!named || LAYER_CACHE_RE.test(text) || scripts.some((s) => named.endsWith(s.path))) return null;
@@ -67,15 +77,15 @@ export const ci16ImageBuild: LeadCheck = {
   find(ctx) {
     const leads: Lead[] = [];
     for (const { wf, job } of pullRequestJobs(ctx)) {
-      if (hasOwnLayerCache(job) || restoresLayers(job)) continue;
-      const builds = job.steps.map((s) => coldBuildInStep(ctx, s)).filter((b): b is ColdBuild => b !== null);
+      if (hasOwnCache(job) || restoresLayers(job) || runsOnlyForTheImage(wf)) continue;
+      const builds = job.steps.filter((s) => !isJobExcludedByPrIf(s.if, wf.triggers)).map((s) => coldBuildInStep(ctx, s)).filter((b): b is ColdBuild => b !== null);
       if (builds.length === 0) continue;
       const first = builds[0]!;
       leads.push(makeLead({
         id: 'CI-16',
         key: `${wf.file}:jobs.${job.id}:cold-image-build`,
         category: 'image-build',
-        title: `Every pull request builds the image from scratch in job "${job.id}"`,
+        title: `Pull requests build the image from scratch in job "${job.id}"`,
         file: wf.file,
         line: first.step.line ?? job.line,
         where: builds.map((b) => ({ workflow: wf.file, job: job.id, step: stepLabel(b.step) })),

@@ -4,8 +4,7 @@ import { ci16ImageBuild } from './checks/ci16-image-build';
 import { ci17CachedInstall } from './checks/ci17-cached-install';
 import { ci18DefaultPush } from './checks/ci18-default-push';
 import { ci19EventJobs } from './checks/ci19-event-jobs';
-import { ci20GateJobs } from './checks/ci20-gate-jobs';
-import { ci21PrOnlyCache } from './checks/ci21-pr-only-cache';
+import { ci20PrOnlyCache } from './checks/ci20-pr-only-cache';
 import type { LeadCheck, RunEvidence } from './checks/lead-support';
 import { compareAscii } from './sources';
 import type { Lead } from './types';
@@ -17,8 +16,7 @@ export const LEAD_CHECKS: readonly LeadCheck[] = [
   ci17CachedInstall,
   ci18DefaultPush,
   ci19EventJobs,
-  ci20GateJobs,
-  ci21PrOnlyCache,
+  ci20PrOnlyCache,
 ];
 
 function rank(lead: Lead): number {

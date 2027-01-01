@@ -1,7 +1,7 @@
-import type { Lead, LeadLocation } from '../types';
+import type { LeadLocation } from '../types';
 import type { ParsedWorkflow, WorkflowJob } from '../yaml';
 import type { StaticCheckContext } from './ci01-premium-labels';
-import { calledScripts, makeLead, median, observedFor, seconds, shellText, type LeadCheck } from './lead-support';
+import { calledScripts, makeLead, median, observedFor, seconds, shellText, workflowsSomeoneWaitsFor, type LeadCheck } from './lead-support';
 import { isDeployOrReleaseJob } from './pr-scope';
 
 type Engine = 'postgres' | 'mysql';
@@ -18,7 +18,7 @@ const ALREADY_RELAXED_RE = /\b(?:fsync|synchronous_commit|full_page_writes)\b["'
 const MUST_KEEP_RE = /crash|durab|fsync|bench|perf(?:ormance)?\b|recover|replicat|failover|\bwal\b|power|soak|load[-_ ]?test|latency|throughput/i;
 const LOOK_FIRST_RE = /crash|durab|kill -9|sigkill|fsync|power[-_ ]loss|\bwal\b/i;
 
-const WORTH_JOB_SECONDS = 60;
+const WORTH_STEP_SECONDS = 60;
 
 function engineOfImage(image: string): Engine | null {
   const last = image.trim().toLowerCase().split('@')[0]!.split('/').pop()!.split(':')[0]!;
@@ -104,46 +104,67 @@ const RECIPE: Record<Engine, string> = {
     'MySQL/MariaDB: run `SET GLOBAL innodb_flush_log_at_trx_commit = 0; SET GLOBAL sync_binlog = 0;` before the tests, then `SHOW VARIABLES` to prove it took effect.',
 };
 
-/** CI-15: a test database that is thrown away after the job still syncs every commit to disk. */
+interface DatabaseWorkflow {
+  wf: ParsedWorkflow;
+  candidates: DatabaseJob[];
+  keep: string[];
+  waitedFor: boolean;
+}
+
+/** CI-15: a test database that is thrown away after the job still syncs every commit to disk. One lead per repository: it is one change. */
 export const ci15ThrowawayDatabase: LeadCheck = {
   id: 'CI-15',
   find(ctx) {
-    const leads: Lead[] = [];
-    for (const wf of ctx.workflows) {
-      const { candidates, keep } = databaseJobs(ctx, wf);
-      if (candidates.length === 0) continue;
-      const engines = [...new Set(candidates.flatMap((c) => [...c.engines]))].sort().reverse();
-      const names = candidates.map((c) => c.job.id);
-      const look = candidates.filter((c) => c.lookFirst).map((c) => c.job.id);
-      leads.push(makeLead({
-        id: 'CI-15',
-        key: `${wf.file}:throwaway-database`,
-        category: 'test-database',
-        title: `Throwaway ${engines.includes('postgres') ? 'Postgres' : 'MySQL'} runs with crash protection on in ${names.length === 1 ? `job "${names[0]}"` : `${names.length} jobs`} of "${wf.file}"`,
-        file: wf.file,
-        line: candidates[0]!.job.line,
-        where: names.map((job) => ({ workflow: wf.file, job })),
-        evidence: `The database dies with the job, yet nothing in the workflow or the scripts it calls turns off the disk sync after each commit (jobs: ${names.join(', ')}).`
-          + (look.length > 0 ? ` These mention crashes or durability in their steps, so read them first: ${look.join(', ')}.` : '')
-          + (keep.length > 0 ? ` Left out because their name says they test durability or speed: ${keep.join(', ')}.` : ''),
-        recommendation: `${engines.map((e) => RECIPE[e]).join(' ')} Do this only for databases no one reads after the job, never for a test of durability, crash recovery or database speed. It helps suites that write a lot and does nothing for the rest, so compare runs before and after.`,
-      }));
-    }
-    return leads;
+    const waited = workflowsSomeoneWaitsFor(ctx);
+    const found: DatabaseWorkflow[] = ctx.workflows
+      .map((wf) => ({ wf, ...databaseJobs(ctx, wf), waitedFor: waited.has(wf.file) }))
+      .filter((f) => f.candidates.length > 0)
+      .sort((a, b) => Number(b.waitedFor) - Number(a.waitedFor));
+    if (found.length === 0) return [];
+    const list = (rows: DatabaseWorkflow[], pick: (f: DatabaseWorkflow) => string[]) =>
+      rows.map((f) => ({ file: f.wf.file, jobs: pick(f) })).filter((f) => f.jobs.length > 0).map((f) => `${f.file} (${f.jobs.join(', ')})`).join('; ');
+    const all = (f: DatabaseWorkflow) => f.candidates.map((c) => c.job.id);
+    const waitedRows = found.filter((f) => f.waitedFor);
+    const otherRows = found.filter((f) => !f.waitedFor);
+    const look = list(found, (f) => f.candidates.filter((c) => c.lookFirst).map((c) => c.job.id));
+    const keep = list(found, (f) => f.keep);
+    const engines = [...new Set(found.flatMap((f) => f.candidates.flatMap((c) => [...c.engines])))].sort().reverse();
+    const count = found.reduce((n, f) => n + f.candidates.length, 0);
+    const first = found[0]!;
+    return [makeLead({
+      id: 'CI-15',
+      key: '.github/workflows:throwaway-database',
+      category: 'test-database',
+      title: `Throwaway ${engines.map((e) => (e === 'postgres' ? 'Postgres' : 'MySQL')).join(' and ')} runs with crash protection on in ${count} job${count === 1 ? '' : 's'}`,
+      file: first.wf.file,
+      line: first.candidates[0]!.job.line,
+      where: found.flatMap((f) => f.candidates.map((c) => ({ workflow: f.wf.file, job: c.job.id }))),
+      evidence: [
+        'The database dies with the job, yet nothing in these workflows or the scripts they call turns off the disk sync after each commit.',
+        waitedRows.length > 0 ? `In workflows that run on pull requests or pushes: ${list(waitedRows, all)}.` : '',
+        otherRows.length > 0 ? `In workflows that run only on a schedule or by hand, so nobody waits for them: ${list(otherRows, all)}.` : '',
+        look ? `Read these first, their steps mention crashes or durability: ${look}.` : '',
+        keep ? `Left out because their names say they test durability or speed: ${keep}.` : '',
+      ].filter(Boolean).join(' '),
+      recommendation: `${engines.map((e) => RECIPE[e]).join(' ')} Do this only for databases no one reads after the job, never for a test of durability, crash recovery or database speed. It helps suites that write a lot and does nothing for the rest, so compare runs before and after.`,
+    })];
   },
   measure(lead, evidence) {
-    const perJob = lead.where.map((where: LeadLocation) => ({
-      job: where.job!,
-      active: observedFor(evidence, where).filter((j) => j.conclusion === 'success').map((j) => j.activeS),
-    })).filter((j) => j.active.length > 0).map((j) => ({ ...j, mid: median(j.active) })).sort((a, b) => b.mid - a.mid);
+    const perJob = lead.where.flatMap((where: LeadLocation) => {
+      const jobs = observedFor(evidence, where).filter((j) => j.conclusion === 'success');
+      const byStep = new Map<string, number[]>();
+      for (const j of jobs) for (const s of j.steps) byStep.set(s.name, [...(byStep.get(s.name) ?? []), s.seconds]);
+      const longest = [...byStep].map(([step, all]) => ({ step, all, mid: median(all) })).sort((a, b) => b.mid - a.mid)[0];
+      return longest ? [{ where, ...longest }] : [];
+    }).sort((a, b) => b.mid - a.mid);
     if (perJob.length === 0) return null;
     const top = perJob[0]!;
     return {
       value: top.mid,
       unit: 's_per_run',
-      samples: perJob.reduce((n, j) => n + j.active.length, 0),
-      summary: `The longest of these jobs, "${top.job}", takes ${seconds(top.mid)} at the median of ${top.active.length} runs. That is the whole job, not the saving: only a try shows how much of it was waiting for the disk.`,
-      worth_trying: top.mid >= WORTH_JOB_SECONDS,
+      samples: top.all.length,
+      summary: `The longest step of these jobs, "${top.step}" in "${top.where.job}" (${top.where.workflow}), takes ${seconds(top.mid)} at the median of ${top.all.length} runs. The setting can only shorten the part of it that waits for the disk; a try shows how much that is.`,
+      worth_trying: top.mid >= WORTH_STEP_SECONDS,
     };
   },
 };

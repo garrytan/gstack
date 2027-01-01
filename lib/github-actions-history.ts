@@ -58,6 +58,8 @@ export interface TransportResponse {
 
 export interface HistoryTransport {
   getJson(apiPath: string, opts?: { timeoutMs?: number }): Promise<TransportResponse>;
+  /** A job log as text, or null when GitHub no longer has it or it is larger than maxBytes. */
+  getText?(apiPath: string, opts?: { maxBytes?: number }): Promise<string | null>;
   getRateLimitSnapshot?(): { remaining: number | null; resetAtMs: number | null };
 }
 
@@ -267,6 +269,26 @@ export class FetchGitHubTransport implements HistoryTransport {
     }
 
     throw new CiAuditError('CI_AUDIT_GH_API_ERROR', 3, `GitHub API GET /${cleanPath} exhausted retries.`);
+  }
+
+  async getText(apiPath: string, opts?: { maxBytes?: number }): Promise<string | null> {
+    const maxBytes = opts?.maxBytes ?? 64 * 1024 * 1024;
+    const timeoutMs = Math.max(250, Math.min(60_000, this.deadlineMs - this.nowMs()));
+    try {
+      let res = await this.fetchFn(`${this.apiBaseUrl}/${apiPath.replace(/^\/+/, '')}`, {
+        headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${this.token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'gstack-ci-audit' },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const next = res.headers.get('location');
+      // The log itself lives on a storage host behind a signed link: never send it the GitHub token.
+      if (res.status >= 300 && res.status < 400 && next) res = await this.fetchFn(next, { signal: AbortSignal.timeout(timeoutMs) });
+      if (!res.ok || Number(res.headers.get('content-length') ?? 0) > maxBytes) return null;
+      const text = await res.text();
+      return text.length > maxBytes ? null : text;
+    } catch {
+      return null;
+    }
   }
 
   private throwClassifiedHttpError(

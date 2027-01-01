@@ -1,6 +1,5 @@
 import { parseEpochMs } from '../../github-actions-normalize';
 import type { HistoryRun } from '../../github-actions-history';
-import type { Lead } from '../types';
 import type { ParsedWorkflow } from '../yaml';
 import type { StaticCheckContext } from './ci01-premium-labels';
 import { isDeployOrReleaseWorkflow } from './ci06-concurrency';
@@ -73,14 +72,9 @@ function replay(wf: ParsedWorkflow, evidence: RunEvidence, bases: Set<string>): 
 
 const RECIPE = 'Give pushes a shared group, for example `group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}`, and cancel only pull requests: `cancel-in-progress: ${{ github.event_name == \'pull_request\' }}`. GitHub then finishes the run that is working, keeps the newest waiting one and drops those between. What you give up: a result for every commit, so a red default branch takes a search to pin to one commit. Keep per-commit runs where a release or a rule needs that commit\'s own result, and never do this to a workflow that deploys or publishes. Runs that save caches for pull requests still happen, just less often.';
 
-/** CI-18: every push to the default branch runs its full workflow although a newer push is already waiting. */
+/** CI-18 (run times only): every push to the default branch runs its full workflow although a newer push is already waiting. */
 export const ci18DefaultPush: LeadCheck = {
   id: 'CI-18',
-  find(ctx) {
-    const bases = baseBranches(ctx);
-    const open = ctx.workflows.filter((wf) => runsOnBasePush(wf, bases) && !publishes(wf) && pushGrouping(wf) === 'none');
-    return open.length === 0 ? [] : [defaultPushLead(open, `${open.length === 1 ? 'This workflow starts' : 'These workflows start'} a full run for every push to the default branch and ${open.length === 1 ? 'has' : 'have'} no concurrency group, so runs for commits that were already replaced keep going: ${open.map((w) => w.file).join(', ')}.`)];
-  },
   findInRuns(ctx: StaticCheckContext, evidence) {
     const bases = baseBranches(ctx);
     const rows = ctx.workflows
@@ -88,40 +82,28 @@ export const ci18DefaultPush: LeadCheck = {
       .map((wf) => replay(wf, evidence, bases))
       .filter((r) => r.total > 0)
       .sort((a, b) => b.minutes - a.minutes);
-    if (rows.length === 0) return [];
     const hit = rows.filter((r) => r.replaced >= WORTH_RUNS && r.replaced / r.total >= WORTH_SHARE);
     const minutes = hit.reduce((n, r) => n + r.minutes, 0);
-    const shown = hit.length > 0 ? hit : rows.filter((r) => pushGrouping(r.wf) === 'none');
-    if (shown.length === 0) return [];
-    const perCommit = shown.filter((r) => pushGrouping(r.wf) === 'per_run').map((r) => r.wf.file);
-    const text = shown.map((r) => `${r.wf.file}: ${r.replaced} of ${r.total} runs`).join('; ');
-    return [{
-      ...defaultPushLead(shown.map((r) => r.wf), `Runs on the default branch that a newer push had already replaced while they were still waiting, if only one could work at a time: ${text}.`
-        + (perCommit.length > 0 ? ` A group per run or per commit makes this look intended in ${perCommit.join(', ')}: ask who needs a result for every commit.` : '')),
+    if (minutes < WORTH_MINUTES) return [];
+    const perCommit = hit.filter((r) => pushGrouping(r.wf) === 'per_run').map((r) => r.wf.file);
+    return [makeLead({
+      id: 'CI-18',
+      key: '.github/workflows:default-branch-pushes',
+      category: 'default-branch',
+      title: `Pushes to the default branch never replace older waiting runs in ${hit.length} workflow${hit.length === 1 ? '' : 's'}`,
+      file: hit[0]!.wf.file,
+      line: hit[0]!.wf.lineMap.get('concurrency') ?? hit[0]!.wf.lineMap.get('on') ?? 1,
+      where: hit.map((r) => ({ workflow: r.wf.file })),
+      evidence: `If one run worked at a time and only the newest waited, these would have been dropped: ${hit.map((r) => `${r.wf.file} ${r.replaced} of ${r.total} runs`).join('; ')}.`
+        + (perCommit.length > 0 ? ` A group per run or per commit makes this look intended in ${perCommit.join(', ')}: ask who needs a result for every commit.` : ''),
+      recommendation: RECIPE,
       measured: {
         value: Number(minutes.toFixed(1)),
         unit: 'runner_min_in_window',
-        samples: shown.reduce((n, r) => n + r.total, 0),
-        summary: hit.length > 0
-          ? `About ${Math.round(minutes)} runner minutes in this window went to replaced commits. This frees runners; it does not make a single run faster.`
-          : 'Pushes hardly overlapped in this window, so a shared group would change next to nothing.',
-        worth_trying: minutes >= WORTH_MINUTES,
+        samples: hit.reduce((n, r) => n + r.total, 0),
+        summary: `About ${Math.round(minutes)} runner minutes in this window went to commits a newer push had already replaced. Dropping them frees runners; no single run gets faster.`,
+        worth_trying: true,
       },
-      ...(minutes >= WORTH_MINUTES ? { status: 'open' as const, severity: 'medium' as const } : {}),
-    }];
+    })];
   },
 };
-
-function defaultPushLead(workflows: ParsedWorkflow[], evidence: string): Lead {
-  return makeLead({
-    id: 'CI-18',
-    key: '.github/workflows:default-branch-pushes',
-    category: 'default-branch',
-    title: `Pushes to the default branch never replace older runs in ${workflows.length} workflow${workflows.length === 1 ? '' : 's'}`,
-    file: workflows[0]!.file,
-    line: workflows[0]!.lineMap.get('concurrency') ?? workflows[0]!.lineMap.get('on') ?? 1,
-    where: workflows.map((w) => ({ workflow: w.file })),
-    evidence,
-    recommendation: RECIPE,
-  });
-}

@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import type { Lead } from '../types';
 import type { ParsedWorkflow, WorkflowJob, WorkflowStep } from '../yaml';
 import type { StaticCheckContext } from './ci01-premium-labels';
-import { actionName, baseBranches, makeLead, median, observedFor, pullRequestJobs, runsOnBasePush, seconds, stepLabel, type LeadCheck } from './lead-support';
+import { actionName, baseBranches, hasOwnCache, makeLead, median, observedFor, pullRequestJobs, runsOnBasePush, seconds, stepLabel, type LeadCheck } from './lead-support';
 
 /** Events whose runs save caches where every pull request can read them. */
 const BASE_EVENTS = ['schedule', 'workflow_dispatch', 'workflow_run', 'repository_dispatch', 'pull_request_target', 'issue_comment'];
@@ -59,9 +59,9 @@ function baseBranchJobs(ctx: StaticCheckContext, bases: Set<string>): WorkflowJo
   return out;
 }
 
-/** CI-21: only pull requests save this cache, and GitHub never lets one pull request read another's. */
-export const ci21PrOnlyCache: LeadCheck = {
-  id: 'CI-21',
+/** CI-20: only pull requests save this cache, and GitHub never lets one pull request read another's. */
+export const ci20PrOnlyCache: LeadCheck = {
+  id: 'CI-20',
   find(ctx) {
     const baseJobs = baseBranchJobs(ctx, baseBranches(ctx));
     const baseSteps = baseJobs.flatMap((j) => j.steps);
@@ -72,7 +72,7 @@ export const ci21PrOnlyCache: LeadCheck = {
     for (const { wf, job } of pullRequestJobs(ctx)) {
       for (const step of job.steps) {
         const key = savedCacheKey(step);
-        if (!key || OWN_TO_THE_PR_RE.test(key) || BASE_ONLY_IF_RE.test(step.if ?? '') || BASE_ONLY_IF_RE.test(job.if ?? '')) continue;
+        if (!key || hasOwnCache(job) || OWN_TO_THE_PR_RE.test(key) || BASE_ONLY_IF_RE.test(step.if ?? '') || BASE_ONLY_IF_RE.test(job.if ?? '')) continue;
         const stem = keyStem(key);
         if (!stem || baseStems.has(stem) || stem.split('|').every((p) => baseText.includes(p))) continue;
         byStem.set(stem, [...(byStem.get(stem) ?? []), { wf, job, step, key }]);
@@ -82,7 +82,7 @@ export const ci21PrOnlyCache: LeadCheck = {
       const first = uses[0]!;
       const jobs = [...new Set(uses.map((u) => u.job.id))];
       return makeLead({
-        id: 'CI-21',
+        id: 'CI-20',
         key: `${first.wf.file}:cache.${stem.replace(/[^a-z0-9|.-]+/g, '-').replace(/\|/g, '+')}:pr-only`,
         category: 'cache-scope',
         title: `Cache "${first.key}" is saved only by pull requests, so each new one starts cold`,

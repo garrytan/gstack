@@ -108,7 +108,7 @@ function sanitizeLeadForPublic(lead: Lead, root: string): Lead {
 
 function renderLeadLines(report: AuditReport): string[] {
   const title = report.mode === 'diff' ? '## New Speed Leads' : '## Speed Leads';
-  if (report.leads.length === 0) return report.mode === 'diff' ? [] : ['', `${title}`, 'None (CI-15 to CI-21).'];
+  if (report.leads.length === 0) return report.mode === 'diff' ? [] : ['', `${title}`, 'None (CI-15 to CI-20).'];
   const lines = ['', title, 'Places that often cost CI time. They do not count as findings and never fail a run. Change one at a time and compare runs before and after.'];
   for (const lead of report.leads) {
     const loc = lead.line ? `${lead.file}:${lead.line}` : lead.file;

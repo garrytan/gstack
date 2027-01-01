@@ -32,7 +32,6 @@ export const ORDERED_CHECK_IDS = [
   'CI-18',
   'CI-19',
   'CI-20',
-  'CI-21',
 ] as const;
 
 export type CheckId = (typeof ORDERED_CHECK_IDS)[number];
@@ -399,7 +398,7 @@ export interface AuditReport {
   waived_findings: Finding[];
   expired_waivers: ExpiredWaiverNote[];
   counts: ReportCounts;
-  /** Speed leads (CI-15..CI-21), measured ones first. Advisory only. */
+  /** Speed leads (CI-15..CI-20), measured ones first. Advisory only. */
   leads: Lead[];
   diff?: DiffSection;
   runtime?: RuntimeSection;
@@ -661,7 +660,7 @@ export const CI_AUDIT_SCHEMAS = {
       mode: { enum: ['static', 'diff', 'run', 'speed'] },
       leads: {
         type: 'array',
-        description: 'Speed leads (CI-15..CI-21). Advisory: they never change status, counts or the exit code. status is candidate until run times show a cost (open).',
+        description: 'Speed leads (CI-15..CI-20). Advisory: they never change status, counts or the exit code. status is candidate until run times show a cost (open).',
       },
       speed: {
         type: 'object',
