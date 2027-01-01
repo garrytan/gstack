@@ -119,6 +119,7 @@ whenever a routing rule below matches, subject to "When to invoke, and when not 
 - User asks to write a skill, improve or slim a skill, or add a lesson to a named skill → invoke `/write-skill`
 - User asks to explore visual directions, generate AI design variants, or compare mockups → invoke `/design-shotgun`
 - User asks to animate a component or UI, or loop an approved design as MP4/GIF → invoke `/design-motion`
+- User asks to design or build an iPhone or iPad screen, or asks about Apple design guidelines → invoke `/ios-design-guidelines`
 - User asks to measure a URL or screenshot into a design taste specimen with verified tokens → invoke `/design-taste`
 - User asks to audit the live developer experience, time-to-hello-world → invoke `/devex-review`
 - User asks to run the checks, make the tests pass, "check my work" while building → invoke `/build-check`
