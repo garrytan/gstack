@@ -5,7 +5,7 @@ multi-agent wave kept paying remote gates to find (stale generated files, a
 scratch script at the repo root, a nightly-only test still asserting an old
 constant, a Windows-only change merged with its lane unrun, a `| tail`-hidden
 failure). Plan: `docs/archive/MULTI_AGENT_WAVE_2026_10_10.md` C4, C6, C8.
-Result codes: [docs/troubleshooting.md](../crew/docs/troubleshooting.md#pre-gate-generated-file-registry-gstack-pregate-issue-links).
+Result codes: [crew/docs/troubleshooting.md](../crew/docs/troubleshooting.md#pre-gate-generated-file-registry-gstack-pregate).
 
 Two bins, both over `lib/`:
 
