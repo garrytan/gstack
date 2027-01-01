@@ -1,1 +1,0 @@
-The README now gives the result of the independent test of `/plan-ceo-review`: no benefit shown, since on 24 changes that were later taken back it was right on 5 and plain Opus on 3, too close to tell them apart, and neither held up any of 12 healthy plans; `/autoplan` is not compared on this version.
