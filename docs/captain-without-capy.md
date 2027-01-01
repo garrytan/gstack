@@ -2,7 +2,7 @@
 
 ## The short way: `/captain`
 
-`/captain` comes with gstack. Open Claude Code in your project and type `/captain`, what you want done, what it may spend in a day, and whether it may merge. That session leads: it splits the job, starts one worker per piece, ends its turn while they work, wakes when they are done, and lands the pieces. If you close it in the middle, open a new one and type `/captain carry on`.
+`/captain` comes with gstack. Open Claude Code in your project and say what you want done, what it may cost, and whether it may merge and put it live. You don't have to type `/captain`: a goal with a budget starts it, a small request doesn't (with `gstack-config set proactive off` only typing it does). That session leads: it splits the job, starts one worker per piece, ends its turn while they work, wakes when they are done, and lands the pieces. Then it releases them together, uses what changed on the live site, and looks again ten minutes later, as `/land-and-deploy` says. Where you allowed less, it stops there: finished pull requests without your yes to merging, "merged, not live" without your yes to going live. It asks once for what you didn't say. If you close it in the middle, open a new one and type `/captain carry on`.
 
 It uses the tool below, which holds three lines for you:
 
@@ -12,7 +12,7 @@ It uses the tool below, which holds three lines for you:
 - **One Captain per project.** A second open session that starts, resumes or stops workers is refused before anything happens, and it tells you since when the other one leads, what it has running and when it was last active. It recommends leaving the job to a Captain that is still at work, and taking over from one that has been quiet for ten minutes with no worker running. `--take-over` moves the lead. A closed session is replaced without a question, and commands you type in a terminal are never stopped.
 - **Workers don't start workers.**
 
-It works in Codex too, where the skill is `$gstack-captain`. The Captain's spending is counted from Codex's own session files at list price, and it keeps its turn open while the workers work, because Codex doesn't wake a session when a command ends. On Windows its process can't be found, so a second Captain isn't noticed there; it says so before anything starts.
+It works in Codex too, where the skill is `$take-goal-live-within-budget`: since version 0.176 Codex shows its model only the names of the skills, so the name has to say what it is for. The Captain's spending is counted from Codex's own session files at list price, and it keeps its turn open while the workers work, because Codex doesn't wake a session when a command ends. On Windows its process can't be found, so a second Captain isn't noticed there; it says so before anything starts.
 
 ## The tool
 `crew/bin/gstack-crew` lets one local controller run multiple coding-agent workers in parallel on a single machine using plain **Claude Code** (`claude -p`) or **Codex CLI** (`codex exec`) inside isolated git worktrees. You do not need Capy, cloud threads, or external orchestration services.
@@ -40,7 +40,7 @@ Unattended local workers operate on your own machine, so `gstack-crew` enforces 
 2. **Per-worker spend cap and wall-clock timeout.**
    - Every worker requires positive `--spend-cap <usd>` (default `$10`) and `--timeout <seconds>` (default `1800`s).
    - For **Claude Code**, `--max-budget-usd` is passed to the CLI and the controller parses streaming JSONL output in real time, terminating the process group as soon as accumulated spend reaches `--spend-cap`.
-   - For **Codex CLI**, `codex exec --json` reports token usage on `turn.completed` (at the end of each turn), so `--timeout` is the live mid-turn bound and `--spend-cap` is checked immediately on `turn.completed` (marking an over-cap run `stopped` with `stop_reason=spend_cap` and blocking further `resume` until `--spend-cap` is raised). When `--model` is omitted or absent from `lib/pricing.ts`, Codex token usage is priced conservatively at `gpt-6.3-astra` rates (`$8/$40` per MTok) so caps do not undercount pricier models. Keep `--timeout` tight on unattended Codex workers.
+   - For **Codex CLI**, `codex exec --json` says what a turn cost only when the turn ends, so the controller reads each answer's tokens from Codex's own session file (`$CODEX_HOME/sessions`) once a second and stops the worker in the middle of its turn when they reach `--spend-cap`. Its helpers' sessions count too. An answer that is still being written isn't in that file yet, so a worker can go over by the price of one answer. When `--model` is omitted or absent from `lib/pricing.ts`, Codex token usage is priced conservatively at `gpt-6.3-astra` rates (`$8/$40` per MTok) so caps do not undercount pricier models.
    - Whenever elapsed time reaches `--timeout` or live spend reaches `--spend-cap`, the controller terminates the worker's entire process group (`SIGTERM`, grace period, then `SIGKILL`) and records the exact stop reason (`spend_cap` or `timeout`) in the state file.
 3. **Merges only through `gstack-ship-queue`.**
    - Workers commit to their own worktree branch and never merge.
