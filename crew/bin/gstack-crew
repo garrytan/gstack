@@ -54,7 +54,9 @@ Usage:
   gstack-crew run --manifest <lanes.json> [--concurrency <n>] [--base <ref>]
                   [--repo <path>] [--state-dir <path>] [--json]
 
-  gstack-crew captain [--take-over]        what /captain follows without Capy, and where the crew stands
+  gstack-crew captain [--take-over] [--asked]
+                                           what /captain follows without Capy, and where the crew stands;
+                                           --asked: the owner named it, so it starts with suggestions off too
   gstack-crew limit [--day <usd>]          what the owner allows this project's crew in a day (own clock)
   gstack-crew wait                         return when every running worker is done, or one needs you
 
@@ -233,6 +235,10 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
 
     case 'captain':
     case 'limit': {
+      if (command === 'captain' && !bools.has('--asked') && suggestionsOff()) {
+        process.stdout.write("The owner has switched gstack's suggestions off. If they typed /captain or /crew or asked for a crew of agents, run this again with --asked. If not, leave this skill now, don't mention it, and do what they asked as you would without it.\n");
+        return 0;
+      }
       const usd = parseOptionalNumber(flags['--day'], '--day');
       mutateCrewState(stateDir, repoRoot, detectBaseBranch(repoRoot), (s) => {
         claimCaptain(s, { takeOver: bools.has('--take-over') });
@@ -244,7 +250,7 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
         return 0;
       }
       const out = buildStatusViews(stateDir, repoRoot, detectBaseBranch(repoRoot));
-      process.stdout.write(`${suggestionsOff() ? "The owner has switched gstack's suggestions off. Unless they named /captain or asked for a crew, stop here, don't mention it, and do what they asked without it.\n\n" : ''}${captainGuide({ bin: import.meta.path, stateDir, self: captainSelf(), status: `${formatStatusTable(out.views, out.recovered)}\n${dayLine(readDay(stateDir, out.state))}` })}\n`);
+      process.stdout.write(`${captainGuide({ bin: import.meta.path, stateDir, self: captainSelf(), status: `${formatStatusTable(out.views, out.recovered)}\n${dayLine(readDay(stateDir, out.state))}` })}\n`);
       return 0;
     }
 

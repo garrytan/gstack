@@ -66,6 +66,8 @@ const ANSWERS_KEPT_BACK = 4;
 const TURNS_KEPT_BACK = 2;
 /** One Captain's answer: the mean of 200 in 24 of its sessions. */
 const USUAL_ANSWER = { fresh: 2_200, output: 675 };
+/** In Codex, where answers are shorter: the mean of 91 in nine sessions was 514 and 119. */
+const USUAL_CODEX_ANSWER = { fresh: 700, output: 200 };
 
 /**
  * Calls Claude Code makes for itself and leaves out of its session file: a guess at the owner's next message after
@@ -169,7 +171,6 @@ export function waitForOwnAnswer(env: NodeJS.ProcessEnv = process.env): void {
 function codexCost(sessions: CaptainSession[], from: Date, env: NodeJS.ProcessEnv): Cost {
   const cost: Cost = { usd: 0, keep: 0, at: 0 };
   if (sessions.length === 0) return cost;
-  let answers = 0;
   const starts = new Map(sessions.map((s) => [s.id, leadsFrom(s.since, codexFiles(env).find((f) => f.endsWith(`${s.id}.jsonl`)), '"task_started"', (row) => row.payload?.type === 'task_started')]));
   for (const file of codexFiles(env).filter((f) => fs.statSync(f).mtimeMs >= from.getTime())) {
     let session: CaptainSession | undefined;
@@ -185,10 +186,15 @@ function codexCost(sessions: CaptainSession[], from: Date, env: NodeJS.ProcessEn
       before = total;
       const at = Date.parse(row.timestamp);
       const usd = at >= Math.max(starts.get(session.id)!, from.getTime()) ? priceCodexUsage(answer, model) : undefined;
-      if (usd !== undefined) { cost.usd += usd; answers += 1; cost.at = Math.max(cost.at, at); }
+      if (usd === undefined) continue;
+      cost.usd += usd;
+      if (at < cost.at || !file.endsWith(`${session.id}.jsonl`)) continue;
+      // The next answers read the whole conversation again, from the cache. The first ones cost more: they filled it.
+      const context = (answer.input_tokens ?? 0) + (answer.output_tokens ?? 0);
+      cost.at = at;
+      cost.keep = ANSWERS_KEPT_BACK * (priceCodexUsage({ input_tokens: context + USUAL_CODEX_ANSWER.fresh, cached_input_tokens: context, output_tokens: USUAL_CODEX_ANSWER.output }, model) ?? 0);
     }
   }
-  cost.keep = answers > 0 ? ANSWERS_KEPT_BACK * cost.usd / answers : 0;
   return cost;
 }
 
@@ -371,7 +377,7 @@ ${unseen}
 ${codex ? `4. When all have started, run gstack-crew wait and stay with that one command until it ends: every worker is done or one stopped early. Codex isn't woken by a finished command, so don't end your turn, and don't look in between.
 5. A worker can't commit, push, open a pull request or merge. So for each finished piece you read the change in its worktree, test it, commit it there,` : `4. When all have started, run gstack-crew wait in the background and end your turn. It ends when every worker is done or one stopped early, and that wakes you. Looking in between costs money and changes nothing. If ending your turn would lose that wake-up, run it in the foreground.
 5. A worker commits on its branch; it can't push, open a pull request or merge. So for each finished piece you read the change, test it,`} push the branch and open the pull request, and you land it as rule 1 says if the owner allows merging. After the last one, run the tests on the base branch and use what changed there once. Then gstack-crew clean --finished.
-6. If the owner allows going live: once the last piece is merged, read ${livePage ?? 'the land-and-deploy page of gstack'} and follow it from step 2 on, one release for all pieces. The release and both looks take six to ten of your answers: on a small budget, land fewer pieces so that this money is left. The goal is reached when you have used every changed thing where its users use it, right after the release and again ten minutes later.
+6. If the owner allows going live: once the last piece is merged, read ${livePage ?? 'the land-and-deploy page of gstack'} and follow it from step 2 on, one release for all pieces. The goal is reached when you have used every changed thing where its users use it, right after the release and again ten minutes later. Run gstack-crew status before the release and again before that wait: after it your whole conversation is read again at full price. If it prints STOP, don't wait; say that the second look is missing and how the owner can do it.
 7. If a worker stopped or crashed, or after a restart of yours: gstack-crew resume --detach --lane <id> goes on where it was. Never start a second worker for the same piece, and never do again what is finished below.
 8. When gstack-crew refuses or prints STOP, tell the owner what it says before you do anything else about it. Your own session counts toward the day too, but gstack-crew sees it only when you run one of its commands: run gstack-crew status before each landing and before the release. When the owner asks for more work, run gstack-crew status alone first, and plan only if it leaves money for new workers: a plan costs money too.${codex ? '' : " Claude Code leaves some of its own calls out of the file gstack-crew reads; it adds what they usually cost, so the count is close but can be a little low. The owner's /cost shows this session's exact figure."}
 9. Your last message says for each piece: done or not, where it is (live and used, merged, or a pull request), and what it cost; then what the day has cost, your own session included.

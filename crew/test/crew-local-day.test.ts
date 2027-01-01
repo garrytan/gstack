@@ -293,6 +293,15 @@ describe('one Captain per project', () => {
     for (const words of ['npm test', 'make check', 'git commit -m']) expect(orders).toContain(words);
   }, 60_000);
 
+  test("with gstack's suggestions off it starts only when the owner named it", () => {
+    const config = path.join(import.meta.dir, '../../bin/gstack-config');
+    expect(spawnSync(config, ['set', 'proactive', 'off'], { env, encoding: 'utf8' }).status).toBe(0);
+    const unasked = crew(['captain']), asked = crew(['captain', '--asked']);
+    expect(unasked.stdout).toContain('--asked');
+    expect(unasked.stdout).not.toContain('WHERE THE CREW STANDS');
+    expect(asked.stdout).toContain('WHERE THE CREW STANDS');
+  }, 60_000);
+
   test('a worker cannot start workers', () => {
     start('one', 2, 'START HELPERS');
     crew(['wait']);
@@ -343,6 +352,17 @@ describe.skipIf(process.platform === 'win32')('a Captain in Codex', () => {
     rollout('c-1', 'c-1', [[ago(80), 100_000], [ago(50), 300_000], [ago(20), 400_000]], [ago(90), ago(60)]);
     expect(inCodex(['limit', '--day', '50'], 'c-1').status).toBe(0);
     expect(JSON.parse(inCodex(['limit', '--json'], 'c-1').stdout).captain).toBeCloseTo(priceCodexUsage({ input_tokens: 300_000 }, 'gpt-6.3-astra')!, 6);
+  }, 60_000);
+
+  test('the dear first answers of a session do not count as the price of the next ones', () => {
+    const at = (s: number) => new Date(Date.now() + s * 1_000).toISOString();
+    expect(inCodex(['limit', '--day', '0.4'], 'c-1').status).toBe(0);
+    // Three answers that filled the cache came to 13 cents; the next four read it at a tenth of the price.
+    rollout('c-1', 'c-1', [[at(1), 5_500], [at(2), 11_000], [at(3), 16_500]]);
+    const day = JSON.parse(inCodex(['limit', '--json'], 'c-1').stdout);
+    expect(day.captain).toBeCloseTo(0.132, 3);
+    expect(day.captain_next).toBeLessThan(0.16);
+    expect(inCodex(['status'], 'c-1').stdout).not.toContain('STOP: ');
   }, 60_000);
 
   test('a worker is stopped in the middle of its turn at its cap, and what its answers cost is booked', () => {
