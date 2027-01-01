@@ -7,16 +7,14 @@ This is how [Garry Tan](https://x.com/garrytan) runs his, and how to get the sam
 ```mermaid
 flowchart LR
   A[Idea] --> B[Plan]
-  B -->|you say yes| C[Build on a branch]
-  C --> D[Tests]
-  D --> E[Pull request]
-  E -->|can't be undone| F[A second model reads it]
-  F --> G
-  E -->|can be undone| G[Merge]
-  G --> H[Release]
-  H --> I[Use it live]
-  I -->|a mistake becomes a test| C
-  I -->|what users say| A
+  B -->|you say yes| C[Build and test]
+  C --> D[Pull request]
+  D -->|can be undone| F[Merge and release]
+  D -->|can't be undone| E[Second model reads it]
+  E --> F
+  F --> G[Use it live]
+  G -->|a mistake becomes a test| C
+  G -->|what users say| A
 ```
 
 ## Set it up
@@ -50,7 +48,7 @@ The person wants this set up in the repository you're in. Being asked to is thei
 3. **Add, never overwrite.** Keep every line of existing instructions and settings. Where the project already has a rule on something, its rule wins and you leave ours out. Don't commit.
 4. **Check it:** run `bin/gstack-doctor` in the gstack folder, and look at the difference in every file you touched.
 5. **Report and ask, in one message.** Say what you changed, file by file, how to undo it, and what you couldn't do. Then ask: do you want way 2 or 3? If so, what may agents spend in a day? May they merge when the checks are green? May they put it live? If a merge goes live by itself here, say that with the merge question. Recommend stopping at way 1 if the person isn't sure.
-6. **Go on only with what they answered.** No amount means no workers. No yes to merging means that pull requests wait for them. No yes to going live means that it stops after the merge. If nobody answers, stop after way 1.
+6. **Go on only with what they answered,** and write it in the last line of the project's instructions. No amount means no workers. No yes to merging means that pull requests wait for them. No yes to going live means that it stops after the merge. If nobody answers, stop after way 1.
 
 ## Way 1: one agent
 
@@ -88,7 +86,7 @@ To take it out again, run `bin/gstack-uninstall` in the gstack folder ([details]
 - Agents may spend on other agents, per day: nothing. Agents may merge: no. Agents may put it live: no.
 ```
 
-Only you change the last line. gstack's own file is [AGENTS.md](../AGENTS.md).
+The last line changes only when you say so. gstack's own file is [AGENTS.md](../AGENTS.md).
 
 **Use it.** Open a new session in your repository, so that it sees the commands. In Codex, type `$` instead of `/`.
 
@@ -112,7 +110,7 @@ The Captain is a session of Claude Code or Codex that leads other sessions on yo
 - **Workers can't push, merge or start other workers.** The Captain reads and tests what they made and opens the pull requests. It merges only if you said so, and only when the checks are green.
 - **After a break,** type `/captain carry on`.
 
-In version 1.116 it stops at the merge, and you have to type `/captain` yourself. **(January 5)** If you allow it, it also puts the result live, uses it right away and again ten minutes later. In Claude Code and Codex it then starts by itself when you give a goal with a budget. In Codex that works only if the goal says that it should go live; otherwise type `$captain`.
+Until the January 5 release it stops at the merge, and you have to type `/captain` yourself. **(January 5)** If you allow it, it also puts the result live, uses it right away and again ten minutes later. In Claude Code and Codex it then starts by itself when you give a goal with a budget. In Codex that works only if the goal says that it should go live; otherwise type `$captain`.
 
 More: [the commands behind it, and what it can't do](captain-without-capy.md).
 
