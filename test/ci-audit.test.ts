@@ -567,12 +567,12 @@ describe('bounded YAML, runs-on classification, stable fingerprints, exit codes,
     expect(lastLine).toMatch(/^CI_AUDIT: status=pass critical=0 high=0 medium=0 unverified=0 coverage=static rates_as_of=\d{4}-\d{2}-\d{2}$/);
   });
 
-  test('opt-in packaging keeps core byte-identical and skill docs cover static, diff, run, and --billing-csv', () => {
+  test('the standard install has it, an exclude keeps it out, and skill docs cover static, diff, run, and --billing-csv', () => {
     const registry = loadSkillPacks(ROOT);
-    expect(registry.packs.core?.skills).not.toContain('ci-audit');
-    expect(registry.packs.ops?.skills).toContain('ci-audit');
-    expect(resolveSkillPacks({ packs: 'core', registry }).enabledSkills.has('ci-audit')).toBe(false);
-    expect(resolveSkillPacks({ packs: 'core', includes: 'ci-audit', registry }).enabledSkills.has('ci-audit')).toBe(true);
+    expect(registry.packs.core?.skills).toContain('ci-audit');
+    expect(registry.packs.ops?.skills).not.toContain('ci-audit');
+    expect(resolveSkillPacks({ packs: 'core', registry }).enabledSkills.has('ci-audit')).toBe(true);
+    expect(resolveSkillPacks({ packs: 'core', excludes: 'ci-audit', registry }).enabledSkills.has('ci-audit')).toBe(false);
     const tmpl = fs.readFileSync(path.join(ROOT, 'ci-audit', 'SKILL.md.tmpl'), 'utf8');
     const fmMatch = tmpl.match(/^---\r?\n([\s\S]*?)\r?\n---/);
     expect(fmMatch).not.toBeNull();
