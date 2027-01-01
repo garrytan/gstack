@@ -5,8 +5,9 @@ import { ci17CachedInstall } from './checks/ci17-cached-install';
 import { ci18DefaultPush } from './checks/ci18-default-push';
 import { ci19EventJobs } from './checks/ci19-event-jobs';
 import { ci20PrOnlyCache } from './checks/ci20-pr-only-cache';
-import type { LeadCheck, RunEvidence } from './checks/lead-support';
-import { compareAscii } from './sources';
+import { collectRunEvidence, type LeadCheck, type RunEvidence } from './checks/lead-support';
+import type { HistoryJob, HistoryRun } from '../github-actions-history';
+import { compareAscii, type DiscoveredSources } from './sources';
 import type { Lead } from './types';
 
 /** To take a check out, delete its line here, its file and its id in ORDERED_CHECK_IDS. */
@@ -43,4 +44,12 @@ export function collectLeads(ctx: StaticCheckContext, evidence?: RunEvidence, re
     rank(a) - rank(b)
     || (a.measured && b.measured && a.measured.unit === b.measured.unit ? b.measured.value - a.measured.value : 0)
     || compareAscii(a.fingerprint, b.fingerprint));
+}
+
+export function collectRunLeads(
+  ctx: StaticCheckContext,
+  collected: { sources: DiscoveredSources; runs: HistoryRun[]; jobsByRunAttempt: Map<string, HistoryJob[]> },
+  repoScope?: string,
+): Lead[] {
+  return collectLeads(ctx, collectRunEvidence({ ...collected, workflows: collected.sources.workflows }), repoScope);
 }

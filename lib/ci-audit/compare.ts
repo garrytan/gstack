@@ -294,9 +294,13 @@ function fewerChecks(before: CompareSide, after: CompareSide, noTests: boolean):
   return out;
 }
 
-function missingJobs(before: Side, after: Side): string[] {
-  const always = [...before.jobTimes].filter(([, t]) => t.length === before.side.green).map(([n]) => n);
-  return always.filter((n) => !after.jobTimes.has(n)).map((n) => `job "${n}" ran before but not after`);
+/** A job split into other matrix entries is not gone: the test counts say whether anything was lost. */
+function missingJobs(before: Side, after: Side, noTests: boolean): string[] {
+  const family = (name: string) => name.replace(/ \([^()]*\)$/, '');
+  const families = new Set([...after.jobTimes.keys()].map(family));
+  return [...before.jobTimes]
+    .filter(([name, times]) => times.length === before.side.green && !after.jobTimes.has(name) && (noTests || !families.has(family(name))))
+    .map(([name]) => `job "${name}" ran before but not after`);
 }
 
 export function secondsText(s: number): string {
@@ -347,7 +351,7 @@ export async function runCompare(opts: CompareOptions): Promise<CompareReport> {
   const timing = b.side.green > 0 && a.side.green > 0 ? compareTimings(times(b.side), times(a.side)) : null;
 
   const change = await readCodeChange(transport, repo, workflows[0] ?? '', b.side, a.side);
-  const blockers = [...fewerChecks(b.side, a.side, opts.noTests === true), ...(a.side.green > 0 ? missingJobs(b, a) : []), ...change.blockers];
+  const blockers = [...fewerChecks(b.side, a.side, opts.noTests === true), ...(a.side.green > 0 ? missingJobs(b, a, opts.noTests === true) : []), ...change.blockers];
   if (b.side.runner_labels.join() !== a.side.runner_labels.join()) {
     blockers.push(`the runners differ: ${b.side.runner_labels.join(', ') || 'unknown'} before, ${a.side.runner_labels.join(', ') || 'unknown'} after`);
   }

@@ -1583,6 +1583,7 @@ describe('Suite D: DX, CLI contracts & security hardening', () => {
       config_source: 'none',
       workflows_discovered: 1,
       workflows_parsed: 1,
+      leads: [],
       workflows_failed: [],
       checks: [],
       findings: [] as Finding[],
@@ -2385,7 +2386,7 @@ describe('Suite D: DX, CLI contracts & security hardening', () => {
     // 13. sanitizeReportForPublic neutralizes Markdown links/images inside finding title & evidence
     const pubRep = sanitizeReportForPublic({
       schema_version: 1, mode: 'speed', status: 'findings', coverage: 'exact', rates_as_of: '2026-11-01', generated_at: '2026-11-10T00:00:00Z',
-      repo_root: '/tmp/x', config_source: 'none', workflows_discovered: 1, workflows_parsed: 1, workflows_failed: [],
+      repo_root: '/tmp/x', config_source: 'none', workflows_discovered: 1, workflows_parsed: 1, leads: [], workflows_failed: [],
       checks: [], waived_findings: [], expired_waivers: [], counts: { critical: 0, high: 0, medium: 1, low: 0, info: 0, waived: 0, expired_waivers: 0, unverified: 0 },
       findings: [{ id: 'CI-13', fingerprint: 'CI-13:w:x', severity: 'medium', status: 'open', category: 'shard-skew', title: 'Job [click](https://evil.test) ![img](https://evil.test/a.png)', file: 'w', evidence: 'See [link](https://evil.test)', recommendation: 'Fix' }],
     });
@@ -2767,7 +2768,7 @@ describe('Suite E: root-cause hardening regressions', () => {
     expect(neutralizeMarkdownLinks('see [docs](https://ok.test)')).toBe('see docs (https://ok.test)');
     const rep = sanitizeReportForPublic({
       schema_version: 1, mode: 'static', status: 'pass', coverage: 'static', rates_as_of: '2026-11-01', generated_at: '2026-12-08T00:00:00Z',
-      repo_root: '/tmp/x', config_source: 'none', workflows_discovered: 1, workflows_parsed: 0,
+      repo_root: '/tmp/x', config_source: 'none', workflows_discovered: 1, workflows_parsed: 0, leads: [],
       workflows_failed: [{ file: 'w.yml', error: 'bad [click](https://evil.test)' }],
       checks: [{ id: 'CI-13', status: 'unverified', findings_count: 0, note: 'see ![](https://evil.test/p.png)' }],
       findings: [], waived_findings: [], expired_waivers: [{ fingerprint: 'CI-13:[f](https://evil.test)', reason: '[r](https://evil.test)', expires: '2026-01-01', original_severity: 'medium' }],

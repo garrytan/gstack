@@ -38,9 +38,8 @@ import { runCi03aReuseHitRate, runCi03bCacheChurn } from './checks/ci03-runtime-
 import { runCi04Runtime, runCi05Runtime, runCi06Runtime, runCi07FailedWaste, type OwnerConcurrencyHeadroom } from './checks/ci04-07-runtime-jobs';
 import { runCi09bLiveVms, type LiveVmRecord } from './checks/ci09b-live-vms';
 import { ci14StaticJobKey, extractCi14StaticJobRef } from './checks/ci14-cache-static';
-import { collectRunEvidence } from './checks/lead-support';
 import { computeCounts, findingsTriggerFailOn, isNonBlockingAdvisoryFinding, unwaivedLeads } from './checks/registry';
-import { collectLeads } from './leads';
+import { collectLeads, collectRunLeads } from './leads';
 import { runStaticCheckSuite } from './checks/static-suite';
 import { analyzeRepoSpeed, isWorkflowIgnored } from './speed';
 import { rejectRepoDotSegments } from './speed-collect';
@@ -248,12 +247,7 @@ function evaluateCollectedRepo(
     ...c7Runtime.findings,
     ...speedFindings,
   ];
-  const leads = collectLeads(staticCtx, collectRunEvidence({
-    workflows: collected.sources.workflows,
-    runs: collected.runs,
-    jobsByRunAttempt: collected.jobsByRunAttempt,
-  }), opts.scopeRepoInFp ? collected.repo : undefined);
-  return { checks, findings, leads, speed };
+  return { checks, findings, leads: collectRunLeads(staticCtx, collected, opts.scopeRepoInFp ? collected.repo : undefined), speed };
 }
 
 interface CollectedTargetsBundle {
