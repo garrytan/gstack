@@ -302,6 +302,11 @@ describe('one Captain per project', () => {
     expect(asked.stdout).toContain('WHERE THE CREW STANDS');
   }, 60_000);
 
+  test('the page it is sent to after the last merge has the part it is told to start at', () => {
+    const [, page, part] = crew(['captain']).stdout.match(/read (\S+SKILL\.md) and follow it from its part "([^"]+)"/)!;
+    expect(fs.readFileSync(page!, 'utf8')).toContain(`\n## ${part}\n`);
+  }, 60_000);
+
   test('a worker cannot start workers', () => {
     start('one', 2, 'START HELPERS');
     crew(['wait']);

@@ -33,17 +33,17 @@ Your agent reads the setup recipe from `README.md` and runs the matching install
 
 ## Skill packs (core default and opt-in packs)
 
-Bare `./setup` installs the **core** pack plus the always-enabled `/gstack-upgrade` updater (12 skills total), keeping startup context small and focused: `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `ship` (`/gstack-ship`), `captain`, `benchmark`, `careful`, `freeze`, `unfreeze`, and `gstack-upgrade`.
+Bare `./setup` installs the **core** pack plus the always-enabled `/gstack-upgrade` updater (13 skills total), keeping startup context small and focused: `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `ship` (`/gstack-ship`), `land-and-deploy`, `captain`, `benchmark`, `careful`, `freeze`, `unfreeze`, and `gstack-upgrade`.
 
 Every other skill stays in the repository, listed in [`packs/skill-packs.json`](../packs/skill-packs.json), and is installed only when you opt in:
 
 | Pack | Skills | What it adds |
 |------|--------|--------------|
-| `core` (default) | 11 (+ `gstack-upgrade`) | Core engineering loop: `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `ship`, `captain`, `benchmark`, `careful`, `freeze`, `unfreeze` |
+| `core` (default) | 12 (+ `gstack-upgrade`) | Core engineering loop: `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `ship`, `land-and-deploy`, `captain`, `benchmark`, `careful`, `freeze`, `unfreeze` |
 | `design` | 6 | `design-consultation`, `design-html`, `design-motion`, `design-shotgun`, `design-taste`, `plan-design-review` |
 | `ios` | 6 | `ios-clean`, `ios-design-guidelines`, `ios-design-review`, `ios-fix`, `ios-qa`, `ios-sync` |
 | `browser` | 6 | `browse`, `open-gstack-browser`, `pair-agent`, `scrape`, `setup-browser-cookies`, `skillify` |
-| `release` | 9 | `build-check`, `canary`, `document-release`, `gstack-upgrade` (always enabled), `land-and-deploy`, `landing-report`, `merge-queue`, `modernize`, `setup-deploy` |
+| `release` | 8 | `build-check`, `canary`, `document-release`, `gstack-upgrade` (always enabled), `landing-report`, `merge-queue`, `modernize`, `setup-deploy` |
 | `ops` | 11 | `benchmark-models`, `ci-audit`, `complexity-killer`, `context-restore`, `context-save`, `eval-plan`, `health`, `learn`, `retro`, `runaway-stopper`, `ubicloud` |
 | `dev-tools` | 15 | `claude-code`, `codex`, `deslop-shared-libs`, `devex-review`, `diagram`, `digital-twin`, `document-generate`, `guard`, `make-pdf`, `plan-devex-review`, `plan-tune`, `port`, `spec`, `test-audit`, `write-skill` |
 | `gbrain` | 2 | `setup-gbrain`, `sync-gbrain` |

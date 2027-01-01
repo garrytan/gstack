@@ -10,6 +10,7 @@
     "plan-eng-review",
     "review",
     "ship",
+    "land-and-deploy",
     "captain",
     "benchmark",
     "careful",
@@ -54,14 +55,13 @@
       ]
     },
     "release": {
-      "description": "Deployments, post-ship canary monitoring, release docs, upgrades, and modernization.",
-      "count": 9,
+      "description": "Deploy setup, post-ship canary monitoring, release docs, upgrades, and modernization.",
+      "count": 8,
       "skills": [
         "build-check",
         "canary",
         "document-release",
         "gstack-upgrade",
-        "land-and-deploy",
         "landing-report",
         "merge-queue",
         "modernize",
@@ -363,14 +363,6 @@
       "description": "Regenerate the iOS debug bridge against the latest upstream gstack templates. Use for: resync the ios debug bridge, regenerate ios accessors. (gstack)",
       "path": "ios-sync/SKILL.md",
       "template_path": "ios-sync/SKILL.md.tmpl"
-    },
-    {
-      "name": "land-and-deploy",
-      "dir": "land-and-deploy",
-      "pack": "release",
-      "description": "Merge a pull request once its checks pass, release it, and use what changed on the live site, now and ten minutes later. Use for: merge and deploy. (gstack)",
-      "path": "land-and-deploy/SKILL.md",
-      "template_path": "land-and-deploy/SKILL.md.tmpl"
     },
     {
       "name": "landing-report",
