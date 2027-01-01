@@ -24,6 +24,7 @@ export const DEFAULT_CORE_SKILLS: readonly string[] = [
   "ship",
   "captain",
   "benchmark",
+  "ci-audit",
   "careful",
   "freeze",
   "unfreeze",

@@ -53,7 +53,7 @@ gstack/
 ├── write-skill/     # /write-skill skill (edit ladder, levels, gstack-skill-bill, full diet in references/diet.md)
 ├── test-audit/      # /test-audit skill (tests that prove nothing or repeat another one)
 ├── digital-twin/    # Opt-in headless E2E digital twins + deferred references/ (bin/gstack-e2e-receipt)
-├── ci-audit/        # Opt-in CI & GitHub Actions speed, critical-path, and cost/hygiene audit skill (bin/gstack-ci-audit)
+├── ci-audit/        # CI & GitHub Actions speed, critical-path, and cost/hygiene audit skill (bin/gstack-ci-audit)
 ├── port/            # Opt-in incremental migration & rewrite orchestration skill (bin/gstack-port)
 ├── eval-plan/       # Preregistered paid evals: prereg, arms, $0 dry run, priced pilot (bin/gstack-eval-plan)
 ├── captain/         # /captain (also /crew): one page on running a crew of agents: a daily limit, and each worker lands its own change

@@ -12,6 +12,7 @@
     "ship",
     "captain",
     "benchmark",
+    "ci-audit",
     "careful",
     "freeze",
     "unfreeze"
@@ -69,10 +70,9 @@
     },
     "ops": {
       "description": "Operational telemetry, retros, model benchmarks, context save/restore, and cloud runners.",
-      "count": 11,
+      "count": 10,
       "skills": [
         "benchmark-models",
-        "ci-audit",
         "complexity-killer",
         "context-restore",
         "context-save",
@@ -146,14 +146,6 @@
       "description": "Post-deploy canary monitoring. Use for: monitor after deploy, canary check. (gstack)",
       "path": "canary/SKILL.md",
       "template_path": "canary/SKILL.md.tmpl"
-    },
-    {
-      "name": "ci-audit",
-      "dir": "ci-audit",
-      "pack": "ops",
-      "description": "Find what makes GitHub Actions slow or expensive, and prove whether a change helped. Use for: ci audit, ci speed, why is ci slow, ci cost audit. (gstack)",
-      "path": "ci-audit/SKILL.md",
-      "template_path": "ci-audit/SKILL.md.tmpl"
     },
     {
       "name": "claude-code",

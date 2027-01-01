@@ -5,7 +5,7 @@ Overview of all 63 gstack skills â€” install packs, tiers, and evidence status â
 ## Default install (core) and opt-in packs
 
 Running `./setup` installs the **core** workflow pack plus the always-enabled `/gstack-upgrade` updater by default so your agent's skill catalog stays fast and focused:
-`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/gstack-ship`, `/captain`, `/benchmark`, `/careful`, `/freeze`, `/unfreeze`, and `/gstack-upgrade`.
+`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/gstack-ship`, `/captain`, `/benchmark`, `/ci-audit`, `/careful`, `/freeze`, `/unfreeze`, and `/gstack-upgrade`.
 
 The other skills stay in the repository and are grouped into opt-in packs in [`packs/skill-packs.json`](../packs/skill-packs.json) (with a machine-readable catalog at [`packs/opt-in-manifest.json`](../packs/opt-in-manifest.json)):
 
@@ -81,7 +81,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/context-save`](../context-save/SKILL.md) | untested | **Save State** | Save working context (git state, decisions, remaining work) so any future session can resume. |
 | [`/context-restore`](../context-restore/SKILL.md) | untested | **Restore State** | Resume from a saved context, even across Conductor workspace handoffs. |
 | [`/health`](../health/SKILL.md) | untested | **Code Quality Dashboard** | Runs your type checker, linter, tests and dead-code check, looks at what they leave out, and gives a 0-10 score you can compare over time. |
-| [`/ci-audit`](../ci-audit/SKILL.md) | untested | **CI Speed, Cost & Hygiene Auditor** | Audit GitHub Actions workflows, PR wall-clock critical paths, live runner spend, provider billing CSVs, weekly CI-00 alarms, cache/reuse efficiency, concurrency cancellation, CI history scripts, and ephemeral VMs (static, diff, speed, and run modes) via `bin/gstack-ci-audit`. |
+| [`/ci-audit`](../ci-audit/SKILL.md) | untested | **CI Speed, Cost & Hygiene Auditor** | Find what makes GitHub Actions slow or expensive (critical path, shards, caches, throwaway databases, image builds, runner spend, billing CSVs, weekly alarm) with `bin/gstack-ci-audit`, and compare runs before and after a change: faster, no benefit, or can't tell. Report-only until you ask for a fix. |
 | [`/complexity-killer`](complexity-killer.md) | untested | **Simplification Auditor** | Read-only audit across CI workflows, hooks, rules, and always-loaded instructions ranking safe simplifications by cost, unique harm prevented, safe cut, and rollback via `bin/gstack-complexity-killer`. Opt-in via `./setup --add-include complexity-killer` (or `--pack ops`). |
 | [`/deslop-shared-libs`](#deslop-shared-libs) | untested | **Shared Code Reviewer** | Find worthwhile shared-code extractions in recent work. Recommendations only. |
 | [`/write-skill`](#write-skill) | untested | **Skill Editor** | Write or improve an agent skill without bloat: edit ladder, size per level, skill-to-bin drift check, full diets with a before/after test. |

@@ -4,17 +4,14 @@
 
 ## Install
 
-`/ci-audit` is an opt-in skill in the `ops` pack (leaving default core installs byte-identical):
+`/ci-audit` comes with every install. Installing it adds no workflow, no required check and no hook: it reads and reports when you ask. To turn it off, then back on:
 
 ```bash
-cd ~/.claude/skills/gstack && ./setup --add-include ci-audit
+~/.claude/skills/gstack/bin/gstack-config set disabled_skills ci-audit && ~/.claude/skills/gstack/setup
+~/.claude/skills/gstack/bin/gstack-config set disabled_skills "" && ~/.claude/skills/gstack/setup
 ```
 
-Or install the full `ops` pack:
-
-```bash
-cd ~/.claude/skills/gstack && ./setup --pack ops
-```
+`disabled_skills` is one list: if you turned off other skills too, name all of them.
 
 ## Quickstart (Host-Neutral CLI)
 

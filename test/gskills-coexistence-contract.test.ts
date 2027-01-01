@@ -57,6 +57,7 @@ const EXPECTED_CORE = [
   'ship',
   'captain',
   'benchmark',
+  'ci-audit',
   'careful',
   'freeze',
   'unfreeze',
