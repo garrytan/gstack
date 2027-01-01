@@ -31,9 +31,10 @@
     },
     "ios": {
       "description": "iOS QA, fixes, Apple HIG design audits, and DebugBridge maintenance.",
-      "count": 5,
+      "count": 6,
       "skills": [
         "ios-clean",
+        "ios-design-guidelines",
         "ios-design-review",
         "ios-fix",
         "ios-qa",
@@ -322,6 +323,14 @@
       "description": "Remove the DebugBridge SPM package and all #if DEBUG wiring from an iOS app. Use for: clean the ios debug bridge, remove debugbridge. (gstack)",
       "path": "ios-clean/SKILL.md",
       "template_path": "ios-clean/SKILL.md.tmpl"
+    },
+    {
+      "name": "ios-design-guidelines",
+      "dir": "ios-design-guidelines",
+      "pack": "ios",
+      "description": "Design or build iPhone and iPad screens to Apple's guidelines and patterns from shipping apps. (gstack)",
+      "path": "ios-design-guidelines/SKILL.md",
+      "template_path": "ios-design-guidelines/SKILL.md.tmpl"
     },
     {
       "name": "ios-design-review",
