@@ -63,18 +63,6 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
     expect(ethos).toContain('principle-subtract-before-you-add');
   });
 
-  test('/autoplan carries the plain-prose thesis, subtraction and fewer moving parts on Claude and Codex', () => {
-    for (const { label, text } of [
-      { label: 'template', text: read('autoplan/SKILL.md.tmpl') },
-      { label: 'claude', text: read('autoplan/SKILL.md') },
-      { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
-    ]) {
-      expect(text, label).toContain('open with 3 to 5 plain sentences: the problem, the one idea, the parts added, what can be deleted.');
-      expect(text, label).toContain('Subtract before you add; cut moving parts and speculative hardening, never a requirement, a safety check or a test.');
-      expect(text, label).toContain('For every new moving part, what simpler thing did you reject, and why?');
-    }
-  });
-
   test('factory.md carries portable clear-writing and deterministic-checks rule in clean public prose', () => {
     const factory = read('capy/skill/gstack/factory.md');
     expect(factory).toContain('**Clear writing, fewer moving parts.**');
@@ -83,7 +71,7 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
     expect(factory).toContain('[ETHOS.md: 10. Clear Thinking, Fewer Moving Parts]');
   });
 
-  test('ETHOS and /autoplan make Principle 10 actionable', () => {
+  test('ETHOS makes Principle 10 actionable', () => {
     const FOUNDING_LENS =
       'Think like a founding engineer. What delivers the full user outcome with the least machinery? Challenge assumptions, reuse or remove dependencies, defer unrelated work';
     const FOUR_EXAMPLES = [
@@ -100,8 +88,6 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
       expect(ethosFlat.toLowerCase(), `ETHOS.md missing example: ${ex}`).toContain(ex);
     }
     expect(ethosFlat.toLowerCase()).toContain(DELETION_FIRST);
-
-    expect(read('autoplan/SKILL.md')).toContain('For every new moving part, what simpler thing did you reject, and why?');
   });
 
   test('requirement-preservation contract and negative controls reject naive simplifications that drop requirements, safety, tests, or approvals', () => {

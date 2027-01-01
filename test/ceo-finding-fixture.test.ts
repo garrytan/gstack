@@ -10,7 +10,6 @@ import * as path from 'node:path';
 import { seedCeoFindingProject, seedPlanReviewProject, pickSuppliedCeoPlanStart } from './helpers/ceo-finding-fixture';
 import * as ceoFixture from './helpers/ceo-finding-fixture';
 import { FORCING_SPLIT_OVERFLOW_CEO } from './fixtures/forcing-finding-seeds';
-import { DESIGN_DOC_DISCOVERY_BLOCK } from '../scripts/resolvers/design-doc-discovery';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
@@ -298,7 +297,7 @@ describe('F2: design-doc discovery prefers docs/designs over a root DESIGN.md (#
       const cwd = path.join(root, 'project');
       const home = path.join(root, 'home');
       fs.mkdirSync(cwd); fs.mkdirSync(home);
-      // The block runs the installed bin/gstack-design-doc-find.
+      // Runs the installed bin/gstack-design-doc-find.
       const installed = path.join(home, '.claude/skills/gstack/bin');
       fs.mkdirSync(installed, { recursive: true });
       for (const bin of ['gstack-design-doc-find', 'gstack-paths', 'gstack-state-root.sh']) {
@@ -312,7 +311,7 @@ describe('F2: design-doc discovery prefers docs/designs over a root DESIGN.md (#
       }
       // The design system is the newest file, so mtime alone would pick it.
       if (files['DESIGN.md']) fs.utimesSync(path.join(cwd, 'DESIGN.md'), new Date(), new Date(Date.now() + 60_000));
-      return execFileSync('bash', ['-c', `SLUG=fixture; BRANCH=main; ${DESIGN_DOC_DISCOVERY_BLOCK}`], {
+      return execFileSync(path.join(installed, 'gstack-design-doc-find'), ['fixture', 'main'], {
         cwd, env: { PATH: process.env.PATH!, HOME: home }, encoding: 'utf8', timeout: 10_000,
       }).replace(fs.realpathSync(cwd), '<repo>').replace(cwd, '<repo>');
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
@@ -320,11 +319,11 @@ describe('F2: design-doc discovery prefers docs/designs over a root DESIGN.md (#
 
   test('a feature doc in docs/designs/ wins over a newer root DESIGN.md', () => {
     expect(discover({ 'DESIGN.md': '# Design system\ncolors: {}\n', 'docs/designs/pricing.md': '# Pricing design\n' }))
-      .toBe('Design doc found: <repo>/docs/designs/pricing.md\n');
+      .toBe('<repo>/docs/designs/pricing.md\n');
   });
 
   test('a root DESIGN.md alone is a design system, not a design doc', () => {
-    expect(discover({ 'DESIGN.md': '# Design system\n' })).toBe('No design doc found\n');
+    expect(discover({ 'DESIGN.md': '# Design system\n' })).toBe('');
   });
 });
 
@@ -338,11 +337,10 @@ describe('CEO finding fixture establishes scope before launch', () => {
       const plan = '# Export saved settings\nReview the CSV formatter before implementation.\n';
       const design = '# Settings export design\n\n## Problem\nOperators need saved settings in a spreadsheet for offline comparison.\n\n## Approach\nReuse the settings API and escape commas, quotes, and newlines in a CSV formatter.\n';
       seedCeoFindingProject(cwd, plan, design);
-      const block = DESIGN_DOC_DISCOVERY_BLOCK.replaceAll('~/.claude/skills/gstack/bin/', `${path.resolve(import.meta.dir, '..')}/bin/`);
-      const output = execFileSync('bash', ['-c', `SLUG=fixture; BRANCH=main; ${block}`], {
+      const output = execFileSync(path.resolve(import.meta.dir, '..', 'bin', 'gstack-design-doc-find'), ['fixture', 'main'], {
         cwd, env: { PATH: process.env.PATH!, HOME: home }, encoding: 'utf8', timeout: 10_000,
       });
-      expect(output).toBe(`Design doc found: ${path.join(cwd, 'docs', 'designs', 'feature-design.md')}\n`);
+      expect(output).toBe(`${path.join(cwd, 'docs', 'designs', 'feature-design.md')}\n`);
       expect(execFileSync('git', ['show', 'HEAD:docs/designs/feature-design.md'], { cwd, encoding: 'utf8', timeout: 30_000 })).toBe(design);
       expect(execFileSync('git', ['show', 'HEAD:review-input.md'], { cwd, encoding: 'utf8', timeout: 30_000 })).toBe(plan);
       expect(execFileSync('git', ['status', '--porcelain'], { cwd, encoding: 'utf8', timeout: 30_000 })).toBe('');

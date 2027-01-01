@@ -4439,5 +4439,5 @@ matching section in the crew guide.
 
 <a id="wtree-unavailable"></a>[`wtree-unavailable`](../crew/docs/troubleshooting.md#wtree-unavailable)
 
-<a id="autoplan-internal"></a>[`autoplan-internal`](../crew/docs/troubleshooting.md#autoplan-internal) · <a id="crossfire-coverage-degraded"></a>[`crossfire-coverage-degraded`](../crew/docs/troubleshooting.md#crossfire-coverage-degraded) · <a id="crossfire-flag-invalid"></a>[`crossfire-flag-invalid`](../crew/docs/troubleshooting.md#crossfire-flag-invalid) · <a id="prior-art-check-failed"></a>[`prior-art-check-failed`](../crew/docs/troubleshooting.md#prior-art-check-failed)
+<a id="autoplan-internal"></a>[`autoplan-internal`](../crew/docs/troubleshooting.md#autoplan-internal) · <a id="plan-missing"></a>[`plan-missing`](../crew/docs/troubleshooting.md#plan-missing) · <a id="crossfire-coverage-degraded"></a>[`crossfire-coverage-degraded`](../crew/docs/troubleshooting.md#crossfire-coverage-degraded) · <a id="crossfire-flag-invalid"></a>[`crossfire-flag-invalid`](../crew/docs/troubleshooting.md#crossfire-flag-invalid) · <a id="prior-art-check-failed"></a>[`prior-art-check-failed`](../crew/docs/troubleshooting.md#prior-art-check-failed)
 <!-- gstack:moved-crew-anchors:end -->

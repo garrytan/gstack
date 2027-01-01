@@ -223,7 +223,7 @@ describe('SKILL.md size budget regression (gate, free)', () => {
     // Keep a tight 85% floor against their lean-preamble startup bytes so accidental body
     // strips are still caught on every one of these skills.
     const LEAN_PREAMBLE_FLOOR_BYTES: Record<string, number> = {
-      'autoplan': 9_800, // One pass and one approval step; the review phases are gone (measured startup 11.5 KB)
+      'autoplan': 5_900, // Think, write, one read, one question (measured startup 7.0 KB)
       'benchmark-models': 9_100,
       'canary': 23_400,
       'context-save': 4_200, // Minimal housekeeping tier (preamble-tier: 0, no shared preamble; measured startup 5,037 B)

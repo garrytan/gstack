@@ -1772,6 +1772,14 @@ and `### What's still uncertain`. The error names the one that is missing. Nothi
 valid answer for the last two
 ([what reads the plan](../../docs/unattended.md#what-reads-the-plan)).
 
+<a id="plan-missing"></a>
+### `PLAN_MISSING`
+
+**Meaning.** `gstack-autoplan read` was asked to have a plan read that isn't in its file yet: the file
+doesn't exist or is empty. Nothing was sent to a model.
+
+**Fix.** Write the whole plan to that file, then run the same command again.
+
 <a id="plan-sections-invalid"></a>
 ### `PLAN_SECTIONS_INVALID`
 

@@ -37,6 +37,14 @@ function fixture() {
   return { dir, home, repo, baseEnv, write, run, find };
 }
 
+const START = path.join(ROOT, 'bin/gstack-skill-start');
+const start = (f: ReturnType<typeof fixture>, skill: string, env: Record<string, string> = {}) => {
+  const gh = env.GSTACK_HOME ?? path.join(f.home, '.gstack');
+  fs.mkdirSync(gh, { recursive: true });
+  fs.writeFileSync(path.join(gh, 'config.yaml'), 'update_check: false\n');
+  return execFileSync(START, ['--skill', skill], { cwd: f.repo, env: { ...f.baseEnv, GSTACK_LEASE_DIR: path.join(f.dir, 'leases'), GSTACK_PROJECT_SLUG: 'proj', GSTACK_HOME: gh, ...env }, encoding: 'utf8', timeout: 30_000 });
+};
+
 describe('gstack-design-doc-find', () => {
   test('default root is ~/.gstack and prints nothing when no doc exists', () => {
     const f = fixture();
@@ -89,33 +97,14 @@ describe('gstack-design-doc-find', () => {
   });
 });
 
-describe('rendered Design Doc Check block', () => {
-  const rendered = fs.readFileSync(path.join(ROOT, 'autoplan/SKILL.md'), 'utf8');
-  const block = rendered.slice(rendered.indexOf('DESIGN=$(~/.claude/skills/gstack/bin/gstack-design-doc-find'))
-    .split('\n').slice(0, 2).join('\n');
-
-  test('the generated skill renders one helper invocation', () => {
-    expect(block).toContain('gstack-design-doc-find "$SLUG" "$BRANCH"');
-    expect(block).toContain('echo "Design doc found: $DESIGN"');
-    expect(block).toContain('echo "No design doc found"');
-  });
-
-  test('finds an office-hours doc under a custom GSTACK_HOME and keeps the default-root result', () => {
+describe('what /autoplan starts from', () => {
+  test('its start names an office-hours doc, also under a custom GSTACK_HOME; with none, and for other skills, it says nothing', () => {
     const f = fixture();
-    const installed = path.join(f.home, '.claude/skills/gstack/bin');
-    fs.mkdirSync(installed, { recursive: true });
-    for (const bin of ['gstack-design-doc-find', 'gstack-paths', 'gstack-state-root.sh']) {
-      fs.copyFileSync(path.join(ROOT, 'bin', bin), path.join(installed, bin));
-      fs.chmodSync(path.join(installed, bin), 0o755);
-    }
-    const run = (env: Record<string, string>) => execFileSync('bash', ['-c', `SLUG=proj; BRANCH=main; ${block}`],
-      { cwd: f.repo, env: { PATH: process.env.PATH!, HOME: f.home, GIT_CEILING_DIRECTORIES: f.dir, ...env }, encoding: 'utf8', timeout: 10_000 }).trim();
+    expect(start(f, 'autoplan')).not.toContain('DESIGN_DOC');
     const custom = path.join(f.dir, 'custom-state');
     const doc = f.write(path.join(custom, 'projects/proj/garry-main-design-20261003-120000.md'), 60);
-    expect(run({ GSTACK_HOME: custom })).toBe(`Design doc found: ${doc}`);
-    expect(run({})).toBe('No design doc found');
-    const legacy = f.write(path.join(f.home, '.gstack/projects/proj/garry-main-design-20261001-120000.md'), 60);
-    expect(run({})).toBe(`Design doc found: ${legacy}`);
+    expect(start(f, 'autoplan', { GSTACK_HOME: custom }).split('\n')).toContain(`DESIGN_DOC: ${doc}`);
+    expect(start(f, 'review', { GSTACK_HOME: custom })).not.toContain('DESIGN_DOC');
   });
   test('decision memos are never returned as design docs (GST-3024)', () => {
     const f = fixture();
@@ -537,7 +526,7 @@ describe('exact Branch: metadata ranking and approved-first discovery', () => {
     expect(r.stderr).toContain('usage:');
   });
 
-  test('direct /plan-*-review discovery and /office-hours agree on raw slash branch and approved-first selection', () => {
+  test('/autoplan and /office-hours agree on raw slash branch and approved-first selection', () => {
     const f = fixture();
     const installed = path.join(f.home, '.claude/skills/gstack/bin');
     fs.mkdirSync(installed, { recursive: true });
@@ -582,38 +571,14 @@ describe('exact Branch: metadata ranking and approved-first discovery', () => {
       '# Design: Dash Cart Approved\n\nBranch: feature-cart\nStatus: APPROVED\n',
     );
 
-    const renderedSkills = [
-      'autoplan/SKILL.md',
-    ];
-    for (const rel of renderedSkills) {
-      const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
-      const start = text.indexOf('DESIGN=$(~/.claude/skills/gstack/bin/gstack-design-doc-find');
-      expect(start, rel).toBeGreaterThan(-1);
-      const discoveryBlock = text.slice(start).split('\n').slice(0, 2).join('\n');
-      expect(discoveryBlock, rel).toContain('gstack-design-doc-find "$SLUG" "$BRANCH"');
-
-      const res = spawnSync(
-        'bash',
-        ['-c', `SLUG=proj; BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH); ${discoveryBlock}`],
-        { cwd: f.repo, env: f.baseEnv, encoding: 'utf8', timeout: 10_000 },
-      );
-      expect(res.status, `${rel}: ${res.stderr}`).toBe(0);
-      expect(res.stdout.trim(), rel).toBe(`Design doc found: ${approvedSlash}`);
-      expect(res.stderr.trim(), rel).toContain(newerDraftSlash);
-      expect(res.stderr.trim(), rel).toContain('--include-drafts');
-    }
+    const slash = start(f, 'autoplan');
+    expect(slash.split('\n')).toContain(`DESIGN_DOC: ${approvedSlash}`);
+    expect(slash).toContain(`Newer draft design doc exists (${newerDraftSlash})`);
 
     // Switching to feature-cart finds the dash doc instead of the slash doc.
     execFileSync('git', ['checkout', '-q', '-b', 'feature-cart'], { cwd: f.repo, timeout: 10_000 });
-    const ceoText = fs.readFileSync(path.join(ROOT, 'autoplan/SKILL.md'), 'utf8');
-    const block = ceoText.slice(ceoText.indexOf('DESIGN=$(~/.claude/skills/gstack/bin/gstack-design-doc-find')).split('\n').slice(0, 2).join('\n');
-    const dashRes = spawnSync(
-      'bash',
-      ['-c', `SLUG=proj; BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH); ${block}`],
-      { cwd: f.repo, env: f.baseEnv, encoding: 'utf8', timeout: 10_000 },
-    );
-    expect(dashRes.status, dashRes.stderr).toBe(0);
-    expect(dashRes.stdout.trim()).toBe(`Design doc found: ${path.join(f.home, '.gstack/projects/proj/user-feature-cart-design-20261203-100000.md')}`);
-    expect(dashRes.stderr.trim()).toBe('');
+    const dash = start(f, 'autoplan');
+    expect(dash.split('\n')).toContain(`DESIGN_DOC: ${path.join(f.home, '.gstack/projects/proj/user-feature-cart-design-20261203-100000.md')}`);
+    expect(dash).not.toContain('Newer draft');
   });
 });

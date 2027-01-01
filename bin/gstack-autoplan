@@ -48,7 +48,7 @@ import { capyRelayLine } from '../lib/captain-brief';
 import { exportPublic } from '../lib/autoplan-public';
 import { migrateRun } from '../lib/autoplan-migrate';
 import { reviseRun, ruleUnreviewed } from '../lib/autoplan-revise';
-import { crossfireFamilyConflict, extractOriginalGoal, isOffline, normalizeSeatId, parseAmbitionLevel, parseCrossfireMode, planCrossfire } from '../lib/autoplan-crossfire';
+import { crossfireFamilyConflict, extractOriginalGoal, isOffline, normalizeSeatId, planCrossfire } from '../lib/autoplan-crossfire';
 import { formatClassifyPayload, formatPriorArtLine } from '../lib/autoplan-prior-art';
 import { preparePriorArtCommand, researchNeed, runPriorArtCommand } from '../lib/autoplan-prior-art-cli';
 import { readScopeMarker } from '../lib/autoplan-scope';
@@ -56,6 +56,8 @@ import { outsideConsent } from '../lib/outside-consent';
 import { captureDraft, FIX_LINES, KINDS } from '../lib/autoplan-draft';
 import { asksForReviewers, checkTrackedOnly, noReader, pointLines, readerLine } from '../lib/autoplan-direct';
 import { READ_MAX_TOKENS, READ_TIMEOUT_MS, chooseReader, readerRunner } from '../lib/autoplan-reader';
+import { readPlan } from '../lib/autoplan-read';
+import { parseCrossfireArgs } from '../lib/autoplan-crossfire-args';
 import { pendingAmendments, seatState, seatsOf, type RunState, type Voice } from '../lib/autoplan-state';
 import { FILES, RunError, currentPhase, fitReservation, initRun, markOutside, markSeatOutcome, markSent, nextStep, readState, resumeRun, retireAttempt, statusLines, submitResult, withRunLock, writeState, type NextOptions } from '../lib/autoplan-run';
 import { scaffold, wrapBare } from '../lib/autoplan-plan-text';
@@ -73,6 +75,10 @@ import { exportShadow, renderShadowExport } from '../lib/autoplan-shadow-reader'
 const HELP = `gstack-autoplan — unattended /autoplan: next/submit loop, answer, resume (docs/unattended.md)
 DRIVER: ${driverFile()}
 
+  read    --plan <file> --native-model <id> [--base <ref>] [--tracked-only]
+          what /autoplan runs in a session with a person: one top model from another company than --native-model (the model that wrote the plan)
+          reads the finished plan, and its draft code when the branch has any, once. Prints its points, or why nobody read it. Refuses a plan
+          file that is missing or empty (PLAN_MISSING)
   next    --kind fix   a bug fix needs no plan: prints AUTOPLAN: not needed and status=skipped, writes nothing (no --out or --plan);
           the PR still needs the bug's proof (a repro on current main or a failing test written first)
   next    --out <dir> [--plan <file>] [--native-model <id>] [--kind feature|--full] [--base <ref>] [--tracked-only] [--plan-heading <text>] [--scaffold] [--ui|--no-ui] [--developer-tool] [--agent-primary] [--no-dx] [--docs-only] [--first-version] [--ceo-only]
@@ -166,6 +172,7 @@ const KNOWN_FLAGS: Record<string, ReadonlySet<string>> = {
   run: new Set(['--out', '--plan', '--kind', '--full', '--base', '--plan-heading', '--scaffold', '--ui', '--no-ui', '--developer-tool', '--agent-primary', '--no-dx', '--docs-only', '--first-version', '--ceo-only', '--tracked-only', '--no-outside', '--light', '--spend-cap', '--max-rounds', '--estimate-usd', '--deadline', '--redispatch', '--no-carry-forward', '--carry-check-cap', '--ambition', '--crossfire', '--native-model', '--outside-model', '--seat2-model', '--runner', '--native-runner', '--max-tokens', '--json']),
   answer: new Set(['--out', '--gate-rev', '--reply', '--by', '--owner-reply', '--owner-reply-file', '--words-by', '--rec-hash', '--json']),
   recommend: new Set(['--out', '--gate-rev', '--item', '--option', '--basis', '--by', '--json']),
+  read: new Set(['--plan', '--native-model', '--base', '--tracked-only']),
   resume: new Set(['--out', '--from', '--json']),
   status: new Set(['--out', '--json']),
   export: new Set(['--out', '--public', '--json']),
@@ -304,20 +311,6 @@ function checkpointQuietly(out: string): void {
 function emit(json: boolean, lines: string[], payload: Record<string, unknown>): void {
   if (json) process.stdout.write(JSON.stringify(payload) + '\n');
   else process.stdout.write(lines.join('\n') + '\n');
-}
-
-function parseCrossfireArgs(rest: string[]): { ambition?: ReturnType<typeof parseAmbitionLevel> & string; crossfire?: ReturnType<typeof parseCrossfireMode> & string; crossfireExplicit: boolean; error?: string } {
-  const hasAmb = rest.includes('--ambition');
-  const rawAmb = flag(rest, '--ambition');
-  if (hasAmb && (rawAmb === undefined || rawAmb.startsWith('--'))) return { crossfireExplicit: false, error: '--ambition needs narrow|standard|ambitious' };
-  const ambition = rawAmb !== undefined ? parseAmbitionLevel(rawAmb) : undefined;
-  if (rawAmb !== undefined && !ambition) return { crossfireExplicit: false, error: `--ambition must be narrow|standard|ambitious (got ${JSON.stringify(rawAmb)})` };
-  const hasCf = rest.includes('--crossfire');
-  const rawCf = flag(rest, '--crossfire');
-  if (hasCf && (rawCf === undefined || rawCf.startsWith('--'))) return { crossfireExplicit: false, error: '--crossfire needs auto|1|2|3|off' };
-  const crossfire = rawCf !== undefined ? parseCrossfireMode(rawCf) : undefined;
-  if (rawCf !== undefined && !crossfire) return { crossfireExplicit: false, error: `--crossfire must be auto|1|2|3|off (got ${JSON.stringify(rawCf)})` };
-  return { ...(ambition ? { ambition } : {}), ...(crossfire ? { crossfire } : {}), crossfireExplicit: rawCf !== undefined };
 }
 
 function doClassify(rest: string[], json: boolean): number {
@@ -673,6 +666,12 @@ async function main(argv: string[]): Promise<number> {
       if (e instanceof RunError) { process.stderr.write(resultLine(`gstack-autoplan ${cmd}`, e.code, e.detail) + '\n'); return e.exit; }
       process.stderr.write(resultLine(`gstack-autoplan ${cmd}`, 'AUTOPLAN_INTERNAL', e instanceof Error ? e.message : String(e)) + '\n'); return EXIT.fail;
     }
+  }
+  if (cmd === 'read') {
+    const plan = flag(rest, '--plan'), author = flag(rest, '--native-model');
+    if (!plan || !author) return usage('read needs --plan <file> and --native-model <the model that wrote the plan>');
+    try { process.stdout.write((await readPlan({ plan, author, base: flag(rest, '--base'), trackedOnly: rest.includes('--tracked-only'), cwd: process.cwd() })).join('\n') + '\n'); return EXIT.ok; }
+    catch (e: any) { if (!(e instanceof RunError)) throw e; process.stderr.write(resultLine('gstack-autoplan read', e.code, e.detail) + '\n'); return e.exit; }
   }
   if (cmd === 'checkpoints') {
     const from = flag(rest, '--from');

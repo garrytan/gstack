@@ -13,6 +13,11 @@ export const PLAN_RESULT_CODES = {
     summary: "the plan does not say what the owner must see before approving: Alternatives, Trade-offs, What can't be undone, What's still uncertain",
     fix: 'write the section the error names in the plan, then run the same command again',
   },
+  PLAN_MISSING: {
+    anchor: 'plan-missing', doc: 'crew/docs/troubleshooting.md',
+    summary: 'there is no plan to read: the file does not exist or is empty, so nothing was sent',
+    fix: 'write the whole plan to that file, then run the same command again',
+  },
   TASKS_SUPERSEDE_REFUSED: {
     anchor: 'tasks-supersede-refused', doc: 'crew/docs/troubleshooting.md',
     summary: 'gstack-tasks refused a task list that did not validate (a supersede --keep, or the rows file add reads), so no list was moved or written',

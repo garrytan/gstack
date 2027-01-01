@@ -93,7 +93,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<approach-file-name>': { grammar: ID, what: 'basename of the mktemp approach file printed by the free-text block' },
   '<bot-dir>': { grammar: PATH, what: 'REVIEW_BOTS_DIR printed by gstack-review-bots fetch' },
   '<ACTIVE_PLAN>': { grammar: QUOTED, what: 'plan path', quoted: true },
-  '<RUN>': { grammar: QUOTED, what: 'autoplan run directory printed by its first command', quoted: true },
   '<YOUR_MODEL>': { grammar: QUOTED, what: 'model id of the agent that wrote the plan', quoted: true },
   '<prepared-prompt-file>': { grammar: QUOTED, what: 'prompt file path printed by the prepare step', quoted: true },
   '<the FILE path printed above>': { grammar: QUOTED, what: 'file path printed by the previous block', quoted: true },

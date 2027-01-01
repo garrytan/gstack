@@ -464,6 +464,13 @@ else
   GSTACK_PLAN_MODE="inactive"
 fi
 echo "GSTACK_PLAN_MODE: $GSTACK_PLAN_MODE"
+# /autoplan starts from the design doc /office-hours or a design skill left for this branch, when there is one.
+if [ "$SKILL_NAME" = "autoplan" ] && [ -n "${SLUG:-}" ]; then
+  {
+    _DESIGN_DOC=$("$_BIN/gstack-design-doc-find" "$SLUG" "$_BRANCH" 2>&3 || true)
+    [ -z "$_DESIGN_DOC" ] || echo "DESIGN_DOC: $_DESIGN_DOC"
+  } 3>&1 | _sanitize || true
+fi
 # Keyed on the resolved kind, not raw OPENCLAW_SESSION (#2733): the explicit
 # GSTACK_SESSION_KIND=spawned override must light this up too.
 [ "$_SESSION_KIND" = "spawned" ] && echo "SPAWNED_SESSION: true" || true

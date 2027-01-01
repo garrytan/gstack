@@ -36,7 +36,6 @@ import { codexSelect } from './constants';
 import { generateThirdPartyActions } from './third-party-actions';
 import { ASIDE_LOCAL_HOST_RULE, generateAsideSetup, generateAsideCookbook, generateAsideResearch, generateUntrustedContentWarning, asideExecPrelude, asideResearchSend } from './aside';
 import { generateCommandReference, generateSnapshotFlags, generateBrowseSetup, generateBrowseFallback } from './browse';
-import { generateDesignDocDiscovery } from './design-doc-discovery';
 import { generateCoordinatorContract, generateSpecWorker } from './coordinator-contract';
 import { generateAutoplanDisclosures, generateAutoplanDriverCodes, generateAutoplanDriverCommands, generateAutoplanDriverFiles, generateAutoplanDriverGate, generateAutoplanDriverPhases, generateAutoplanDriverResultFormat, generateAutoplanUnattendedGate, generateAutoplanUnattendedVoice } from './autoplan-driver';
 import { generateVoiceTriggerRouting } from './voice-triggers';
@@ -44,6 +43,7 @@ import { generateTranscriptDiscovery, generateTranscriptSources } from './transc
 import { generateContractDoneMeans } from './contract-done-means';
 import { generateShortReview } from './short-review';
 import { generateRightThing } from './right-thing';
+import { generatePlanThinking } from './plan-thinking';
 import { USER_TEXT_RULE } from '../../lib/user-text-rule';
 
 export const RESOLVERS: Record<string, ResolverFn> = {
@@ -55,6 +55,7 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   OUTSIDE_PROVIDER: (ctx) => outsideVoiceFor(ctx).id,
   HOST_ID: (ctx) => ctx.host,
   RIGHT_THING: generateRightThing,
+  PLAN_THINKING: generatePlanThinking,
   USER_TEXT_RULE: () => USER_TEXT_RULE,
   NEWEST_MODEL: (_ctx, args) => {
     const entry = MODEL_FAMILIES.find(f => f.family === args?.[0]);
@@ -73,7 +74,6 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   CLAUDE_MODEL_FLAG: generateClaudeModelFlag,
   FREE_TEXT_FILE: generateFreeTextFile,
   THIRD_PARTY_ACTIONS: generateThirdPartyActions,
-  DESIGN_DOC_DISCOVERY: generateDesignDocDiscovery,
   UNTRUSTED_CONTENT_WARNING: generateUntrustedContentWarning,
   COMMAND_REFERENCE: generateCommandReference,
   SNAPSHOT_FLAGS: generateSnapshotFlags,

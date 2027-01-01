@@ -497,7 +497,6 @@ describe('Phase 0.25 prior-art grounding (prospective live proofs)', () => {
     expect(exclBytes).toBeLessThanOrEqual(7_998);
 
     const driver = fs.readFileSync(path.join(ROOT, 'autoplan', 'DRIVER.md'), 'utf8');
-    expect(skill).toContain('Read "Research first" in');
     expect(driver).toContain('## Research first');
     expect(driver).toContain(
       'Invariance check: would another pass flip a disposition, license constraint or architectural fork? <yes|no>, because <why>.',

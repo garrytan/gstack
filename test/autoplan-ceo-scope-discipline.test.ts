@@ -18,6 +18,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { RESULT_FORMAT, writePrompts } from '../lib/autoplan-prompts';
 import { parseReply, type GateList } from '../lib/gate-list';
+import { generatePlanThinking } from '../scripts/resolvers/plan-thinking';
 import { generateRightThing } from '../scripts/resolvers/right-thing';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { autoplan, env as runnerEnv, readRun, resultOf } from './helpers/autoplan-run-fixture';
@@ -44,8 +45,6 @@ afterAll(() => {
   if (renderedCodexDir) fs.rmSync(renderedCodexDir, { recursive: true, force: true });
 });
 
-const BIGGER_OUTCOME = 'Think years ahead: what outcome would matter 10x more to this person, and what would it take? Put the best one under `## Big decisions` as `Bigger outcome (recommended off): <what, what it takes>`, or say none is worth it.';
-
 function variants(tmplRel: string, claudeRel: string, codexRel: string) {
   return [
     { label: 'template', text: flat(read(tmplRel)) },
@@ -67,34 +66,9 @@ function variants(tmplRel: string, claudeRel: string, codexRel: string) {
 //   seam=real template + gen-skill-docs outputs; no_claim=live LLM compliance (covered by
 //   paired behavioral evaluations)
 describe('role-separated scope discipline in /autoplan and /plan-ceo-review', () => {
-  test('autoplan/SKILL.md keeps the whole request, subtracts moving parts, and leaves optional extras off by default', () => {
-    for (const { label, text } of variants(
-      'autoplan/SKILL.md.tmpl',
-      'autoplan/SKILL.md',
-      '.agents/skills/gstack-autoplan/SKILL.md',
-    )) {
-      expect(text, label).toContain('Do everything the request asks for, tests included. Subtract before you add; cut moving parts and speculative hardening, never a requirement, a safety check or a test.');
-      expect(text, label).toContain('Optional extras and TODOS.md additions go in the plan as choices, recommended off.');
-      expect(text, label).toContain(BIGGER_OUTCOME);
-      expect(text, label).toContain('a change of direction is their choice: ask it, never take it.');
-    }
-
-  });
-
-  // Value: protects=the unattended default run looks for the bigger outcome every time, as the skill does; fails_when=DRIVER.md goes back to asking only for the smallest version, or the two texts drift apart
-  test('autoplan/DRIVER.md default run looks for the bigger outcome, then plans the smallest version', () => {
-    for (const label of ['autoplan/DRIVER.md.tmpl', 'autoplan/DRIVER.md']) {
-      const text = flat(read(label));
-      const run = text.slice(text.indexOf('## The default run'), text.indexOf('## When a person asks for reviewers'));
-      expect(run, label).toContain(BIGGER_OUTCOME);
-      expect(run, label).toContain('Then plan the smallest version that does everything they asked for.');
-    }
-  });
-
-  test('all three pages carry the same questions about the right thing to build', () => {
-    for (const rel of ['plan-ceo-review/SKILL.md', 'autoplan/SKILL.md', 'autoplan/DRIVER.md']) {
-      expect(flat(read(rel)), rel).toContain(flat(generateRightThing()));
-    }
+  test('/autoplan and its unattended driver think a request through with the same words; /plan-ceo-review keeps its own', () => {
+    for (const rel of ['autoplan/SKILL.md', 'autoplan/DRIVER.md']) expect(flat(read(rel)), rel).toContain(flat(generatePlanThinking()));
+    expect(flat(read('plan-ceo-review/SKILL.md'))).toContain(flat(generateRightThing()));
   });
 
   test('plan-ceo-review offers a bigger version only when asked, with no quotas, padding or automatic TODOS.md writes', () => {
@@ -110,14 +84,6 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
   });
 
   test('verified working capabilities treat zero source edits as a complete outcome while preserving required repairs across /autoplan', () => {
-    for (const { label, text } of variants(
-      'autoplan/SKILL.md.tmpl',
-      'autoplan/SKILL.md',
-      '.agents/skills/gstack-autoplan/SKILL.md',
-    )) {
-      expect(text, label).toContain('If the code already does what was asked and its tests pass, "change nothing" is a complete plan. If a check shows a real bug, plan the root fix and its test.');
-    }
-
     // Unattended gstack-autoplan reviewer prompts (via RESULT_FORMAT, writePrompts, and autoplan/DRIVER.md)
     const resultFmt = flat(RESULT_FORMAT('eng', 'abc', '/tmp/r.md'));
     expect(resultFmt, 'RESULT_FORMAT must keep optional hardening out of gstack-findings fence on verified no-ops').toMatch(

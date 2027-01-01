@@ -1,12 +1,12 @@
 ---
 name: autoplan
-preamble-tier: 3
+preamble-tier: 2
 version: 2.0.0
 description: |
-  One plan, one approval, before coding a feature: CEO, design, eng and DX in one pass, then one read by another model.
+  One plan, one approval, before coding a feature: thought through once, then read once by another company's top model.
   Use when asked to "autoplan", "review plan", "auto review", or "make the decisions for me"
   (for PR code diffs, use /review). (gstack)
-codex_default_prompt: "Use $autoplan to think this feature through once as CEO, engineer, designer and DX lead, write one plan with its alternatives, trade-offs, what can't be undone and what's still uncertain, have one top model from another family read it once, and stop at a single approval step."
+codex_default_prompt: "Use $autoplan to think this feature through, write one plan, have one top model from another company read it once, and stop at a single approval step."
 voice-triggers:
   - "auto plan"
   - "automatic review"
@@ -29,84 +29,30 @@ allowed-tools:
 
 # /autoplan: one plan, one approval
 
-Turn a request, design doc or draft plan into one plan the owner can approve. Nothing is built before the owner answers.
+Write one plan for what they asked, have another company's model read it once, and ask the owner once. Build nothing before they answer.
 
-## Which run this is
+`SESSION_KIND: unattended`, or they asked for more reviewers (`--full`, `--ceo-only`, `--crossfire 1|2|3`)? Follow `~/.claude/skills/gstack/autoplan/DRIVER.md` instead of this page.
 
-- **A bug fix:** run `~/.claude/skills/gstack/bin/gstack-autoplan next --kind fix`, then fix it, starting with a failing test.
-- **A person asked for more reviewers** (`--full`, `--ceo-only`, `--crossfire 1|2|3`): follow "When a person asks for more reviewers" in `~/.claude/skills/gstack/autoplan/DRIVER.md`. For one kind, use its skill, like `/plan-eng-review`.
-- **`SESSION_KIND: unattended`:** follow "The default run" in that file.
-- **Anything else:** the steps below. Ask nothing on the way; put each choice in the plan with your pick. Stop early only for a fact the owner alone has.
+## 1. Think it through
 
-## 1. Read
+Ask nothing on the way: a choice goes in the plan with your pick. `DESIGN_DOC:` above is an earlier design; start from it if it is about this.
 
-Read the request, any plan file, CLAUDE.md or AGENTS.md, TODOS.md and the code the plan touches. For a new feature, integration or risky change, Read "Research first" in `DRIVER.md`. If a design doc exists, start from it:
+{{PLAN_THINKING}}
 
-```bash
-SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG); BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH)
-{{DESIGN_DOC_DISCOVERY}}
-```
+## 2. Write the plan
 
-## 2. Think it through once
+To its file, whole, before anyone reads it: the file plan mode or the owner named, else where this repo keeps plans, else `docs/designs/<name>.md`. Their request word for word first. Then, in plain words: what changes for people, each choice with your pick and what the other one costs, the steps with their files and tests, what can't be undone if the plan is wrong, and what you couldn't find out.
 
-One pass, by you, no subagent. {{RIGHT_THING}}
+## 3. One read by another model
 
-Put any difference from the request first under `## Big decisions`: a change of direction is their choice: ask it, never take it. Recommend a restriction, or doing less than was asked, only with the concrete harm beside it (data loss, exposed secrets or private data, wider access, spend, an outside effect). Vague caution is not a harm.
-
-**Then plan the smallest version.** Do everything the request asks for, tests included. Subtract before you add; cut moving parts and speculative hardening, never a requirement, a safety check or a test. For every new moving part, what simpler thing did you reject, and why? For any LLM step, what would plain code get? Say what people see first, empty or loading; does each error say what broke and how to fix it? If the code already does what was asked and its tests pass, "change nothing" is a complete plan. If a check shows a real bug, plan the root fix and its test.
-
-Think years ahead: what outcome would matter 10x more to this person, and what would it take? Put the best one under `## Big decisions` as `Bigger outcome (recommended off): <what, what it takes>`, or say none is worth it. Optional extras and TODOS.md additions go in the plan as choices, recommended off.
-
-## 3. Write the plan
-
-Write it to `<ACTIVE_PLAN>`: the file plan mode gave you, else `docs/designs/<name>.md` or wherever this repo keeps plans. Plain words: the owner reads this on a phone.
-
-```markdown
-# <what this does>
-
-## ELI5
-<5 to 10 plain sentences>
-## Before → after
-## Why it matters
-## What caused this work
-## Big decisions
-<numbered: each choice, your pick, why, and who it hits>
-
-## Implementation plan
-<open with 3 to 5 plain sentences: the problem, the one idea, the parts added, what can be deleted. then files, steps, failures, tests>
-
-{{AUTOPLAN_DISCLOSURES}}
-
-## Review record
-```
-
-Under "What can't be undone", judge what happens if the plan is wrong, not whether the code can be reverted.
-
-## 4. One read by another model
-
-Give this tool call its full ten minutes. `<YOUR_MODEL>` is the model you are:
+`<YOUR_MODEL>` is the model you are. Give this call ten minutes (they said `--no-outside`: skip it):
 
 ```bash
-RUN="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/autoplan"; mkdir -p "$RUN"; echo '*' > "$RUN/../.gitignore"
-RUN="$RUN/$(date +%Y%m%d-%H%M%S)"; echo "RUN=$RUN"
-GSTACK_SESSION_KIND=interactive ~/.claude/skills/gstack/bin/gstack-autoplan run --out "$RUN" --plan "<ACTIVE_PLAN>" --native-model "<YOUR_MODEL>"
+~/.claude/skills/gstack/bin/gstack-autoplan read --plan "<ACTIVE_PLAN>" --native-model "<YOUR_MODEL>"
 ```
 
-Fix each `POINT:` you agree with, then answer every one on one line under `## Review record`: `- F1: fixed: <what changed>` or `- F2: kept: <why>`. Run the printed `revise`. A serious point you keep becomes the owner's choice.
+Check each point yourself and fix the plan where it is right, under the same two rules: a point that asks for less, for more or for a wait goes into your message, not into the plan. No second read.
 
-If no such model is set up or it fails, the run goes on to approval and says why. Never read it yourself as the second model.
+## 4. Ask once
 
-## 5. One approval step
-
-```bash
-~/.claude/skills/gstack/bin/gstack-owner-brief render --captain --out "<RUN>"
-```
-
-Send everything above its `---` line, word for word. **STOP** and wait for the reply. Do not build, and do not answer for them. In plan mode, ExitPlanMode is the approval step: add the brief's Review line and any research gaps to the plan file first, then record the answer below.
-
-- **They approve or pick options:** `~/.claude/skills/gstack/bin/gstack-autoplan answer --out "<RUN>" --gate-rev <n> --reply "<picks>" --by human`, picks as the brief spells them (`rec`, `as-is`, or tokens like `d1a`). An `APPLY:` line is a change they accepted: edit the plan file, then run the printed `revise`.
-- **They want something different:** edit the plan file, run `revise` with the same `--out` and `--plan`, and show the new brief.
-
-Once approved, run `gstack-autoplan export --out "<RUN>"`, name the plan file, and build it. `/gstack-ship` lands the code.
-
-End with `GSTACK_RESULT: skill=autoplan status=<status> run=<RUN>`, the last line the command printed.
+Send one short message: what they get, where the plan differs from their words and why, each choice with your pick, what can't be undone, and who read the plan and what that changed, or why nobody did. Name a serious point you didn't take. Then **STOP** until they answer; in plan mode, ExitPlanMode asks. "OK" means your picks. Put what they change in the plan file, then build it.

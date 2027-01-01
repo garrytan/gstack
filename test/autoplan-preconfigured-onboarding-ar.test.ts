@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { seedAutoplanOnboarding } from './helpers/autoplan-preconfigured-fixture';
 import { readShippedSkillRouting } from './helpers/shipped-skill-routing';
-import { DESIGN_DOC_DISCOVERY_BLOCK } from '../scripts/resolvers/design-doc-discovery';
 const root = resolve(import.meta.dir, '..');
 const read = (file: string) => readFileSync(join(root, file), 'utf8');
 const original = read('test/fixtures/plans/autoplan-dashboard.md');
@@ -25,8 +24,7 @@ function fixture(plan = original) {
   const env = { PATH: process.env.PATH!, HOME: home, GSTACK_HOME: state, GSTACK_STATE_ROOT: state, GSTACK_LEASE_DIR: join(state, 'gstack-leases') };
   const start = () => execFileSync(join(root, 'bin/gstack-skill-start'), ['--skill', 'autoplan'],
     { cwd, env, encoding: 'utf8', timeout: 30_000 });
-  const discover = () => execFileSync('bash', ['-c', DESIGN_DOC_DISCOVERY_BLOCK.replaceAll('~/.claude/skills/gstack/bin/', `${root}/bin/`)],
-    { cwd, env: { ...env, SLUG: 'chain-fixture', BRANCH: 'main' }, encoding: 'utf8', timeout: 5000 }).trim();
+  const discover = () => start().match(/^DESIGN_DOC: (.*)$/m)?.[1] ?? '';
   return { cwd, home, state, planFile, start, discover, cleanup: () => rmSync(temp, { recursive: true, force: true }) };
 }
 
@@ -37,13 +35,13 @@ test('real skill-start and canonical discovery see the configured chain prerequi
     expect(before).toContain('SESSION_KIND: interactive');
     expect(before).toContain('HAS_ROUTING: no');
     expect(before).not.toContain('routing-injection');
-    expect(f.discover()).toBe('No design doc found');
+    expect(f.discover()).toBe('');
     seedAutoplanOnboarding(f.cwd);
     const after = f.start();
     expect(after).toContain('SESSION_KIND: interactive');
     expect(after).toContain('HAS_ROUTING: yes');
     expect(after).not.toContain('routing-injection');
-    expect(f.discover()).toBe(`Design doc found: ${join(f.cwd, 'docs/designs/dashboard-context.md')}`);
+    expect(f.discover()).toBe(join(f.cwd, 'docs/designs/dashboard-context.md'));
     expect(readFileSync(join(f.cwd, 'CLAUDE.md'), 'utf8')).toBe(readShippedSkillRouting().section + '\n');
     expect(readFileSync(f.planFile, 'utf8')).toBe(original);
   } finally { f.cleanup(); }

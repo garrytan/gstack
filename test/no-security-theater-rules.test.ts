@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import { dayOneItems } from '../lib/autoplan-gate-items';
 import { ownerIndex, redactOwnerWords } from '../lib/autoplan-owner-words';
 import { RESULT_FORMAT } from '../lib/autoplan-prompts';
+import { pointsPrompt } from '../lib/autoplan-read';
 import { SHADOW_PROMPT_VERSION } from '../lib/autoplan-shadow';
 import { USER_TEXT_RULE } from '../lib/user-text-rule';
 import { parseReply, type GateList } from '../lib/gate-list';
@@ -26,7 +27,6 @@ const flat = (s: string) => s.replace(/\s+/g, ' ');
 describe('no invented restrictions or hidden restrictive defaults across planning, review, security, and captain docs', () => {
   test('generated /autoplan files encode all four rules', () => {
     const driver = flat(read('autoplan/DRIVER.md'));
-    const skill = flat(read('autoplan/SKILL.md'));
     const shadow = flat(read('autoplan/shadow-decider.md'));
     const resultFmt = flat(RESULT_FORMAT('eng', 'abc', '/tmp/r.md'));
 
@@ -36,7 +36,7 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     expect(driver).toMatch(/public commits\/posts/i);
     expect(driver).toMatch(/(?:credential\/?)?secret leaks?|credential leaks?/i);
     expect(driver).toMatch(/destructive(?:\/irreversible)? actions?/i);
-    expect(skill).toContain('Recommend a restriction, or doing less than was asked, only with the concrete harm beside it (data loss, exposed secrets or private data, wider access, spend, an outside effect). Vague caution is not a harm.');
+    expect(pointsPrompt('a plan', '')).toContain(USER_TEXT_RULE);
 
     expect(SHADOW_PROMPT_VERSION).toBe(2);
     expect(shadow).toMatch(/concrete named harm/i);

@@ -73,7 +73,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/retro`](#retro) | untested | **Eng Manager** | Weekly retro from the repository: what users got and still have, who did what, how it compares with last time, and what to change. |
 | [`/browse`](#browse) | untested | **QA Engineer** | Give the agent eyes. Drives your Aside browser first — real sessions, real clicks, real screenshots — through deterministic `aside repl` scripts, and falls back to gstack's own Chromium (~100ms per command) when Aside isn't there. |
 | [`/setup-browser-cookies`](#setup-browser-cookies) | untested | **Session Manager** | Copy selected cookies from Chrome, Chromium, Brave, Edge, Windows-only Opera and Opera GX, or macOS-only Comet and Arc into the fallback browser. Choose your profile and domains; check sign-in separately. Unnecessary on Aside, which already has your sessions. |
-| [`/autoplan`](#autoplan) | untested | **Planner** | One plan, one approval. The agent that writes the plan thinks it through once and brings you one plain-English step: the choices, the alternatives, the trade-offs, what can't be undone and what's still uncertain. One top model from another family reads the plan once first; `--full` asks for more reviewers. |
+| [`/autoplan`](#autoplan) | untested | **Planner** | One plan, one approval. It finds out what already does this and who relies on what would change, and writes a plan you can answer with "OK": nobody loses anything by it, and the rest is what you asked for. One top model from another company reads the plan once first; `--full` asks for more reviewers. |
 | [`/plan-devex-review`](../plan-devex-review/SKILL.md) | untested | **DX Reviewer** | Reads a plan for an API, CLI, SDK or docs as the developer, or the agent, who will use it. Checks it against the code that is there, finds what would stop them, and fixes the plan. Asks you only what you alone can decide. |
 | [`/devex-review`](../devex-review/SKILL.md) | untested | **DX Reviewer (live)** | Follows your docs as written, on a clean machine, up to the first real result, and tries the errors a newcomer meets. Reports what stopped it, with the command, the output and the fix. |
 | [`/plan-tune`](../plan-tune/SKILL.md) | untested | **Question Tuner** | Self-tune AskUserQuestion sensitivity per question. Mark questions as never-ask, always-ask, or only-for-one-way. |
@@ -1137,41 +1137,41 @@ English in, diagram out. Describe the diagram (or paste mermaid source) and you 
 
 This turns a request into one plan you can approve from your phone.
 
-The agent writing the plan thinks it through once, as a CEO, an engineer, and a designer or DX lead when those apply. Then one top model from another family reads the whole plan, once. The agent fixes what it agrees with and asks you once.
+The agent first finds out what is behind your request, what already does it, who relies on what would change, and what its own steps do once they run. Then it writes the plan for someone who will just answer "OK": nobody loses anything by what it recommends, and everything else is what you asked for. One top model from another company reads the plan once, and you are asked once.
 
 ```
-You:   /autoplan
+You:   /autoplan Make vastrun-exec try the direct port when the proxy is down.
 
-Claude: [reads the code, thinks it through, writes the plan, has another model read it]
+Claude: [reads the code, writes the plan to its file, has another model read it]
 
-        Before → after, and why it matters
-        Choices: 1. Search box: a) leave it out (recommended)  b) add it
-        Alternatives: a separate service, rejected because it doubles the deploys
-        Trade-offs: one more table to keep in sync
-        What can't be undone: nothing, the new table can be dropped
-        Still uncertain: how many rows old accounts have
-        Review: another model read the plan once and raised 2 points.
-          - Old accounts have no index: changed, the plan builds it first
-          - Search should skip archived rows: kept as it was, you asked for all rows
+        What you get: exec tries the proxy twice, then the direct port once.
+        Where it differs from your words: a command is repeated only if the
+          failed attempt never logged in. A dropped connection gives the same
+          error, and a plain third try could start your training job twice.
+          The other way: always retry, and risk a second run.
+        Can't be undone: nothing.
+        Another model read the plan once. It found a case where a command could
+          still run twice, which the plan now closes.
+        Left out: restart and rename still fail while the proxy is down.
 
-You:    1b, go
+You:    OK
 
-Claude: [records your answer, builds]
+Claude: [builds]
 ```
 
-Nothing is built before you answer. Asking for something different changes the plan and brings you a new step. No edit starts a second read.
+Nothing is built before you answer. Ask for something different and the plan changes. No edit starts a second read.
 
 ### The one read by another model
 
-The reader comes from your model settings and never from the family that wrote the plan. It looks for what would change the plan: something you asked for that is missing, a simpler way, a step that won't work, and harm that stays done, such as lost data, exposed private data, money spent or a message sent. A serious point the agent disagrees with becomes one of your choices, with both views.
+The reader comes from your model settings and never from the company whose model wrote the plan. It looks for what you would regret after "OK": someone who loses something, something you asked for that is missing, smaller or later, something you didn't ask for, a step that won't work, and anything the plan tells you that isn't so. The agent fixes what holds up and tells you about a serious point it didn't take.
 
-If no such model is set up, or the call fails, you still get the plan, and the approval step says no other model read it and why. To skip the read, use `--no-outside`, or turn it off for good with `gstack-config set codex_reviews disabled`.
+The plan is in its file before the read starts, and what was read is kept in `.gstack/tmp/autoplan/`, which stays out of git. If no such model is set up, or the call fails, you still get the plan, and the message says that nobody else read it and why. To skip the read, use `--no-outside`, or turn it off for good with `gstack-config set codex_reviews disabled`.
 
 ### When you want more eyes
 
 Ask for them. `/plan-ceo-review`, `/plan-eng-review`, `/plan-design-review` and `/plan-devex-review` each run one review. `/autoplan --full` runs every phase that applies (CEO → design → DX → eng), each with a native voice and one from another model family; `--ceo-only` runs the CEO phase alone, and `--crossfire 1|2|3` sets the number of seats.
 
-A parent agent drives the same run through `gstack-autoplan` ([autoplan/DRIVER.md](../autoplan/DRIVER.md), [unattended.md](unattended.md)).
+With nobody at the keyboard, a parent agent drives the run through `gstack-autoplan` ([autoplan/DRIVER.md](../autoplan/DRIVER.md), [unattended.md](unattended.md)).
 
 ---
 

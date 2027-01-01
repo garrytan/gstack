@@ -16,7 +16,7 @@ Before you design something that may already exist, look for it. Write a draft t
 
 ## The default run
 
-1. **Write the plan, once.** Research first (above). Then follow "The right thing to build" below, yourself, with no subagent. Think years ahead: what outcome would matter 10x more to this person, and what would it take? Put the best one under `## Big decisions` as `Bigger outcome (recommended off): <what, what it takes>`, or say none is worth it. Then plan the smallest version that does everything they asked for. What can fail, which tests prove it, and what will people or developers see? It carries `## ELI5` (5 to 10 plain sentences), `## Before → after`, `## Why it matters`, `## What caused this work`, `## Big decisions`, one `## Implementation plan`, one `## Review record`, and these four sections, which the approval step always shows:
+1. **Write the plan, once.** Research first (above). Then follow "Think it through" below, yourself, with no subagent. Where the plan differs from the words of the request, make it the first entry under `## Big decisions`, with the word-for-word version as the other option. The plan carries `## ELI5` (5 to 10 plain sentences), `## Before → after`, `## Why it matters`, `## What caused this work`, `## Big decisions`, one `## Implementation plan`, one `## Review record`, and these four sections, which the approval step always shows:
 
 ```markdown
 ### Alternatives
@@ -37,18 +37,19 @@ Before you design something that may already exist, look for it. Write a draft t
 
 **First versions** (a `### Day one` section or `--first-version`): the plan quotes the owner under `### Owner's words`, one bullet each, `- <who>, <when>: "<words>" → does it | choice[; size: <n>][; leave out: <reason>] | ruled out <date>: "<ruling>"` (`<date>` cites the one recorded owner reply by its id, its time `YYYY-MM-DD HH:MMZ`, or its day when it was his only reply that day; the ruling stands against a reviewer only when that reply holds it, otherwise the gate asks him, recommending it); the gate letters each quote this version doesn't fully do and every cut, the five day-one rows cite `owner words <n>`, and the delivered build clears `gstack-first-use` from the install link the owner will use, with one real task finished and no local copy standing in, before he is asked to try it ([docs/first-use-check.md](../docs/first-use-check.md)); a brand-new app first proves a working slice for at most $250 and 3 threads before a big multi-thread build. **On any plan**, write something the owner asked for that the plan leaves out as `- Asked for: <what>[; size: <n>][; leave out: <reason>]` under `### What it won't do yet` (or cite `owner words <n>` in the cut): the gate makes it its own lettered choice, recommending the build unless the line gives a reason, and the captain brief refuses a gate that misses one.
 
-## The right thing to build
+## Think it through
 
-**First find out whether this is the right thing to build, and the right way,** from the code, data, logs, docs and git history:
+**Find out first,** from the code, its history, and the docs of what it relies on:
 
-- **What is really behind the request?** Follow what they noticed to its cause, and plan the fix there, not where it shows.
-- **What already does it?** Search for the behaviour, not the name, here and in the services and libraries it uses. A setting that already moves the same result counts too. If something does it, tell them, and use or extend it.
-- **Who loses something that works today?** List what the code you change accepts and does now: every form of input, setting, file and command, who else uses it, and what people were promised. What happens to each?
-- **What do your own steps do once they run?** Follow each to the end: real amounts of data, odd values, two at once, stopped halfway, run again, on every system and on what is already stored there. Read what the code or service it relies on really does.
+- **What is behind the request?** Follow what they noticed to its cause, and change it there.
+- **What already does this,** here or in a library or service the project uses? Add what is missing to it, even if they asked for a new one beside it: a second copy drifts from the first. Theirs is then the other choice.
+- **Who relies on what you'd change?** Every input, setting, file and command it accepts today, and what people were promised.
+- **What happens when your steps run** on real data, twice, two at once, or stopped halfway?
 
-**Every serious harm you find changes the plan.** Serious means you can say who is hurt and by which step, not a vague worry. People often answer "do it", so your pick has to be right when they do: plan the version that gets them the result without the harm or a second copy, and offer the word-for-word request as the other choice, with its cost. If no version avoids it, leave that part out.
+**The owner will probably just answer "OK".** So what you recommend has to be right as it stands:
 
-**When the plan is written, go through all you recommend once more:** which step prevents each harm? A risk section, a warning, an error where something used to work, a later check or an off switch doesn't. That they asked for it, it's rare, or the code you build on already does it is no excuse. If no step does, change the plan, and check what you added the same way. A harm may stay only if their own words show they know and want it, or if nothing breaks or gets lost and avoiding it costs more than the harm. Then tell them who it hits and why it stays. Where the plan differs from the words of the request, make it the first entry under `## Big decisions`, with the word-for-word version as the other option.
+- **Nobody loses anything by it.** What you find changes the plan, not only its notes. When a step would lose, break, expose or repeat something that matters, do the same job another way, even if their own words spell it out or today's code already works like that. A warning, a follow-up or "as before" changes nothing. Their literal version is the other choice, with its cost.
+- **The rest is exactly what they asked for:** all of it, no smaller, no later, behind no new switch, check or condition, and nothing added. If a harm could only be avoided by doing less, waiting or building something more, say so in one line and plan it as asked. Only what would destroy data, or wrongly charge or message people, you leave out, and say that first. Anything else you noticed: one line at the end. If a clearly bigger version would matter much more to them, name it as a choice in one line with what it takes, recommended off, never in the steps.
 
 ## When a person asks for more reviewers
 

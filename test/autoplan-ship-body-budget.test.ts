@@ -63,11 +63,7 @@ describe('core Wave 2b body budget (autoplan & ship <=2,000 core tokens)', () =>
       name: 'autoplan',
       codexRelPath: '.agents/skills/gstack-autoplan/SKILL.md',
       mustContainSkeleton: [
-        'Nothing is built before the owner answers.',
-        '## 2. Think it through once',
-        'only with the concrete harm beside it',
-        "### What can't be undone",
-        '## 4. One read by another model', '## 5. One approval step',
+        '## 1. Think it through', '## 2. Write the plan', '## 3. One read by another model', 'gstack-autoplan read --plan', '## 4. Ask once', '**STOP**',
         'autoplan/DRIVER.md',
       ],
       mustContainSections: ['DRIVER.md'],
@@ -113,14 +109,5 @@ describe('core Wave 2b body budget (autoplan & ship <=2,000 core tokens)', () =>
     expect(row.status).toBe('no-effect');
     expect(row.sources.some((s: string) => s.includes('gstack-evals #273'))).toBe(true);
     expect(row.r48?.verdict).toBe('FIX-METHOD');
-  });
-
-  test('autoplan asks what plain code would get for any LLM step, on Claude and Codex', () => {
-    const docs = [
-      { label: 'template', text: fs.readFileSync(path.join(ROOT, 'autoplan', 'SKILL.md.tmpl'), 'utf8') },
-      { label: 'claude', text: fs.readFileSync(path.join(ROOT, 'autoplan', 'SKILL.md'), 'utf8') },
-      { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/SKILL.md'), 'utf8') },
-    ];
-    for (const { label, text } of docs) expect(text, label).toContain('For any LLM step, what would plain code get?');
   });
 });
