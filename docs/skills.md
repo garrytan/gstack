@@ -27,7 +27,7 @@ The README introduces the Core tier and names a few of the others. Removed skill
 | **Review, test and safety** | Deeper reviews, second opinions, guards and post-ship checks | `/plan-devex-review`, `/devex-review`, `/digital-twin`, `/codex`, `/claude-code`, `/guard`, `/freeze`, `/unfreeze`, `/canary`, `/benchmark`, `/setup-deploy`, `/document-release`, `/spec` |
 | **Design** | Design systems, mockups, HTML, taste specimens and motion | `/design-consultation`, `/design-shotgun`, `/design-taste`, `/design-html`, `/design-motion` |
 | **Browser** | The browser every other browser skill stands on | `/browse`, `/open-gstack-browser`, `/setup-browser-cookies`, `/scrape`, `/skillify`, `/pair-agent` |
-| **iOS** | QA and fixes on a real iPhone or iPad | `/ios-qa`, `/ios-fix`, `/ios-design-review`, `/ios-clean`, `/ios-sync` |
+| **iOS** | Design guidance, plus QA and fixes on a real iPhone or iPad | `/ios-design-guidelines`, `/ios-qa`, `/ios-fix`, `/ios-design-review`, `/ios-clean`, `/ios-sync` |
 | **Docs and memory** | Documents, diagrams, saved context and GBrain | `/document-generate`, `/make-pdf`, `/diagram`, `/learn`, `/context-save`, `/context-restore`, `/setup-gbrain`, `/sync-gbrain` |
 | **Factory** | Running many agents at once, on your own machine (`/captain`) or on Capy | `/captain`, `/runaway-stopper`, `/ubicloud`, `/landing-report` |
 | **Maintainer** | Evals, skill editing, test hygiene and upkeep | `/eval-plan`, `/benchmark-models`, `/write-skill`, `/test-audit`, `/deslop-shared-libs`, `/port`, `/modernize`, `/health`, `/ci-audit`, `/merge-queue`, `/plan-tune`, `/gstack-upgrade` |
@@ -113,6 +113,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, mi
 | [`/diagram`](#diagram) | untested | **Diagram Maker** | English in, diagram out: mermaid source + editable `.excalidraw` (open it on excalidraw.com, hand-drawn style) + rendered SVG/PNG. Fully offline, rendered through your Aside browser (macOS 15+) or gstack's bundled browser when Aside is absent. |
 | [`/ios-qa`](#ios-qa) | untested | **iOS QA Lead** | Live-device iOS QA via USB CoreDevice tunnel + embedded StateServer. Reads Swift source, codegens accessors, drives the real iPhone or iPad. Optionally exposes the device over Tailscale for remote agents. |
 | [`/ios-fix`](#ios-fix) | untested | **iOS Autonomous Fixer** | Closes the find→fix→verify loop on a real iPhone. Captures a reproducing snapshot, fixes the source, rebuilds, redeploys, verifies. |
+| [`/ios-design-guidelines`](../ios-design-guidelines/SKILL.md) | untested | **iOS Designer** | Design or build iPhone, iPad and iPhone Duo screens from Apple's guidelines and patterns seen in shipping apps, covering every state. |
 | [`/ios-design-review`](#ios-design-review) | untested | **iOS Designer's Eye** | 10-dimension Apple HIG audit on a real iPhone. Rates each screen, says what would make it a 10. |
 | [`/ios-clean`](#ios-clean) | untested | **iOS Bridge Cleanup** | Convenience wrapper to strip DebugBridge SPM + `#if DEBUG` wiring. The structural Release-build guard is in Package.swift + CI; this skill is for guided manual removals. |
 | [`/ios-sync`](#ios-sync) | untested | **iOS Bridge Resync** | Regenerate accessors and Swift templates against the latest upstream gstack. Run when you add new `@Observable` classes or upgrade gstack. |

@@ -72,7 +72,7 @@ Tell user the snooze duration: "Next reminder in 24h" (or 48h or 1 week, dependi
 ```bash
 ~/.claude/skills/gstack/bin/gstack-config set update_check false
 ```
-Tell user: "Update checks disabled. Run `~/.claude/skills/gstack/bin/gstack-config set update_check true` to re-enable."
+Tell user: "No more update reminders. `/gstack-upgrade` still gets you the newest version. Reminders back on: `~/.claude/skills/gstack/bin/gstack-config set update_check true`."
 Continue with the current skill.
 
 ### Step 2: Detect install type
@@ -385,22 +385,22 @@ Continue with the skill the user originally invoked; the upgrade is done.
 
 When invoked directly as `/gstack-upgrade` (not from a preamble):
 
-1. Force a fresh update check (bypass cache):
+1. Force a fresh update check (also with `update_check: false`; leave that setting):
 ```bash
 _C=~/.claude/skills/gstack/bin/gstack-update-check
 [ -d ~/.claude/skills/gstack ] || _C=.claude/skills/gstack/bin/gstack-update-check
-"$_C" --force 2>/dev/null || true
+"$_C" --force 2>/dev/null || echo "CHECK_FAILED $_C did not run"
 ```
 
 2. If `UPGRADE_AVAILABLE` (three or four fields): follow Steps 2-6 above.
 
-   If `CHECK_FAILED ...`: the remote version could not be read, so the update
-   status is unknown. Show the line (it names the URL that failed) and tell the
-   user the check failed; never report "already on the latest version". Stop.
+   If `CHECK_FAILED ...` or no output: the update status is unknown. Tell the
+   user the check failed and show the line (it names what failed); never report
+   "already on the latest version". Stop.
 
    If `NOT_RELEASED ...`: tell the user that sentence. Stop.
 
-3. If no output (primary is up to date): check for a stale local vendored copy.
+3. If `UP_TO_DATE <version>`: check for a stale local vendored copy.
 
 Run the Step 2 bash block above (`INSTALL_TYPE`, `INSTALL_DIR`), then the Step 4.5 detection bash block (`LOCAL_GSTACK`, `TEAM_MODE`).
 

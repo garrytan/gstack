@@ -209,6 +209,13 @@
       "plan": "none",
       "seed": "GEVA-2, 2026-11-02: ios-clean: untested (never measured)"
     },
+    "ios-design-guidelines": {
+      "status": "untested",
+      "plan": "docs/evals/ios-design-guidelines-prereg.md",
+      "reason": "new opt-in ios pack skill for designing iOS screens before and while building, from Apple guidance and observed app patterns; complements ios-design-review, which audits a finished app on a device",
+      "owner": "garrytan/gstack maintainers",
+      "measure_by": "2027-01-31"
+    },
     "ios-design-review": {
       "status": "untested",
       "grandfathered": true,

@@ -83,7 +83,7 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #
 # ─── Updates ─────────────────────────────────────────────────────────
 # auto_upgrade: false       # true = silently upgrade on session start
-# update_check: true        # false = suppress version check notifications
+# update_check: true        # false = no update reminders; /gstack-upgrade still checks
 # update_channel: auto      # auto   = stable when team_mode is true, else main
 #                           # stable = the weekly tagged release (refs/heads/stable)
 #                           # main   = every merge to main (docs/releases.md)
