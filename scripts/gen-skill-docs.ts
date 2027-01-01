@@ -605,8 +605,7 @@ function transformFrontmatter(content: string, host: Host): string {
 
   // Build frontmatter with allowed fields
   const indentedDesc = description.split('\n').map(l => `  ${l}`).join('\n');
-  const ownName = host === 'codex' ? frontmatter.match(/^codex_name:[ \t]*([a-z0-9-]+)[ \t]*$/m)?.[1] : undefined;
-  const fmName = ownName ?? (fm.nameMatchesDirectory && name !== 'gstack' && !name.startsWith('gstack-') ? `gstack-${name}` : name);
+  const fmName = fm.nameMatchesDirectory && name !== 'gstack' && !name.startsWith('gstack-') ? `gstack-${name}` : name;
   let newFm = `---\nname: ${fmName}\ndescription: |\n${indentedDesc}\n`;
 
   // Add extra fields (host-wide)
@@ -915,6 +914,23 @@ function buildContext(
     skillName, tmplPath, host, paths: HOST_PATHS[host],
     preambleTier, model: options.model ?? getHostConfig(host).defaultModel, explicitModel: options.model != null && !options.implicitModel, interactive, explainLevel: options.explainLevel, installRoot: options.installRoot, planMode: options.planMode, operationalLearnings: options.operationalLearnings,
     ...(options.modules ? { modules: options.modules } : {}),
+  };
+}
+
+/**
+ * A template's `codex_name:` is a second name for its skill in Codex, which shows its model names and no descriptions.
+ * It gets a small page of its own that leads to the skill's page, so the first name keeps working.
+ */
+function renderCodexName(tmpl: string, outputPath: string, content: string): { outputPath: string; content: string; metadata: { outputPath: string; content: string } } | undefined {
+  const name = fs.readFileSync(path.join(ROOT, tmpl), 'utf-8').match(/^codex_name:[ \t]*([a-z0-9-]+)[ \t]*$/m)?.[1];
+  if (!name) return undefined;
+  const skill = path.basename(path.dirname(outputPath));
+  const dir = path.join(path.dirname(path.dirname(outputPath)), `gstack-${name}`);
+  const { description } = extractNameAndDescription(content);
+  return {
+    outputPath: path.join(dir, 'SKILL.md'),
+    content: `---\nname: ${name}\ndescription: |\n${description.replace(/^/gm, '  ')}\n---\n${GENERATED_HEADER.replace('{{SOURCE}}', tmpl)}\nRead \`../${skill}/SKILL.md\` (next to this page's folder) and follow it. \`$${skill}\` is the same skill.\n`,
+    metadata: { outputPath: path.join(dir, 'agents', 'openai.yaml'), content: generateOpenAIYaml(name, condenseOpenAIShortDescription(description)) },
   };
 }
 
@@ -1291,6 +1307,12 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
         if (host !== 'claude') renderedNames.add(path.basename(path.dirname(result.outputPath)));
         emit(result.outputPath, result.content, 'skill', host);
         if (result.metadata) emit(result.metadata.outputPath, result.metadata.content, 'metadata', host);
+        const second = host === 'codex' ? renderCodexName(template.tmpl, result.outputPath, result.content) : undefined;
+        if (second) {
+          renderedNames.add(path.basename(path.dirname(second.outputPath)));
+          emit(second.outputPath, second.content, 'skill', host);
+          emit(second.metadata.outputPath, second.metadata.content, 'metadata', host);
+        }
         if (result.preamble) emit(result.preamble.outputPath, result.preamble.content, 'preamble', host);
         const assetsDir = path.join(ROOT, skillDir, 'assets');
         if (host !== 'claude' && fs.existsSync(assetsDir)) {
