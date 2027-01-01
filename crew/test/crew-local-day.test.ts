@@ -162,6 +162,7 @@ describe('the daily limit', () => {
   test('the answer that runs the command counts, even when it is written down a moment later', async () => {
     const cap = session('s-1');
     const uses = [{ type: 'tool_use', id: 't', name: 'Bash' }];
+    say('s-1', { type: 'user', timestamp: new Date(Date.now() - 2_000).toISOString(), message: { content: 'the goal' } });
     say('s-1', { type: 'assistant', timestamp: new Date(Date.now() - 1_000).toISOString(), message: { id: 'first', model: 'claude-opus-5-6', content: uses, usage: { input_tokens: 1_000_000, output_tokens: 0 } } });
     crew(['limit', '--day', '60'], cap.env);
     const now = () => new Date().toISOString();
@@ -171,6 +172,21 @@ describe('the daily limit', () => {
     const late = spawn('bash', ['-c', 'sleep 1; printf "%s\\n" "$1" >> "$2"', '_', row, file], { stdio: 'ignore' });
     expect(JSON.parse(crew(['limit', '--json'], cap.env).stdout).captain).toBeCloseTo(8, 1);
     late.kill();
+  }, 60_000);
+
+  test("everything since the owner's message with the goal counts, nothing before it", () => {
+    const cap = session('s-1');
+    const ago = (s: number) => new Date(Date.now() - s * 1_000).toISOString();
+    const answer = (s: number, id: string) => say('s-1', { type: 'assistant', timestamp: ago(s), message: { id, model: 'claude-opus-5-6', content: [], usage: { input_tokens: 1_000_000, output_tokens: 0 } } });
+    say('s-1', { type: 'user', timestamp: ago(90), message: { content: 'something else' } });
+    answer(80, 'old');
+    say('s-1', { type: 'user', timestamp: ago(60), message: { content: 'the goal' } });
+    answer(50, 'reads the page');
+    say('s-1', { type: 'user', isMeta: true, timestamp: ago(40), message: { content: [{ type: 'text', text: 'the page' }] } });
+    say('s-1', { type: 'user', timestamp: ago(30), message: { content: [{ type: 'tool_result', tool_use_id: 't' }] } });
+    answer(20, 'looks around');
+    crew(['limit', '--day', '60'], cap.env);
+    expect(JSON.parse(crew(['limit', '--json'], cap.env).stdout).captain).toBeCloseTo(8, 1);
   }, 60_000);
 
   test('STOP comes while there is still money to land, tell the owner and say no to one more job', () => {
@@ -295,12 +311,13 @@ describe.skipIf(process.platform === 'win32')('a Captain in Codex', () => {
     return spawnSync(codex, ['-c', '"$@"; exit $?', 'codex', CREW_BIN, ...args, '--repo', repo, '--state-dir', state], { cwd: repo, env: { ...env, CODEX_THREAD_ID: thread, CODEX_SESSION_ID: thread, ...more }, encoding: 'utf8', timeout: 60_000 });
   };
   const usage = (input: number) => ({ total_token_usage: { input_tokens: input, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 0 } });
-  function rollout(thread: string, root: string, totals: Array<[string, number]>) {
+  function rollout(thread: string, root: string, totals: Array<[string, number]>, turns: string[] = []) {
     const dir = path.join(home, '.codex', 'sessions', '2026', '01', '02');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, `rollout-2026-01-02T03-04-05-${thread}.jsonl`), [
       { type: 'session_meta', payload: { id: thread, session_id: root } },
       { type: 'turn_context', payload: { model: 'gpt-6.3-astra' } },
+      ...turns.map((timestamp) => ({ timestamp, type: 'event_msg', payload: { type: 'task_started' } })),
       ...totals.map(([timestamp, input]) => ({ timestamp, type: 'event_msg', payload: { type: 'token_count', info: usage(input) } })),
     ].map((row) => JSON.stringify(row)).join('\n') + '\n');
   }
@@ -319,6 +336,13 @@ describe.skipIf(process.platform === 'win32')('a Captain in Codex', () => {
     expect(today().captain).toBeCloseTo(one, 6);
     rollout('c-2', 'c-1', [[after, 100_000]]);
     expect(today().captain).toBeCloseTo(2 * one, 6);
+  }, 60_000);
+
+  test("everything since the owner's message with the goal counts in Codex too", () => {
+    const ago = (s: number) => new Date(Date.now() - s * 1_000).toISOString();
+    rollout('c-1', 'c-1', [[ago(80), 100_000], [ago(50), 300_000], [ago(20), 400_000]], [ago(90), ago(60)]);
+    expect(inCodex(['limit', '--day', '50'], 'c-1').status).toBe(0);
+    expect(JSON.parse(inCodex(['limit', '--json'], 'c-1').stdout).captain).toBeCloseTo(priceCodexUsage({ input_tokens: 300_000 }, 'gpt-6.3-astra')!, 6);
   }, 60_000);
 
   test('a worker is stopped in the middle of its turn at its cap, and what its answers cost is booked', () => {

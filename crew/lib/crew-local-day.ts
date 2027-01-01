@@ -82,12 +82,28 @@ function guessesNextMessage(env: NodeJS.ProcessEnv): boolean {
   try { return JSON.parse(fs.readFileSync(path.join(claudeDir(env), 'settings.json'), 'utf8')).promptSuggestionEnabled !== false; } catch { return true; }
 }
 
+/** A session leads from the owner's message that led to its first command: the answers in between are part of the work too. */
+function leadsFrom(since: string, file: string | undefined, containing: string, owner: (row: any) => boolean): number {
+  const first = Date.parse(since);
+  let from = first;
+  if (file && fs.existsSync(file)) {
+    for (const row of rows(file, containing)) {
+      const at = Date.parse(row.timestamp);
+      if (at > first) break;
+      if (at && owner(row)) from = at;
+    }
+  }
+  return from;
+}
+const ownerWrote = (row: any): boolean => row.type === 'user' && !row.isMeta && !row.message?.content?.some?.((block: { type: string }) => block.type === 'tool_result');
+
 function claudeCost(sessions: CaptainSession[], from: Date, env: NodeJS.ProcessEnv): Cost {
   const cost: Cost = { usd: 0, keep: 0, at: 0 };
   const guesses = guessesNextMessage(env);
   for (const project of under(path.join(claudeDir(env), 'projects'))) {
     for (const { id, since } of sessions) {
-      const start = Math.max(Date.parse(since), from.getTime());
+      const main = path.join(project, `${id}.jsonl`);
+      const start = Math.max(leadsFrom(since, main, '"user"', ownerWrote), from.getTime());
       const whole = new SpendTracker('claude'), counted = new SpendTracker('claude');
       let unseenWhole = 0, unseenCounted = 0;
       const unseen = (usage: Record<string, number>, model: string | undefined, counts: boolean) => {
@@ -95,21 +111,13 @@ function claudeCost(sessions: CaptainSession[], from: Date, env: NodeJS.ProcessE
         unseenWhole += usd;
         if (counts) unseenCounted += usd;
       };
-      const main = path.join(project, `${id}.jsonl`);
       for (const file of [...under(path.join(project, id, 'subagents')), main]) {
         if (!file.endsWith('.jsonl') || !fs.existsSync(file)) continue;
         const seen = new Set<string>();
         let at = 0;
         let model: string | undefined;
-        // The answer that ran the Captain's first command is older than that command.
-        let running: string[] = [];
-        const settleRunning = () => { for (const line of running) counted.ingestLine(line); running = []; };
         for (const row of rows(file, '"type"')) {
           at = Date.parse(row.timestamp) || at;
-          if (row.type === 'user') {
-            if (at >= start) settleRunning();
-            running = [];
-          }
           if (file === main && row.type === 'cost-state' && row.totalCostUSD > 0) {
             // Written when a session closes: its true total so far, so what was only worked out gives way to it.
             const off = Math.max(0, row.totalCostUSD - whole.attemptUsd()) - unseenWhole;
@@ -125,7 +133,6 @@ function claudeCost(sessions: CaptainSession[], from: Date, env: NodeJS.ProcessE
           const line = JSON.stringify({ type: 'assistant', message: row.message });
           whole.ingestLine(line);
           if (at >= start) counted.ingestLine(line);
-          else if (row.message.content?.some?.((block: { type: string }) => block.type === 'tool_use')) running.push(line);
           if (file !== main) continue;
           if (guesses && row.message.stop_reason === 'end_turn' && !seen.has(row.message.id)) unseen(guess(usage), model, at >= start);
           seen.add(row.message.id);
@@ -139,7 +146,6 @@ function claudeCost(sessions: CaptainSession[], from: Date, env: NodeJS.ProcessE
           cost.at = at;
           cost.keep = ANSWERS_KEPT_BACK * answer + (guesses ? TURNS_KEPT_BACK * (priceClaudeUsage(guess(usage), model) ?? 0) : 0);
         }
-        settleRunning();
       }
       cost.usd += counted.attemptUsd() + unseenCounted;
     }
@@ -164,6 +170,7 @@ function codexCost(sessions: CaptainSession[], from: Date, env: NodeJS.ProcessEn
   const cost: Cost = { usd: 0, keep: 0, at: 0 };
   if (sessions.length === 0) return cost;
   let answers = 0;
+  const starts = new Map(sessions.map((s) => [s.id, leadsFrom(s.since, codexFiles(env).find((f) => f.endsWith(`${s.id}.jsonl`)), '"task_started"', (row) => row.payload?.type === 'task_started')]));
   for (const file of codexFiles(env).filter((f) => fs.statSync(f).mtimeMs >= from.getTime())) {
     let session: CaptainSession | undefined;
     let model: string | undefined;
@@ -177,7 +184,7 @@ function codexCost(sessions: CaptainSession[], from: Date, env: NodeJS.ProcessEn
       const answer = Object.fromEntries(Object.keys(total).map((k) => [k, total[k] - (before[k] ?? 0)]));
       before = total;
       const at = Date.parse(row.timestamp);
-      const usd = at >= Math.max(Date.parse(session.since), from.getTime()) ? priceCodexUsage(answer, model) : undefined;
+      const usd = at >= Math.max(starts.get(session.id)!, from.getTime()) ? priceCodexUsage(answer, model) : undefined;
       if (usd !== undefined) { cost.usd += usd; answers += 1; cost.at = Math.max(cost.at, at); }
     }
   }
@@ -364,7 +371,7 @@ ${unseen}
 ${codex ? `4. When all have started, run gstack-crew wait and stay with that one command until it ends: every worker is done or one stopped early. Codex isn't woken by a finished command, so don't end your turn, and don't look in between.
 5. A worker can't commit, push, open a pull request or merge. So for each finished piece you read the change in its worktree, test it, commit it there,` : `4. When all have started, run gstack-crew wait in the background and end your turn. It ends when every worker is done or one stopped early, and that wakes you. Looking in between costs money and changes nothing. If ending your turn would lose that wake-up, run it in the foreground.
 5. A worker commits on its branch; it can't push, open a pull request or merge. So for each finished piece you read the change, test it,`} push the branch and open the pull request, and you land it as rule 1 says if the owner allows merging. After the last one, run the tests on the base branch and use what changed there once. Then gstack-crew clean --finished.
-6. If the owner allows going live: once the last piece is merged, read ${livePage ?? 'the land-and-deploy page of gstack'} and follow it from step 2 on, one release for all pieces. The goal is reached when you have used every changed thing where its users use it, right after the release and again ten minutes later.
+6. If the owner allows going live: once the last piece is merged, read ${livePage ?? 'the land-and-deploy page of gstack'} and follow it from step 2 on, one release for all pieces. The release and both looks take six to ten of your answers: on a small budget, land fewer pieces so that this money is left. The goal is reached when you have used every changed thing where its users use it, right after the release and again ten minutes later.
 7. If a worker stopped or crashed, or after a restart of yours: gstack-crew resume --detach --lane <id> goes on where it was. Never start a second worker for the same piece, and never do again what is finished below.
 8. When gstack-crew refuses or prints STOP, tell the owner what it says before you do anything else about it. Your own session counts toward the day too, but gstack-crew sees it only when you run one of its commands: run gstack-crew status before each landing and before the release. When the owner asks for more work, run gstack-crew status alone first, and plan only if it leaves money for new workers: a plan costs money too.${codex ? '' : " Claude Code leaves some of its own calls out of the file gstack-crew reads; it adds what they usually cost, so the count is close but can be a little low. The owner's /cost shows this session's exact figure."}
 9. Your last message says for each piece: done or not, where it is (live and used, merged, or a pull request), and what it cost; then what the day has cost, your own session included.
