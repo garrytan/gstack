@@ -141,7 +141,7 @@ As of January 1, 2027. These are his choices. gstack works with the model you ha
 
 | | Garry's choice |
 |---|---|
-| **Building** | Claude Opus 5.6, thinking effort high at most. Sonnet 5.6 for routine work such as docs. |
+| **Building** | Claude Opus 5.6 ([model policy](model-policy.md)) |
 | **Hard questions, and a second opinion on plans** | GPT-6.3 Astra ([model policy](model-policy.md)) |
 | **Second look at what can't be undone** | Two models that didn't write it: GPT-6.3 Astra, and Gemini 4 Neon, which looks for attacks ([how](../review/second-look.md)) |
 | **Where agents run** | Capy, one Captain per product, each worker on its own machine and branch |
@@ -172,12 +172,11 @@ Steps 4 and 6 are why the last step of every change is to use it.
 
 gstack is free. You pay for your model, by subscription or by use, and for Capy if you use it.
 
-> **Garry's own numbers, with dates, come here.** They aren't published yet.
-
 To spend less:
 
 - Stay with way 1. It runs in the session you already have.
-- Give workers the smallest model that does the job. The Captain is told to.
+- Give workers the smallest model that does the job. The Captain is told to. A cheaper model is enough for routine work such as docs.
+- Set the thinking effort to high at most.
 - Use a second model only for what can't be undone.
 - Skip a command where a plain request does as well. [What we removed for that reason](cut-skills.md).
 - Start with a small limit for the day, and look at what the first goal really cost. The Captain's last message says it.
