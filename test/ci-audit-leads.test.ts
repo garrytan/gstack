@@ -310,7 +310,7 @@ describe('speed leads in the report', () => {
 
   test('diff shows only leads the change brings in, without failing', async () => {
     const dir = repo({ 'README.md': 'x\n' });
-    const git = (...args: string[]) => expect(spawnSync('git', ['-C', dir, '-c', 'user.email=ci@example.com', '-c', 'user.name=ci', ...args], { encoding: 'utf8' }).status).toBe(0);
+    const git = (...args: string[]) => expect(spawnSync('git', ['-C', dir, '-c', 'user.email=ci@example.com', '-c', 'user.name=ci', ...args], { encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
     git('init', '-q', '-b', 'main');
     git('add', '-A');
     git('commit', '-qm', 'base');
