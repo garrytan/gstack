@@ -74,7 +74,7 @@ Onboarding, permissions and purchases · Adaptive layout
 **Alerts** ([source](https://developer.apple.com/design/human-interface-guidelines/alerts)) and **action sheets**, `confirmationDialog` in SwiftUI ([source](https://developer.apple.com/design/human-interface-guidelines/action-sheets))
 - Alerts are for critical, actionable information. Don't show one at launch, or for a common action that can be undone. Prefer Undo.
 - Use an action sheet for choices about something the person just started. Keep it short enough that it never scrolls. On iPad, a UIKit action sheet needs a `popoverPresentationController` anchor or it crashes.
-- In an alert, use the destructive style for a destructive action the person didn't deliberately choose. Apple's example: after someone picks Empty Trash, the confirming Empty Trash button is not styled destructive. In an action sheet, make destructive choices stand out. Any alert with a destructive action needs Cancel; an alert that only informs needs just a dismiss button.
+- In an alert, use the destructive style for a destructive action the person didn't deliberately choose. Apple's example: after someone picks Empty Trash, the confirming Empty Trash button is not styled destructive. In an action sheet, give destructive choices the destructive style and put them at the top, with Cancel at the bottom. In a context menu, list them last. Any alert with a destructive action needs Cancel; an alert that only informs needs just a dismiss button.
 
 ## Input and search
 

@@ -48,4 +48,4 @@ git checkout v1.114.1.0
 
 ## The rest of the skills
 
-Every other part of gstack has an evidence status: helps, no difference, hurts, safety or untested. The skill table in [docs/skills.md](skills.md) shows each skill's status, and [docs/inventory.md](inventory.md) lists every part with its source or its plan to be tested. Most skills are still untested, so the inventory doubles as the list of what we measure next.
+Every other part of gstack has an evidence status: helps, mixed, no difference, hurts, safety or untested. The skill table in [docs/skills.md](skills.md) shows each skill's status, and [docs/inventory.md](inventory.md) lists every part with its source or its plan to be tested. Most skills are still untested, so the inventory doubles as the list of what we measure next.
