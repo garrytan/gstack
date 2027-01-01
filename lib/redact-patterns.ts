@@ -658,6 +658,17 @@ export function isPlaceholderSpan(span: string): boolean {
   const isCompound = span.includes("://") || span.includes("@");
   if (!isCompound && PLACEHOLDER_SUBSTRING.some((re) => re.test(span))) return true;
   return false;
+
+/**
+ * True when a span is a pure template literal composed only of ${...} interpolations.
+ * This exempts TypeScript template literals like `${foo}` or `${foo}${bar}` from the
+ * env.kv secret pre-gate, while still catching real secrets in template positions.
+ */
+export function isPureTemplateLiteral(span: string): boolean {
+  if (!/^\$\{/.test(span) || !/\}$/.test(span)) return false;
+  const cleaned = span.replace(/\$\{[^}]*\}/g, '');
+  return /^\s*$/.test(cleaned);
+}
 }
 
 /** Canonical 8-4-4-4-12 hex UUID. Global: a line may hold several. */
@@ -2157,6 +2168,7 @@ export const PATTERNS: RedactPattern[] = [
       (concatenationHoldsSecret(match) ||
         (!isPlaceholderSpan(span) &&
           !/^\$\{?[A-Za-z_]/.test(span) &&
+          !isPureTemplateLiteral(span) &&
           !isBareEnvRead(span, match) &&
           !isCallExpression(span, match) &&
           !isSourceExpression(span, match, opts?.sourcePath) &&
