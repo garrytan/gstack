@@ -67,7 +67,7 @@ git clone --branch stable --single-branch --depth 1 https://github.com/garrytan/
 An agent adds `--yes` after `./setup`. This changes your home folder and leaves your repository alone. It adds:
 
 - the commands;
-- two hooks, which run by themselves. One refuses commands that would wipe a disk or your home folder. In Claude Code, the other closes gstack's session log. In Codex, it holds edits inside a folder when you ask for that, and both start only after you've trusted them: type `/hooks`;
+- two hooks, which run by themselves. One refuses commands that would wipe a disk or your home folder. In Claude Code, the other closes gstack's session log. In Codex, it holds edits inside a folder when you ask for that, and both start only after you've trusted them. Codex asks when you next open it;
 - a browser for testing web pages, if it doesn't find one;
 - a count of how gstack is used, without your name. Setup says whether it's on, and [how to turn it off](privacy.md).
 
@@ -88,7 +88,7 @@ To take it out again, run `bin/gstack-uninstall` in the gstack folder ([details]
 
 The last line changes only when you say so. gstack's own file is [AGENTS.md](../AGENTS.md).
 
-**Use it.** Open a new session in your repository, so that it sees the commands. In Codex, type `$` instead of `/`.
+**Use it.** Open a new session in your repository, so that it sees the commands. In Codex, type `$` instead of `/`, as in `$review`. Codex's own list shows the same command as `gstack-review`.
 
 1. `/office-hours` and your idea. It says go, not like this, or what to find out first.
 2. Ask your agent to build it on a new branch, with tests.
