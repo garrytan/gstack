@@ -2,7 +2,7 @@
 name: ci-audit
 preamble-tier: 1
 version: 0.3.0
-description: "Audit GitHub Actions speed, critical path, runner spend, cache, concurrency, and VM defaults. Use for: ci audit, ci speed, why is ci slow. (gstack)"
+description: "Find what makes GitHub Actions slow or expensive, and prove whether a change helped. Use for: ci audit, ci speed, why is ci slow, ci cost audit. (gstack)"
 allowed-tools:
   - Bash
   - Read
@@ -62,13 +62,13 @@ DONE/DONE_WITH_CONCERNS/BLOCKED/NEEDS_CONTEXT;last,PLAN MODE EXCEPTION;--outcome
 
 # /ci-audit — CI Speed, Critical Path, and Cost Audit
 
-Audit GitHub Actions workflows, PR wall-clock critical paths, runner-minute trends, billing CSVs, CI scripts, and ephemeral VM defaults deterministically using `bin/gstack-ci-audit` (zero LLM cost).
+Find what makes GitHub Actions slow or expensive with `bin/gstack-ci-audit` (no LLM cost), and prove whether a change helped.
 
 **HARD GATE:** Report-only by default. Do NOT edit workflows, scripts, or provider configs unless the user explicitly asks you to apply fixes.
 
 ## 1. Pick the Right Mode
 
-- **Offline static audit** (0 credentials, 0 API calls; runs `CI-01`, `CI-03c`, `CI-04`, `CI-05` candidates, `CI-06`, `CI-08`, `CI-09a`, `CI-09c`, `CI-10`..`CI-12` and `CI-14`; not `CI-00`, `CI-02`, `CI-03a`, `CI-03b`, `CI-07`, `CI-09b` or `CI-13`, so don't report those as checked):
+- **Offline static audit** (0 credentials, 0 API calls; not `CI-00`, `CI-02`, `CI-03a`, `CI-03b`, `CI-07`, `CI-09b`, `CI-13`, `CI-17` or `CI-18`, so don't report those as checked):
   ```
   ~/.claude/skills/gstack/bin/gstack-ci-audit static --root .
   ```
@@ -76,38 +76,38 @@ Audit GitHub Actions workflows, PR wall-clock critical paths, runner-minute tren
   ```
   ~/.claude/skills/gstack/bin/gstack-ci-audit diff --base origin/main
   ```
-- **PR speed & critical-path profile** (requires `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth login`; 2-phase `head_sha` collector, rolling 14d window ending now):
+- **PR speed & critical-path profile** (needs `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth login`; last 14 days):
   ```
   ~/.claude/skills/gstack/bin/gstack-ci-audit speed --days 14 --runs 100
   ```
-  Pass `--workflow <name|path>` (with `--runs 50` on 1,000/hr CI tokens) to profile one workflow directly (~53 calls cold, 0 job calls warm via compressed v2 disk cache).
-- **Live runtime, weekly alarm & billing CSV reconciliation** (add `--offline` with CSV for 0 API calls; `--no-speed` skips opportunistic speed stats):
+  `--workflow <name|path>` with `--runs 50` profiles one workflow (~53 calls; use it on 1,000/hr CI tokens).
+- **Live runtime, weekly alarm & billing CSV** (push and manual runs too; `--billing-csv invoice.csv` adds a bill, with `--offline` for 0 API calls; `--no-speed` skips speed stats):
   ```
   ~/.claude/skills/gstack/bin/gstack-ci-audit run --days 7 --public-safe
-  ~/.claude/skills/gstack/bin/gstack-ci-audit run --billing-csv invoice.csv
   ```
-  Repeat `--repo owner/name` for fleet rollup. Pass `--prior-snapshots` / `--snapshot-out` for `CI-00` 4-week medians and weekly PR latency snapshots.
-- **Opt-in live VM check & cache maintenance:**
+  Repeat `--repo owner/name` for a fleet. `--prior-snapshots` / `--snapshot-out` feed `CI-00`. `--deadline-s 900` for busy repositories. `--check-ubicloud-vms --keep-file keep.md` looks at live VMs; `cache prune` clears the cache.
+- **Before/after comparison** of any CI change, 5+ runs a side:
   ```
-  ~/.claude/skills/gstack/bin/gstack-ci-audit run --check-ubicloud-vms --keep-file keep.md
-  ~/.claude/skills/gstack/bin/gstack-ci-audit cache prune
+  ~/.claude/skills/gstack/bin/gstack-ci-audit compare --before 101,102,103,104,105 --after 201,202,203,204,205
   ```
 
-Add `--json` for pure JSON on stdout (structured JSON errors on stderr), `--public-safe` before posting publicly, or `--no-waivers` to inspect all open findings.
+Add `--json` for JSON on stdout (errors on stderr), `--public-safe` before posting publicly, or `--no-waivers` to see all findings.
 
-## 2. Checks (`CI-00`..`CI-14`)
+## 2. What It Checks
 
-- **Cost & reliability (`CI-00`..`CI-09`):** `CI-00` weekly minute/spend jump (`>=+25%` vs 4-wk median); `CI-01` premium/`>=32 vCPU` & CSV rate divergence (`>=1.15x`); `CI-02` redundant PR dispatches (`>1.5x`); `CI-03a/b/c` reuse hit rate (`<70%`), 10 GB cache churn, volatile keys; `CI-04` sleeps/polls on paid `>=8 vCPU` runners (`high`) & standard PR runners (`medium`); `CI-05` free standard runner eligibility (public repos only); `CI-06` missing/broken PR `concurrency`; `CI-07` `>15%` fail/cancel waste; `CI-08` script pagination/silent-zero bugs; `CI-09a/b/c` VM defaults/GC/TTL, live aged VMs, 90d billing-alert attestation.
-- **Speed & critical path (`CI-10`..`CI-14`):**
-  - **CI-10** — Full `fetch-depth: 0` checkout on PR jobs (recommends shallow single-ref fetch instead of `blob:none` for offline blob readers).
-  - **CI-11** — Missing/invalid `timeout-minutes` (`high` on paid/non-standard runners, `medium` on free runners).
-  - **CI-12** — Pure lint/format/typecheck job serialized behind heavy build/test without outputs/result/artifacts (inspection lead noting implicit skip/failure gating).
-  - **CI-13** — Runtime unsharded long-pole job (`p50 > 90s`) or explicit-axis shard skew (`>1.5x` and `>=15s` tail, same OS; abstains on version matrices).
-  - **CI-14** — Static uncached non-fast installs (exempts `bun`/`uv`/`RUNNER_TEMP`) + runtime PR cache-save tax (`>=15s`); a slow cache restore stays a non-blocking lead (no hit rate or pays-for-itself verdict is inferred).
+- **Cost & reliability (`CI-00`..`CI-09`):** weekly jump; premium or oversized runners; repeated PR runs; cache reuse and churn; sleeps on paid runners; free-runner candidates; PR `concurrency`; failed or cancelled waste; billing scripts that hide gaps; VM defaults and leftovers.
+- **Speed (`CI-10`..`CI-14`):** full-history checkouts; missing `timeout-minutes`; lint waiting behind builds; one long unsharded job or uneven shards; uncached installs and slow cache saves.
+- **Speed leads (`CI-15`..`CI-20`):** throwaway databases that wait for the disk; image builds without layers; slow installs despite a cache; pushes nobody waits for; event jobs that start for nothing; caches only PRs save. A lead is a place to look, not a finding: report it as one, and as unproven while it says `not measured`.
 
-Full YAML recipes, API budgets, and templates (`ci-audit/templates/`) live in `docs/ci-audit.md`.
+Thresholds, recipes, API budgets and limits: `docs/ci-audit.md`. When the time goes into a test, lint or compile step, read the matching part of `docs/ci-techniques.md`.
 
-## 3. Exit Codes & Reporting
+## 3. Fix and Prove (only when asked)
 
-- `0` pass | `1` findings `>= --fail-on` | `2` input/config/flag/workflow/base-ref error | `3` GitHub auth/rate-limit/API error | `4` incomplete/truncated (`--allow-partial` degrades to `0`/`1`) | `70` internal error (redacted trace + incident ID).
-- Always report verbatim `CI_AUDIT_SPEED:` (when present) and `CI_AUDIT:` summary lines, cite measured wall time and each bottleneck's critical-path share (the tool estimates no "seconds saved"), state `estimated_minutes_only` / `lower_bound` / `unverified` caveats plainly, and wait for approval before editing files.
+1. Take the lead or finding with the most measured time. One change per branch and PR; keep tests, retries and timeouts as they are.
+2. Start 5+ runs of the old and the new version alternately, then run `compare`.
+3. Put its numbers in the PR. **Faster:** recommend merging. **No benefit:** recommend closing. **Can't tell:** add the runs it asks for, or say so. Never merge, and never call a change faster without that verdict.
+
+## 4. Exit Codes & Reporting
+
+- `0` pass or any `compare` verdict | `1` findings `>= --fail-on` | `2` input/config error | `3` GitHub auth/rate-limit/API error | `4` incomplete (`--allow-partial` degrades to `0`/`1`) | `70` internal error.
+- Report `CI_AUDIT_SPEED:` (when present) and `CI_AUDIT:` verbatim, cite measured wall time and each bottleneck's critical-path share, state `estimated_minutes_only` / `lower_bound` / `unverified` plainly, and estimate no savings.

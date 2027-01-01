@@ -18,7 +18,7 @@ Conventions:
 - [/canary](canary/SKILL.md): Post-deploy canary monitoring.
 - [/captain](captain/SKILL.md): Run a crew of coding agents (/crew): one Captain starts workers under a daily spending limit, and each worker lands its own change.
 - [/careful](careful/SKILL.md): Safety guardrails for destructive commands (not for general coding cautions).
-- [/ci-audit](ci-audit/SKILL.md): Audit GitHub Actions speed, critical path, runner spend, cache, concurrency, and VM defaults.
+- [/ci-audit](ci-audit/SKILL.md): Find what makes GitHub Actions slow or expensive, and prove whether a change helped.
 - [/codex](codex/SKILL.md): OpenAI Codex CLI wrapper: three modes.
 - [/complexity-killer](complexity-killer/SKILL.md): Rank safe simplifications across CI, hooks, rules, and docs: cost, harm, safe cut, and rollback.
 - [/context-restore](context-restore/SKILL.md): Restore working context from /context-save.

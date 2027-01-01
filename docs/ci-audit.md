@@ -34,13 +34,16 @@ bin/gstack-ci-audit speed --workflow .github/workflows/free-tests.yml --runs 50
 # 5. Live runtime cost & weekly alarm + optional billing CSV
 bin/gstack-ci-audit run --days 7 --public-safe
 bin/gstack-ci-audit run --billing-csv invoice.csv --offline
+
+# 6. Did a change make CI faster? (5 or more runs on each side)
+bin/gstack-ci-audit compare --before 101,102,103,104,105 --after 201,202,203,204,205
 ```
 
 ## Commands
 
 ### `static` (default)
 
-Scans every `.github/workflows/*.{yml,yaml}` file and repository CI/VM scripts offline with zero credentials or API calls. Evaluates `CI-01`, `CI-03c`, `CI-04` (paid `>=8 vCPU` + standard PR runners), `CI-05`, `CI-06`, `CI-08`, `CI-09a/c`, `CI-10`, `CI-11`, `CI-12`, and `CI-14` static. Runtime-only `CI-13` is omitted from `static`/`diff`.
+Scans every `.github/workflows/*.{yml,yaml}` file and repository CI/VM scripts offline with zero credentials or API calls. Evaluates `CI-01`, `CI-03c`, `CI-04` (paid `>=8 vCPU` + standard PR runners), `CI-05`, `CI-06`, `CI-08`, `CI-09a/c`, `CI-10`, `CI-11`, `CI-12`, and `CI-14` static. Runtime-only `CI-13` is omitted from `static`/`diff`. It also lists [speed leads](#speed-leads-ci-15-to-ci-20) `CI-15`, `CI-16`, `CI-19` and `CI-20`, not measured.
 
 ### `diff`
 
@@ -49,6 +52,7 @@ Compares the current checkout against a base git ref to block new CI regressions
 - Defaults `--base` to `origin/$GITHUB_BASE_REF` when set, otherwise `origin/HEAD`, pinning all base reads to the resolved commit OID.
 - Reads the entire `.gstack/ci-audit.json` (waivers, thresholds, rates, `reuse_jobs`, `speed`, `billing_alert`) **exclusively from `--base`**, so pull requests cannot self-waive or loosen thresholds.
 - Fails loudly with exit `2` (`CI_AUDIT_BASE_REF_MISSING`) and the exact single-ref `git fetch` command in shallow clones missing the base ref.
+- Lists speed leads only when the change brings them in. They never block.
 - Prints a copy-paste JSON waiver escape hatch when new blocking findings require maintainer approval on the base branch.
 
 ### `speed` (PR wall-clock critical path, step drill-down, shard skew)
@@ -134,6 +138,52 @@ CI_AUDIT_SPEED: wall_p50_s=<N|null> wall_p95_s=<N|null> waiting_p95_s=<N|null> r
 CI_AUDIT: status=<pass|findings|incomplete> critical=<N> high=<N> medium=<N> unverified=<N> coverage=<exact|lower_bound|static> rates_as_of=<YYYY-MM-DD>
 ```
 
+### `compare`: did it get faster?
+
+`compare` reads two lists of runs of one workflow and answers **faster**, **no benefit** or **can't tell**. It works for any change, not only for one `/ci-audit` proposed.
+
+```bash
+bin/gstack-ci-audit compare --before 101,102,103,104,105 --after 201:1-5 --job e2e
+```
+
+A run is a run id; `201:2` is its second attempt and `201:1-5` its first five. `--job` compares one job instead of the whole workflow. `--no-tests` is for workflows that run no tests. Every answer exits `0`; `--json`, `--out` and `--public-safe` work as elsewhere.
+
+**How to get fair runs.** Start at least 5 runs on each side, on the same runner type. Best is the same commit with the old and the new setting; second best is two commits that differ only in the change. Start them alternately (before, after, before, after), so a slow hour hits both sides. Re-running a finished run is fine when all its jobs run again; attempts that re-ran only the failed jobs are left out.
+
+**What it reports:** median and slowest time, wait for a runner, runner minutes, failed runs, tests run and skipped (from the job logs), runner labels, and the jobs that changed most. What the logs or the API don't say reads "not measured". Time is how long at least one job was working, so a wait for a free runner never counts as a change. Only green runs are timed.
+
+**The rule:**
+
+1. Each side needs 5 green runs. With fewer, the answer is "can't tell".
+2. A gain counts from 5 seconds or 5% of the old median, whichever is more. Less isn't worth a change that somebody has to maintain.
+3. From all before/after pairs it works out the range the real gain lies in, 95% of the time, whatever the shape of the run times (the Mann-Whitney method). **Faster:** the whole range is above zero and the median gain counts. **No benefit:** the range rules out a gain that counts, or the change made it slower. Anything else is "can't tell", with the number of runs that would probably settle it.
+4. "Faster" turns into "can't tell" when the after-runs did less or ran elsewhere: fewer tests, more skipped tests, a missing job, a new `continue-on-error`, `|| true`, retry or skip, a longer timeout, more failed runs, other runner labels, or test counts that can't be read. The report names the reason.
+
+In made-up runs without any real change, this calls about 1 in 40 comparisons "faster" by chance. With 5 runs on each side it finds a real 20% gain nine times in ten when runs differ by about 8%, but only four times in ten when they differ by 15%: there, take 10 or more.
+
+**After the answer:** keep what is faster. For "no benefit", take the change back out. For "can't tell", add the runs it asks for, or find out why the runs differ so much.
+
+## Speed leads (`CI-15` to `CI-20`)
+
+A lead is a place that often costs CI time. It is listed apart from findings, never changes the status, the counts or the exit code, and never blocks a pull request. `static` and `diff` list leads as `not measured`; `run` and `speed` put run times next to them and sort the expensive ones first. `speed` samples pull request runs only, so use `run` for workflows that start on a push, a schedule or by hand.
+
+| Lead | Needs run times | What it points at | What it leaves alone |
+|---|---|---|---|
+| **CI-15** | | A Postgres, MySQL or MariaDB that is thrown away after the job and still waits for the disk at every commit (one lead per repository) | Jobs named after durability, crashes, recovery, replication or speed; databases already relaxed or in memory |
+| **CI-16** | | A pull request job that builds a container image with no layers from an earlier build | Builds with a layer cache or `--no-cache`, runners that keep layers themselves, workflows that start only when the image's own files change |
+| **CI-17** | yes | An install step that is slow although its job restores a cache for it | Fewer than 8 measured jobs; a single slow one |
+| **CI-18** | yes | Pushes to the default branch that run in full although a newer push already waits, from 30 runner minutes in the window | Workflows that deploy, publish or may write to the repository |
+| **CI-19** | | A comment, review, label or `workflow_run` job that takes a runner before it checks whether the event concerns it | Jobs with an `if`; jobs that answer every event |
+| **CI-20** | | A cache only pull requests save, which no other pull request can read | Keys made for one pull request or commit; runners with their own cache |
+
+Run times decide. A lead tagged `measured` costs enough to try something; `measured, small` doesn't. To silence one for good, waive its fingerprint like a finding's.
+
+For what happens inside a slow test, lint or compile step, see [What to do about a slow CI step](ci-techniques.md).
+
+## Fixing something and proving it
+
+The audit only reports. When you ask `/ci-audit` to fix something, it makes one change per pull request on a branch of its own, compares runs before and after, and puts the numbers in the pull request. It never merges. If the answer is "no benefit", it recommends closing the pull request.
+
 ## Known limitations
 
 `speed` reports measured timings and advice, not proof. Check a finding against the cited runs before you act on it in these cases:
@@ -155,7 +205,11 @@ CI_AUDIT: status=<pass|findings|incomplete> critical=<N> high=<N> medium=<N> unv
 - **Expired waivers on advisory `CI-14` leads.** Advisory `CI-14` restore leads (`status: "candidate"`) never trigger `--fail-on` and do not need waivers; adding a time-limited waiver that later expires changes the finding's status to `expired_waiver`, which does count toward `--fail-on`.
 - **Unscoped waivers in multi-repo runs.** In a multi-repo `run`, legacy unscoped waivers from the local checkout's `.gstack/ci-audit.json` apply only to that checkout's own GitHub repository (inferred from a GitHub `origin` URL, and disabled under `--remote`). Explicit `--config` files in multi-repo runs require repo-scoped fingerprints (`CI-10:owner/repo:...`) to waive repo-scoped findings.
 
-## All 15 Checks (`CI-00`..`CI-14`)
+- **Leads read text, not intent (`CI-15` to `CI-20`).** A database started by a program rather than by the workflow or a script it calls is not seen, nor is an image cache set up inside a script of another repository. `CI-17` and `CI-20` rest on fixtures and one case of our own: we found no open case in the repositories we tried them on.
+- **`compare` counts tests from logs.** It knows the summaries of bun, Jest, Vitest, Pytest, unittest, Cargo, nextest, RSpec, Minitest, Maven, .NET, PHPUnit, Playwright, Mocha, Node and Go. With another runner, "faster" becomes "can't tell" unless you pass `--no-tests` and check the tests yourself. Without `go test -v`, Go counts packages, not tests.
+- **`compare` sees skips and retries only in the change between two commits.** When each side mixes several commits, it compares the last of each.
+
+## All 15 finding checks (`CI-00`..`CI-14`)
 
 | Check | Mode | What it catches | Honesty & safety guard |
 |---|---|---|---|
@@ -177,7 +231,7 @@ CI_AUDIT: status=<pass|findings|incomplete> critical=<N> high=<N> medium=<N> unv
 
 Every cost savings estimate uses single-cause per-`job_attempt_id` precedence so `deduplicated_savings <= observed_total`.
 
-## Copy-Paste YAML Recipes (`CI-10`..`CI-14`)
+## Copy-Paste YAML Recipes
 
 ### `CI-10`: Shallow checkout + single-ref base fetch (offline-diff safe)
 
@@ -231,6 +285,8 @@ jobs:
         shard: [1, 2, 3, 4]
 ```
 
+When the shards exist and are uneven, more of them won't help: [split them by recorded test time](ci-techniques.md#split-shards-by-recorded-time).
+
 ### `CI-14`: Lockfile-keyed cache + restore-only on PRs
 
 ```yaml
@@ -250,6 +306,68 @@ jobs:
     path: ~/.cache/deps
     key: deps-${{ runner.os }}-${{ hashFiles('**/lockfile') }}
 ```
+
+### `CI-15`: A throwaway database without crash protection
+
+Only for a database nobody reads after the job. Never for tests of durability, crash recovery or database speed.
+
+```yaml
+services:
+  postgres:
+    image: postgres:17
+    command: postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+steps:
+  - run: psql "$DATABASE_URL" -Atc 'SHOW fsync' | grep -qx off   # proves it took effect
+```
+
+GitHub.com accepts `command` for service containers since April 2026. On an older GitHub Enterprise Server, set it in the first step, as a superuser:
+
+```bash
+psql "$DATABASE_URL" -c 'ALTER SYSTEM SET fsync = off' -c 'ALTER SYSTEM SET synchronous_commit = off' \
+  -c 'ALTER SYSTEM SET full_page_writes = off' -c 'SELECT pg_reload_conf()'
+```
+
+MySQL and MariaDB, as root: `SET GLOBAL innodb_flush_log_at_trx_commit = 0; SET GLOBAL sync_binlog = 0;`. It shortens suites that write a lot and does nothing for the others.
+
+### `CI-16`: Image layers from an earlier build
+
+```yaml
+- uses: docker/setup-buildx-action@v3
+- uses: docker/build-push-action@v6
+  with:
+    context: .
+    load: true
+    tags: app:ci
+    cache-from: type=gha,scope=app
+    # Pull requests read; the default branch writes the layers they read.
+    cache-to: ${{ github.event_name == 'push' && 'type=gha,scope=app,mode=max' || '' }}
+```
+
+The pull request's own code still goes in with `COPY` and is built in this run. Put slow layers that rarely change before that `COPY`, and a commit or date `ARG` after them. Pass secrets with `--secret`, never as `ARG` or `COPY`: the cache keeps every layer. The workflow has to run on pushes to the default branch too. Above a few GB, loading the cache can take longer than the build.
+
+### `CI-18`: Newer pushes replace waiting ones
+
+```yaml
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+```
+
+GitHub finishes the run that is working, keeps the newest waiting one and drops those in between. Not every commit gets a result of its own any more, so keep per-commit runs where a release or a rule needs them, and never do this to a workflow that deploys.
+
+### `CI-19`: Filter the event before a runner starts
+
+```yaml
+jobs:
+  deploy:
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/deploy')
+```
+
+The `if` only filters. Whether the person may deploy is still checked in the job.
+
+### `CI-20`: The default branch saves, pull requests read
+
+The restore and save steps under `CI-14` do this. The saving job must run on a push to the default branch or on a schedule.
 
 ## Config Overrides (`.gstack/ci-audit.json`)
 
@@ -295,7 +413,7 @@ In shallow depth-1 CI suites (where `origin/main` is not fetched), commit a base
 | Exit code | Meaning |
 |---|---|
 | `0` | Pass (complete run with zero findings `>= --fail-on`; `--allow-partial` converts exit `4` into the normal `0`/`1` verdict) |
-| `1` | Findings meeting or exceeding `--fail-on` (advisory `CI-14` `candidate` leads and `unverified_dynamic` findings never trigger `--fail-on`) |
+| `1` | Findings meeting or exceeding `--fail-on` (speed leads, advisory `CI-14` `candidate` leads and `unverified_dynamic` findings never trigger `--fail-on`) |
 | `2` | Input error (bad arguments, disallowed flag for subcommand, unknown/ambiguous `--workflow`, invalid `--repo`, coincident `--out`/`--markdown-out`, invalid config/CSV, missing base ref, unsafe path) |
 | `3` | Dependency or GitHub API error (missing `gh`/`GH_TOKEN`/`GITHUB_TOKEN`, 401 auth, 404 repo access, low rate limit, non-retryable or malformed 2xx API error) |
 | `4` | Incomplete or truncated coverage (`CI_AUDIT_TRUNCATED` or `CI_AUDIT_INCOMPLETE`) |
