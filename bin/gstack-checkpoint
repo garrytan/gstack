@@ -1,6 +1,5 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null
 import { pruneOldGenerations } from '../lib/autoplan-checkpoint';
-import { pruneOldShipBudgetMirrors, checkpointDir } from '../lib/ship-budget';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -13,9 +12,7 @@ for (let i = 0; i < args.length; i++) {
 }
 if (!olderThan) { console.error('usage: gstack-checkpoint prune --older-than <days>'); process.exit(2); }
 const autoplanRoot = process.env.GSTACK_AUTOPLAN_CHECKPOINT_DIR;
-const shipRoot = checkpointDir(process.env);
 let removed: string[] = [];
 if (autoplanRoot) removed = removed.concat(pruneOldGenerations(autoplanRoot, days));
-if (shipRoot) removed = removed.concat(pruneOldShipBudgetMirrors(shipRoot, days));
 console.log(`PRUNED: ${removed.length} run(s)`);
 for (const r of removed) console.log(r);
