@@ -4538,8 +4538,8 @@ link_codex_skill_dirs() {
       skill_name=${skill_dir%/}; skill_name=${skill_name##*/}
       # A second name (codex_name:) comes and goes with the skill it stands for.
       named_for="$(grep -lsE "^codex_name:[[:space:]]*${skill_name#gstack-}[[:space:]]*$" "$SOURCE_GSTACK_DIR"/*/SKILL.md.tmpl | head -1)"
-      named_for="${named_for%/SKILL.md.tmpl}"; named_for="${named_for##*/}"; named_for="${named_for:-${skill_name#gstack-}}"
-      case "${_DISABLED_SKILLS:- }" in *" $named_for "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      named_for="${named_for%/SKILL.md.tmpl}"; named_for="${named_for##*/}"; named_for="${named_for:-$skill_name}"
+      case "${_DISABLED_SKILLS:- }" in *" ${named_for#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
       if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$named_for"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       # Skip the sidecar directory — it contains runtime asset symlinks (bin/,
       # browse/), not a skill. Linking it would overwrite the root gstack

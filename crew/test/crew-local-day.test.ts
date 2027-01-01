@@ -295,7 +295,7 @@ describe('one Captain per project', () => {
 
   test("with gstack's suggestions off it starts only when the owner named it", () => {
     const config = path.join(import.meta.dir, '../../bin/gstack-config');
-    expect(spawnSync(config, ['set', 'proactive', 'off'], { env, encoding: 'utf8' }).status).toBe(0);
+    expect(runScriptSync(config, ['set', 'proactive', 'off'], { env, encoding: 'utf8' }).status).toBe(0);
     const unasked = crew(['captain']), asked = crew(['captain', '--asked']);
     expect(unasked.stdout).toContain('--asked');
     expect(unasked.stdout).not.toContain('WHERE THE CREW STANDS');

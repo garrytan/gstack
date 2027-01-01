@@ -272,6 +272,7 @@ function expectedCoreInstalledNames(): string[] {
 
 function expectedCodexCoreInstalledNames(): string[] {
   const names = new Set<string>(EXPECTED_CORE.map(s => `gstack-${s}`));
+  names.add('gstack-take-goal-live-within-budget'); // /captain's second name in Codex
   names.add('gstack-upgrade');
   return [...names].sort();
 }
