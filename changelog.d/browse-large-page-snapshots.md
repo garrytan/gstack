@@ -1,1 +1,0 @@
-`$B snapshot -i` is faster on pages with thousands of elements: a page with 3,000 clickable items takes 0.1 seconds instead of 1.2, and a table with 1,000 clickable rows 0.3 instead of 0.9. What it prints is the same.
