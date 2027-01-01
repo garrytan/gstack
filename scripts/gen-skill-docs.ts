@@ -926,10 +926,10 @@ function renderCodexName(tmpl: string, outputPath: string, content: string): { o
   if (!name) return undefined;
   const skill = path.basename(path.dirname(outputPath));
   const dir = path.join(path.dirname(path.dirname(outputPath)), `gstack-${name}`);
-  const { description } = extractNameAndDescription(content);
+  const { name: first, description } = extractNameAndDescription(content);
   return {
     outputPath: path.join(dir, 'SKILL.md'),
-    content: `---\nname: ${name}\ndescription: |\n${description.replace(/^/gm, '  ')}\n---\n${GENERATED_HEADER.replace('{{SOURCE}}', tmpl)}\nRead \`../${skill}/SKILL.md\` (next to this page's folder) and follow it. \`$${skill}\` is the same skill.\n`,
+    content: `---\nname: ${name}\ndescription: |\n${description.replace(/^/gm, '  ')}\n---\n${GENERATED_HEADER.replace('{{SOURCE}}', tmpl)}\nRead \`../${skill}/SKILL.md\` (next to this page's folder) and follow it. \`$${first}\` is the same skill.\n`,
     metadata: { outputPath: path.join(dir, 'agents', 'openai.yaml'), content: generateOpenAIYaml(name, condenseOpenAIShortDescription(description)) },
   };
 }
