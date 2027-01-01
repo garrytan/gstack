@@ -65,5 +65,5 @@ Reader · Chat · Detail · Sheets
 
 ## Sheets
 - **Use:** only as tall as the task. Speechify sets speed in a short sheet with a large current value, fine steps and common presets.
-- **Use:** icon and label rows for actions, most used first, destructive last and separated.
+- **Use:** icon and label rows for actions, most used first. In a menu or a custom list of actions, put destructive ones last and separated. In a system action sheet (`confirmationDialog`), put them at the top, as Apple asks, with Cancel at the bottom.
 - **Avoid:** a second sheet on top of the first, or legal consent disguised as a small notice.
