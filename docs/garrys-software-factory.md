@@ -33,8 +33,8 @@ Your agent installs way 1 below, shows you what it changed, and then asks whethe
 
 | | You get | You need | You do |
 |---|---|---|---|
-| **1. One agent** | Commands that question an idea, review changes and open a pull request | Git, [Bun](https://bun.sh/) 1.4.2 or newer | Start each step |
-| **2. A Captain with workers** | One agent splits a goal and leads several others, each on its own branch, under a daily limit | Also [GitHub CLI](https://cli.github.com/), signed in | Give the goal, the amount and the permissions |
+| **1. One agent** | Commands that question an idea, review changes and open a pull request | Git, [Bun](https://bun.sh/) 1.4.2 or newer, and [GitHub CLI](https://cli.github.com/), signed in, to open pull requests | Start each step |
+| **2. A Captain with workers** | One agent splits a goal and leads several others, each on its own branch, under a daily limit | The same | Give the goal, the amount and the permissions |
 | **3. The full factory** | Also memory, tests of your prompts, a weekly look back, releases by themselves, and work that goes on without you | Also checks that run on every pull request, and a way to go live that your agent can start | Decide what's worth building |
 
 Start with way 1. Each way contains the one before it, and you can stop at any of them.
@@ -66,7 +66,14 @@ In Codex CLI:
 git clone --branch stable --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/gstack && cd ~/gstack && GSTACK_UPDATE_CHANNEL=stable ./setup --host codex
 ```
 
-An agent adds `--yes` after `./setup`. This changes your home folder and leaves your repository alone. It adds the commands and, in Claude Code, two hooks to `~/.claude/settings.json`. One refuses commands that would wipe a disk or your home folder, the other closes gstack's session log. gstack also counts how it's used, without your name; setup says so and [how to turn it off](privacy.md). `bin/gstack-uninstall` in the gstack folder [takes it all out again](uninstall.md).
+An agent adds `--yes` after `./setup`. This changes your home folder and leaves your repository alone. It adds:
+
+- the commands;
+- two hooks, which run by themselves. One refuses commands that would wipe a disk or your home folder. In Claude Code, the other closes gstack's session log. In Codex, it holds edits inside a folder when you ask for that, and both start only after you've trusted them: type `/hooks`;
+- a browser for testing web pages, if it doesn't find one;
+- a count of how gstack is used, without your name. Setup says whether it's on, and [how to turn it off](privacy.md).
+
+To take it out again, run `bin/gstack-uninstall` in the gstack folder ([details](uninstall.md)). In Codex, delete `~/gstack` afterwards. The downloaded browser stays in Playwright's own folder.
 
 **Tell every agent how your project works.** Add this to `AGENTS.md`, or to `CLAUDE.md` if that's the file you have. With both, use `AGENTS.md` and make sure `CLAUDE.md` has a line `@AGENTS.md`. Fill in the commands, and leave out what your project already says:
 
