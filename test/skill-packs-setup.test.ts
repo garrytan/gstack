@@ -884,13 +884,16 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
 
   test('/captain has two names in Codex: both are installed, lead to one page, and go together', () => {
     const f = makeSetupFixture();
-    for (const skill of f.allSkills) fs.copyFileSync(path.join(ROOT, skill, 'SKILL.md.tmpl'), path.join(f.installDir, skill, 'SKILL.md.tmpl'));
+    for (const skill of f.allSkills) {
+      fs.mkdirSync(path.join(f.installDir, skill), { recursive: true });
+      fs.copyFileSync(path.join(ROOT, skill, 'SKILL.md.tmpl'), path.join(f.installDir, skill, 'SKILL.md.tmpl'));
+    }
     const { runCodex, codexSkillsDir } = makeCodexRunner(f);
     const names = () => fs.readdirSync(codexSkillsDir).filter((n) => /captain|goal/.test(n)).sort();
     const run = () => { const r = runCodex([]); expect(r.status, r.stdout + r.stderr).toBe(0); };
     run();
-    expect(names()).toEqual(['gstack-captain', 'gstack-deliver-goal-within-budget']);
-    const second = path.join(codexSkillsDir, 'gstack-deliver-goal-within-budget');
+    expect(names()).toEqual(['gstack-captain', 'gstack-take-goal-live-within-budget']);
+    const second = path.join(codexSkillsDir, 'gstack-take-goal-live-within-budget');
     const leads = /`(\.\.\/[^`]+)`/.exec(fs.readFileSync(path.join(second, 'SKILL.md'), 'utf-8'))![1]!;
     expect(fs.readFileSync(`${second}/${leads}`, 'utf-8')).toContain('gstack-crew captain');
     fs.writeFileSync(path.join(f.stateRoot, 'config.yaml'), 'disabled_skills: captain\n');
