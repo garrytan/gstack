@@ -5,4 +5,4 @@
 - **A guide for slow steps.** [docs/ci-techniques.md](docs/ci-techniques.md) says how to recognize, check and shorten slow database, test, compile and cache steps, and when to leave them alone. It builds on the CI playbooks of StarSling and on posts by Pontus Abrahamsson and Vincent Koc.
 - **Fixes only when you ask.** Then it makes one change per pull request, puts the comparison in it, and leaves the merge to you.
 
-An upgrade adds `/ci-audit` and changes nothing else you chose. It adds no workflow and no check to your repositories. If you turned it off, it stays off: `~/.claude/skills/gstack/bin/gstack-config set disabled_skills ci-audit`, then run setup again.
+An upgrade adds `/ci-audit` and changes nothing else you chose. It adds no workflow and no check to your repositories. If you turned it off, it stays off. To turn it off now, run `~/.claude/skills/gstack/bin/gstack-config set disabled_skills ci-audit` (with the names already listed there, if any).
