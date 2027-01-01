@@ -1,3 +1,0 @@
-On your own machine, `/captain` now keeps to the money you allow for a day, its own last answers included. It counted too little, because Claude Code leaves its guesses at your next message out of the session file; those now count, and so do the Captain's first answer and the one still being written. It also stops earlier, while there is still money to land what is done, tell you, and say no to one more job. So on a small limit it starts less than before.
-
-A second Captain in the same project now recommends taking over only when the first one has gone quiet. While the first is still at work, it recommends leaving the job to it. You still decide.
