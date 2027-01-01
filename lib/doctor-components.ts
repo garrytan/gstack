@@ -177,6 +177,7 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   guard: CLAUDE_ONLY,
   health: CLAUDE_ONLY,
   'ios-clean': CLAUDE_ONLY,
+  'ios-design-guidelines': CLAUDE_ONLY,
   'ios-design-review': CLAUDE_ONLY,
   'ios-fix': CLAUDE_ONLY,
   'ios-qa': CLAUDE_ONLY,

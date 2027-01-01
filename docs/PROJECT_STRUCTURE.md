@@ -81,6 +81,7 @@ gstack/
 ├── design-consultation/ # /design-consultation skill (design system from scratch)
 ├── design-shotgun/  # /design-shotgun skill (visual design exploration; sections/live-variants.md = live mode, working coded versions on one page; assets/variant-switcher.js = the dev-only switcher it copies in)
 ├── design-motion/   # /design-motion skill (product motion for components in code; showcase loops: deterministic capture, MP4 and GIF exports)
+├── ios-design-guidelines/ # Opt-in /ios-design-guidelines skill (Apple guidance + shipping-app patterns for designing iOS screens)
 ├── design-taste/    # Opt-in /design-taste skill (interactive specimen canvas with design/assets/taste-canvas.js + fidelity verification via gstack-design-measure.ts check)
 ├── open-gstack-browser/  # /open-gstack-browser skill (launch GStack Browser)
 ├── connect-chrome/  # symlink → open-gstack-browser (backwards compat)
