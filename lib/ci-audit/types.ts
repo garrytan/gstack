@@ -26,6 +26,13 @@ export const ORDERED_CHECK_IDS = [
   'CI-12',
   'CI-13',
   'CI-14',
+  'CI-15',
+  'CI-16',
+  'CI-17',
+  'CI-18',
+  'CI-19',
+  'CI-20',
+  'CI-21',
 ] as const;
 
 export type CheckId = (typeof ORDERED_CHECK_IDS)[number];
@@ -98,6 +105,34 @@ export interface Finding {
   estimated_delta_runner_min?: number;
   estimated_delta_usd?: number;
   waiver?: WaiverInfo;
+}
+
+/** Where a lead applies. `job` is the workflow job id, `step` the step name as GitHub shows it. */
+export interface LeadLocation {
+  workflow: string;
+  job?: string;
+  step?: string;
+}
+
+/** What the sampled runs say about a lead. Absent when no run times were read. */
+export interface LeadMeasurement {
+  /** Time the lead is about, per run unless `unit` says otherwise. */
+  value: number;
+  unit: 's_per_run' | 'runner_min_in_window';
+  samples: number;
+  summary: string;
+  /** False when the measured time is too small to be worth a change. */
+  worth_trying: boolean;
+}
+
+/**
+ * Something that often makes CI slow, found in a workflow. A lead is a place to look, not a
+ * verdict: it lives outside findings[], never changes status, counts or the exit code, and
+ * stays a candidate until run times show that it costs something.
+ */
+export interface Lead extends Finding {
+  where: LeadLocation[];
+  measured?: LeadMeasurement;
 }
 
 export interface ExpiredWaiverNote {
@@ -364,6 +399,8 @@ export interface AuditReport {
   waived_findings: Finding[];
   expired_waivers: ExpiredWaiverNote[];
   counts: ReportCounts;
+  /** Speed leads (CI-15..CI-21), measured ones first. Advisory only. */
+  leads: Lead[];
   diff?: DiffSection;
   runtime?: RuntimeSection;
   speed?: SpeedSection;
@@ -622,6 +659,10 @@ export const CI_AUDIT_SCHEMAS = {
     ],
     properties: {
       mode: { enum: ['static', 'diff', 'run', 'speed'] },
+      leads: {
+        type: 'array',
+        description: 'Speed leads (CI-15..CI-21). Advisory: they never change status, counts or the exit code. status is candidate until run times show a cost (open).',
+      },
       speed: {
         type: 'object',
         description: 'PR wall-clock critical-path profiling section. Percentile fields are null when no eligible runs or step timings are unavailable (never fake 0s).',

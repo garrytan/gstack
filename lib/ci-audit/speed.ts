@@ -9,11 +9,13 @@ import {
 } from '../github-actions-history';
 import { parseEpochMs } from '../github-actions-normalize';
 import { extractCi14StaticJobRef, ci14StaticJobKey } from './checks/ci14-cache-static';
-import { computeCounts, findingsTriggerFailOn, isNonBlockingAdvisoryFinding } from './checks/registry';
+import { collectRunEvidence } from './checks/lead-support';
+import { computeCounts, findingsTriggerFailOn, isNonBlockingAdvisoryFinding, unwaivedLeads } from './checks/registry';
 import { runStaticCheckSuite } from './checks/static-suite';
 import { summarizeChecks } from './check-summary';
 import { applyWaivers, loadWorktreeConfig, resolveThresholds } from './config';
 import { WorkflowRevisionVerifier, matchRuntimeJobToYaml } from './job-match';
+import { collectLeads } from './leads';
 import { RATES_AS_OF, classifyRunnerLabel } from './pricing';
 import { compareAscii } from './sources';
 import {
@@ -676,19 +678,22 @@ export async function runSpeedAudit(opts: SpeedAuditOptions): Promise<SpeedAudit
   });
   cache?.prune({ maxMb: opts.cacheMaxMb ?? 100, nowMs: nowMsFn() });
 
-  const staticSuite = runStaticCheckSuite(
-    {
-      repoRoot: opts.repoRoot,
-      workflows: collected.sources.workflows,
-      scriptFiles: collected.sources.scriptFiles,
-      repoVisibility: collected.visibility !== 'unknown' ? collected.visibility : (config?.repo_visibility ?? 'unknown'),
-      customRates: config?.rates,
-      thresholds,
-      todayIsoDate,
-      billingAlertVerifiedAt: config?.billing_alert?.verified_at,
-    },
-    { includeCi05Static: false, includeLocalScripts: collected.localCheckout },
-  );
+  const staticCtx = {
+    repoRoot: collected.localCheckout ? opts.repoRoot : '',
+    workflows: collected.sources.workflows,
+    scriptFiles: collected.sources.scriptFiles,
+    repoVisibility: collected.visibility !== 'unknown' ? collected.visibility : (config?.repo_visibility ?? 'unknown'),
+    customRates: config?.rates,
+    thresholds,
+    todayIsoDate,
+    billingAlertVerifiedAt: config?.billing_alert?.verified_at,
+  };
+  const staticSuite = runStaticCheckSuite(staticCtx, { includeCi05Static: false, includeLocalScripts: collected.localCheckout });
+  const leads = collectLeads(staticCtx, collectRunEvidence({
+    workflows: collected.sources.workflows,
+    runs: collected.selectedRuns,
+    jobsByRunAttempt: collected.jobsByRunAttempt,
+  })).filter((l) => l.where.some((w) => !isWorkflowIgnored(w.workflow, opts.workflowFilter ? undefined : config?.speed?.ignore_workflows)));
 
   const ci03cCoveredJobs = new Set<string>();
   for (const f of staticSuite.findings) {
@@ -755,6 +760,7 @@ export async function runSpeedAudit(opts: SpeedAuditOptions): Promise<SpeedAudit
     waived_findings: waived,
     expired_waivers: expired,
     counts,
+    leads: unwaivedLeads(leads, config, todayIsoDate, opts.noWaivers),
     speed: speedEval.speed,
   };
 

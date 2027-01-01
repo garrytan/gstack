@@ -22,6 +22,7 @@ import {
   type CiAuditWeeklySnapshot,
   type FailOnLevel,
   type Finding,
+  type Lead,
   type RepoRuntimeBreakdown,
   type RuntimeSection,
   type SpeedSection,
@@ -37,7 +38,9 @@ import { runCi03aReuseHitRate, runCi03bCacheChurn } from './checks/ci03-runtime-
 import { runCi04Runtime, runCi05Runtime, runCi06Runtime, runCi07FailedWaste, type OwnerConcurrencyHeadroom } from './checks/ci04-07-runtime-jobs';
 import { runCi09bLiveVms, type LiveVmRecord } from './checks/ci09b-live-vms';
 import { ci14StaticJobKey, extractCi14StaticJobRef } from './checks/ci14-cache-static';
-import { computeCounts, findingsTriggerFailOn, isNonBlockingAdvisoryFinding } from './checks/registry';
+import { collectRunEvidence } from './checks/lead-support';
+import { computeCounts, findingsTriggerFailOn, isNonBlockingAdvisoryFinding, unwaivedLeads } from './checks/registry';
+import { collectLeads } from './leads';
 import { runStaticCheckSuite } from './checks/static-suite';
 import { analyzeRepoSpeed, isWorkflowIgnored } from './speed';
 import { rejectRepoDotSegments } from './speed-collect';
@@ -144,7 +147,7 @@ function evaluateCollectedRepo(
   attributor: SavingsAttributor,
   repoRoot: string,
   opts: { ownerHeadroom?: OwnerConcurrencyHeadroom; scopeRepoInFp: boolean; noSpeed?: boolean },
-): { checks: CheckSummary[]; findings: Finding[]; speed?: SpeedSection } {
+): { checks: CheckSummary[]; findings: Finding[]; leads: Lead[]; speed?: SpeedSection } {
   const thresholds = resolveThresholds(config);
   const reuseJobs = config?.reuse_jobs ?? ['reuse'];
   const staticCtx: StaticCheckContext = {
@@ -245,13 +248,19 @@ function evaluateCollectedRepo(
     ...c7Runtime.findings,
     ...speedFindings,
   ];
-  return { checks, findings, speed };
+  const leads = collectLeads(staticCtx, collectRunEvidence({
+    workflows: collected.sources.workflows,
+    runs: collected.runs,
+    jobsByRunAttempt: collected.jobsByRunAttempt,
+  }), opts.scopeRepoInFp ? collected.repo : undefined);
+  return { checks, findings, leads, speed };
 }
 
 interface CollectedTargetsBundle {
   collectedRepos: CollectedRepoRuntime[];
   offlineChecks: CheckSummary[];
   offlineFindings: Finding[];
+  offlineLeads: Lead[];
   workflowsFailed: WorkflowParseFailure[];
   uncoveredRanges: UncoveredRangeSummary[];
   truncationFlags: Set<string>;
@@ -274,6 +283,7 @@ async function collectAuditTargets(
   const collectedRepos: CollectedRepoRuntime[] = [];
   const offlineChecks: CheckSummary[] = [];
   const offlineFindings: Finding[] = [];
+  const offlineLeads: Lead[] = [];
   const workflowsFailed: WorkflowParseFailure[] = [];
   const uncoveredRanges: UncoveredRangeSummary[] = [];
   const truncationFlags = new Set<string>();
@@ -302,6 +312,7 @@ async function collectAuditTargets(
     const offlineSuite = runStaticCheckSuite(staticCtx, { includeCi05Static: false, includeLocalScripts: true });
     offlineChecks.push(...offlineSuite.checks);
     offlineFindings.push(...offlineSuite.findings);
+    offlineLeads.push(...collectLeads(staticCtx));
   } else {
     const deadlineMs = nowMsFn() + (opts.deadlineSeconds ?? 120) * 1000;
     const transport = opts.transport ?? new FetchGitHubTransport({ deadlineMs, nowMs: nowMsFn });
@@ -347,6 +358,7 @@ async function collectAuditTargets(
     collectedRepos,
     offlineChecks,
     offlineFindings,
+    offlineLeads,
     workflowsFailed,
     uncoveredRanges,
     truncationFlags,
@@ -499,10 +511,11 @@ function evaluateFleetCollectedRepos(
   repoRoot: string,
   noSpeed: boolean,
   multiRepo: boolean,
-): { checks: CheckSummary[]; findings: Finding[]; combinedSpeed?: SpeedSection } {
+): { checks: CheckSummary[]; findings: Finding[]; leads: Lead[]; combinedSpeed?: SpeedSection } {
   const headroomByOwner = buildOwnerHeadroomMap(collectedRepos);
   const checks: CheckSummary[] = [];
   const findings: Finding[] = [];
+  const leads: Lead[] = [];
   const repoSpeeds: SpeedSection[] = [];
   for (const col of collectedRepos) {
     const owner = (col.repo.split('/')[0] ?? col.repo).toLowerCase();
@@ -513,6 +526,7 @@ function evaluateFleetCollectedRepos(
     });
     checks.push(...ev.checks);
     findings.push(...ev.findings);
+    leads.push(...ev.leads);
     if (ev.speed) repoSpeeds.push(ev.speed);
   }
   const combinedSpeed: SpeedSection | undefined = repoSpeeds.length === 1
@@ -570,7 +584,7 @@ function evaluateFleetCollectedRepos(
           note: 'Multi-repo fleet: per-repository PR latency percentiles live in per_repo[]; top-level percentiles stay null to avoid blending distinct repositories.',
         }
       : undefined;
-  return { checks, findings, combinedSpeed };
+  return { checks, findings, leads, combinedSpeed };
 }
 
 /** Full live/CSV runtime audit entrypoint for `gstack-ci-audit run` (supports fleet rollup via repeatable --repo). */
@@ -662,6 +676,7 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
     opts.noWaivers,
     multiRepo ? { unscopedWaiverRepo } : undefined,
   );
+  const leads = unwaivedLeads([...bundle.offlineLeads, ...fleetEval.leads], config, todayIsoDate, opts.noWaivers, multiRepo ? { unscopedWaiverRepo } : undefined);
   const counts = computeCounts(active, waived, expired.length);
 
   const perRepo = buildPerRepoBreakdowns(collectedRepos, billing, attrSummary);
@@ -709,6 +724,7 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
     waived,
     expired,
     counts,
+    leads,
     runtime,
     speed: combinedSpeed,
     coverage,
@@ -735,6 +751,7 @@ function finalizeRuntimeAuditResult(p: {
   waived: Finding[];
   expired: AuditReport['expired_waivers'];
   counts: AuditReport['counts'];
+  leads: Lead[];
   runtime: RuntimeSection;
   speed?: SpeedSection;
   coverage: AuditReport['coverage'];
@@ -764,6 +781,7 @@ function finalizeRuntimeAuditResult(p: {
     waived_findings: p.waived,
     expired_waivers: p.expired,
     counts: p.counts,
+    leads: p.leads,
     runtime: p.runtime,
     ...(p.speed ? { speed: p.speed } : {}),
   };

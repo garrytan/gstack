@@ -469,7 +469,7 @@ export function applyWaivers(
           checkId === 'CI-01' || checkId === 'CI-03c' || checkId === 'CI-08'
           || checkId === 'CI-09' || checkId === 'CI-09a' || checkId === 'CI-09b' || checkId === 'CI-09c'
           || checkId === 'CI-10' || checkId === 'CI-11' || checkId === 'CI-12'
-          || checkId === 'CI-13' || checkId === 'CI-14'
+          || checkId === 'CI-13' || checkId === 'CI-14' || /^CI-(?:1[5-9]|2[01])$/.test(checkId)
           || ((checkId === 'CI-04' || checkId === 'CI-05') && rest.includes(':jobs.') && !rest.endsWith(':runtime'))
           || (checkId === 'CI-06' && (rest.endsWith(':workflow') || rest.endsWith(':workflow:push')));
         if (repoAllowsUnscoped && newlyScopedStaticOrSpeed) {

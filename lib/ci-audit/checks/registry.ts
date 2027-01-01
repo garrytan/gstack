@@ -25,10 +25,12 @@ import {
   type CiAuditConfig,
   type FailOnLevel,
   type Finding,
+  type Lead,
   type ReportCounts,
   type WorkflowParseFailure,
 } from '../types';
 import type { StaticCheckContext } from './ci01-premium-labels';
+import { collectLeads } from '../leads';
 import { runStaticCheckSuite } from './static-suite';
 
 function executeStaticChecks(
@@ -36,7 +38,7 @@ function executeStaticChecks(
   sources: DiscoveredSources,
   config: CiAuditConfig | null,
   todayIsoDate: string,
-): { checks: CheckSummary[]; findings: Finding[] } {
+): { checks: CheckSummary[]; findings: Finding[]; leads: Lead[] } {
   const ctx: StaticCheckContext = {
     repoRoot,
     workflows: sources.workflows,
@@ -49,7 +51,7 @@ function executeStaticChecks(
   };
 
   const suite = runStaticCheckSuite(ctx, { includeCi05Static: true, includeLocalScripts: true });
-  return { checks: suite.checks, findings: suite.findings };
+  return { checks: suite.checks, findings: suite.findings, leads: collectLeads(ctx) };
 }
 
 export function computeCounts(active: Finding[], waived: Finding[], expiredCount: number): ReportCounts {
@@ -205,6 +207,18 @@ function diffActiveFindings(
   };
 }
 
+/** Leads without the ones someone waived. An expired waiver brings the lead back and nothing else. */
+export function unwaivedLeads(
+  leads: Lead[],
+  config: CiAuditConfig | null,
+  todayIsoDate: string,
+  noWaivers?: boolean,
+  waiverOpts?: Parameters<typeof applyWaivers>[4],
+): Lead[] {
+  const waived = new Set(applyWaivers(leads, config, todayIsoDate, noWaivers, waiverOpts).waived.map((f) => f.fingerprint));
+  return leads.filter((l) => !waived.has(l.fingerprint));
+}
+
 export interface StaticAuditOptions {
   repoRoot: string;
   configPath?: string;
@@ -222,7 +236,7 @@ export function runStaticAudit(opts: StaticAuditOptions): { report: AuditReport;
     ? { config: null, source: 'none' as const }
     : loadWorktreeConfig(opts.repoRoot, opts.configPath);
   const sources = discoverWorktreeSources(opts.repoRoot);
-  const { checks, findings } = executeStaticChecks(opts.repoRoot, sources, config, todayIsoDate);
+  const { checks, findings, leads } = executeStaticChecks(opts.repoRoot, sources, config, todayIsoDate);
   const { active, waived, expired } = applyWaivers(findings, config, todayIsoDate, opts.noWaivers);
 
   const counts = computeCounts(active, waived, expired.length);
@@ -253,6 +267,7 @@ export function runStaticAudit(opts: StaticAuditOptions): { report: AuditReport;
     waived_findings: waived,
     expired_waivers: expired,
     counts,
+    leads: unwaivedLeads(leads, config, todayIsoDate, opts.noWaivers),
   };
 
   if (incomplete && !opts.allowPartial) return { report, exitCode: 4 };
@@ -421,6 +436,8 @@ export function runDiffAudit(opts: DiffAuditOptions): { report: AuditReport; exi
     waived_findings: headEvaluated.waived,
     expired_waivers: headEvaluated.expired,
     counts,
+    leads: unwaivedLeads(headRaw.leads, baseConfig, todayIsoDate, opts.noWaivers)
+      .filter((lead) => !baseRaw.leads.some((b) => b.fingerprint === lead.fingerprint)),
     diff: {
       base_ref: baseRef,
       new_findings: newFindings,

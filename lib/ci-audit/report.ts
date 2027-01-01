@@ -8,7 +8,7 @@ import { redactHttpCredentials } from '../github-actions-normalize';
 import { SafeReportRootError, assertNoUserSymlinks, ensurePrivateDirectory } from '../safe-report-root';
 import { resolveStateRoot } from '../state-root';
 import { formatSpeedSummaryLine, renderSpeedMarkdownSection, sanitizeSpeedForPublic } from './speed-report';
-import { CiAuditError, type AuditReport, type Finding } from './types';
+import { CiAuditError, type AuditReport, type Finding, type Lead } from './types';
 
 function redactSecrets(text: string): string {
   return redactHttpCredentials(text);
@@ -94,6 +94,34 @@ function sanitizeFindingForPublic(f: Finding, repoRoot: string): Finding {
   };
 }
 
+function sanitizeLeadForPublic(lead: Lead, root: string): Lead {
+  return {
+    ...sanitizeFindingForPublic(lead, root),
+    where: lead.where.map((w) => ({
+      workflow: sanitizePublicField(w.workflow, root),
+      ...(w.job ? { job: sanitizePublicField(w.job, root) } : {}),
+      ...(w.step ? { step: sanitizePublicField(w.step, root) } : {}),
+    })),
+    ...(lead.measured ? { measured: { ...lead.measured, summary: sanitizePublicField(lead.measured.summary, root) } } : {}),
+  };
+}
+
+function renderLeadLines(report: AuditReport): string[] {
+  const title = report.mode === 'diff' ? '## New Speed Leads' : '## Speed Leads';
+  if (report.leads.length === 0) return report.mode === 'diff' ? [] : ['', `${title}`, 'None (CI-15 to CI-21).'];
+  const lines = ['', title, 'Places that often cost CI time. They do not count as findings and never fail a run. Change one at a time and compare runs before and after.'];
+  for (const lead of report.leads) {
+    const loc = lead.line ? `${lead.file}:${lead.line}` : lead.file;
+    const tag = !lead.measured ? 'not measured' : lead.measured.worth_trying ? 'measured' : 'measured, small';
+    lines.push(`- [${tag}] ${lead.id} ${collapseNewlines(lead.title)} (${loc})`);
+    lines.push(`  Fingerprint: ${collapseNewlines(lead.fingerprint)}`);
+    if (lead.measured) lines.push(`  Run times: ${collapseNewlines(lead.measured.summary)}`);
+    lines.push(`  Evidence: ${collapseNewlines(lead.evidence)}`);
+    lines.push(`  Try: ${collapseNewlines(lead.recommendation)}`);
+  }
+  return lines;
+}
+
 function sanitizeRuntimeForPublic(rt: NonNullable<AuditReport['runtime']>, root: string): NonNullable<AuditReport['runtime']> {
   let sanitizedLedger = rt.ledger;
   if (rt.ledger) {
@@ -148,6 +176,7 @@ export function sanitizeReportForPublic(report: AuditReport): AuditReport {
     })),
     findings: report.findings.map((f) => sanitizeFindingForPublic(f, root)),
     waived_findings: report.waived_findings.map((f) => sanitizeFindingForPublic(f, root)),
+    leads: report.leads.map((l) => sanitizeLeadForPublic(l, root)),
     expired_waivers: report.expired_waivers.map((e) => ({
       ...e,
       fingerprint: sanitizePublicField(e.fingerprint, root),
@@ -272,6 +301,8 @@ export function renderTextReport(report: AuditReport, publicSafe = false): strin
   } else {
     lines.push('', r.mode === 'diff' ? 'No new CI findings introduced against base.' : 'No open findings.');
   }
+
+  lines.push(...renderLeadLines(r));
 
   if (r.expired_waivers.length > 0) {
     lines.push('', '## Expired Waivers (Original Severity Restored)');
