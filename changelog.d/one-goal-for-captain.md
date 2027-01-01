@@ -4,4 +4,4 @@
 - A small job gets no workers and no planning skill: it does the work itself.
 - The budget now counts everything from your message with the goal on, not only from its first `gstack-crew` command.
 - A Codex worker is stopped in the middle of its turn when it reaches its cap. Before, its cost was known only when the turn ended.
-- In Codex the skill is now called `$take-goal-live-within-budget`. Since version 0.176 Codex shows its model only the names of skills, so a name has to say what the skill is for.
+- In Codex it has a second name, `$deliver-goal-within-budget`, so that Codex can find it by itself: since version 0.176 Codex shows its model only the names of skills. `$gstack-captain` works as before. For a goal that only allows merging, type it.
