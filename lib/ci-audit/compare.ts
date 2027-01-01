@@ -38,6 +38,8 @@ interface RunSample {
   conclusion: string | null;
   time_s: number;
   queue_s: number;
+  longest_job: string;
+  longest_job_s: number;
   runner_min: number;
   tests: { ran: number; failed: number; skipped: number } | null;
 }
@@ -136,10 +138,14 @@ function jobQueueSeconds(j: HistoryJob): number | null {
   return from === null || to === null ? null : Math.max(0, (to - from) / 1000);
 }
 
+/** The end of a job name that only says which part of the same work it does: "e2e 3", "e2e 1/4". */
+const PART_NUMBER = / \d+(?:\/\d+)?$/;
+
+/** A job's own name, or all its matrix entries and numbered parts. */
 function isNamedJob(name: string, wanted: string): boolean {
-  const n = name.trim().toLowerCase();
   const w = wanted.trim().toLowerCase();
-  return n === w || n.startsWith(`${w} (`) || n.endsWith(` / ${w}`) || n.includes(` / ${w} (`);
+  const full = name.trim().toLowerCase();
+  return [full, full.replace(PART_NUMBER, '')].some((n) => n === w || n.startsWith(`${w} (`) || n.endsWith(` / ${w}`) || n.includes(` / ${w} (`));
 }
 
 async function readJobs(transport: HistoryTransport, repo: string, runId: number, attempt: number): Promise<HistoryJob[]> {
@@ -218,6 +224,7 @@ async function measureSide(
     if (ran.length === 0) { leftOut.push({ ref: a.ref, reason: opts.job ? `job "${opts.job}" did not run` : 'no job ran' }); continue; }
     if (conclusion !== 'success' && conclusion !== 'failure' && conclusion !== 'timed_out') { leftOut.push({ ref: a.ref, reason: `ended as ${conclusion ?? 'unknown'}` }); continue; }
     const queues = ran.map(jobQueueSeconds).filter((q): q is number => q !== null);
+    const longest = ran.reduce((x, j) => (jobSeconds(j) > jobSeconds(x) ? j : x));
     for (const j of ran) for (const l of j.labels) labels.add(l);
     if (conclusion === 'success') for (const j of ran) jobTimes.set(j.name, [...(jobTimes.get(j.name) ?? []), jobSeconds(j)]);
     runs.push({
@@ -226,6 +233,8 @@ async function measureSide(
       conclusion,
       time_s: opts.job ? Math.max(...ran.map(jobSeconds)) : workingSeconds(ran),
       queue_s: queues.length > 0 ? Math.max(...queues) : 0,
+      longest_job: longest.name,
+      longest_job_s: jobSeconds(longest),
       runner_min: ran.reduce((n, j) => n + jobSeconds(j), 0) / 60,
       tests: opts.noTests || conclusion !== 'success' ? null : await countTests(transport, repo, ran, runners),
     });
@@ -296,11 +305,21 @@ function fewerChecks(before: CompareSide, after: CompareSide, noTests: boolean):
 
 /** A job split into other matrix entries is not gone: the test counts say whether anything was lost. */
 function missingJobs(before: Side, after: Side, noTests: boolean): string[] {
-  const family = (name: string) => name.replace(/ \([^()]*\)$/, '');
+  const family = (name: string) => name.replace(PART_NUMBER, '').replace(/ \([^()]*\)$/, '');
   const families = new Set([...after.jobTimes.keys()].map(family));
   return [...before.jobTimes]
     .filter(([name, times]) => times.length === before.side.green && !after.jobTimes.has(name) && (noTests || !families.has(family(name))))
     .map(([name]) => `job "${name}" ran before but not after`);
+}
+
+/** Which jobs set the workflow's time: a change to any other job cannot show up in it. */
+function longestJobs(runs: RunSample[]): string {
+  const green = runs.filter((r) => r.conclusion === 'success');
+  const byJob = new Map<string, number[]>();
+  for (const r of green) byJob.set(r.longest_job, [...(byJob.get(r.longest_job) ?? []), r.longest_job_s]);
+  const list = [...byJob].sort((x, y) => y[1].length - x[1].length || Math.max(...y[1]) - Math.max(...x[1])).slice(0, 3)
+    .map(([name, times]) => `"${name}" in ${times.length} (${secondsText(Math.min(...times))} to ${secondsText(Math.max(...times))})`);
+  return `The longest job sets most of this time. Of ${green.length} green runs it was ${list.join(', ')}.`;
 }
 
 export function secondsText(s: number): string {
@@ -308,7 +327,7 @@ export function secondsText(s: number): string {
   return Math.abs(r) >= 120 ? `${Math.trunc(r / 60)}m${String(Math.abs(r % 60)).padStart(2, '0')}s` : `${r}s`;
 }
 
-function summarize(timing: TimingComparison | null, verdict: CompareReport['verdict'], blockers: string[], before: CompareSide, after: CompareSide): string {
+function summarize(timing: TimingComparison | null, verdict: CompareReport['verdict'], blockers: string[], before: CompareSide, after: CompareSide, oneJob: boolean): string {
   if (!timing || timing.gain_low_s === null || timing.gain_high_s === null) {
     return `Can't tell: there are ${before.green} green runs before and ${after.green} after, and it takes at least 5 on each side.`;
   }
@@ -324,7 +343,7 @@ function summarize(timing: TimingComparison | null, verdict: CompareReport['verd
   }
   const next = timing.runs_needed
     ? `About ${timing.runs_needed} runs per side should settle it.`
-    : 'The runs differ so much that more of them would not settle it soon: find the cause of the spread, compare one job with --job, or drop the change.';
+    : `The runs differ so much that more of them would not settle it soon: find the cause of the spread, ${oneJob ? '' : 'compare one job with --job, '}or drop the change.`;
   return `Can't tell: ${medians}, and ${range}. ${next}`;
 }
 
@@ -367,6 +386,9 @@ export async function runCompare(opts: CompareOptions): Promise<CompareReport> {
   if (b.side.median_runner_min !== null && a.side.median_runner_min !== null && a.side.median_runner_min > b.side.median_runner_min * 1.05) {
     notes.push(`It uses more runner time: ${b.side.median_runner_min.toFixed(1)} minutes per run before, ${a.side.median_runner_min.toFixed(1)} after.`);
   }
+  if (timing && timing.verdict !== 'faster' && new Set([...b.jobTimes.keys(), ...a.jobTimes.keys()]).size > 1) {
+    notes.push(`${longestJobs([...b.side.runs, ...a.side.runs])}${opts.job ? '' : ' A change to a shorter job does not show here: compare that job with --job.'}`);
+  }
   const jobs = opts.job ? [] : [...new Set([...b.jobTimes.keys(), ...a.jobTimes.keys()])].map((name) => ({
     name,
     before_s: b.jobTimes.has(name) ? medianOf(b.jobTimes.get(name)!) : null,
@@ -375,7 +397,7 @@ export async function runCompare(opts: CompareOptions): Promise<CompareReport> {
 
   return {
     schema_version: 1, mode: 'compare', repo, workflow: workflows[0] ?? '', job: opts.job ?? null,
-    verdict, summary: summarize(timing, verdict, blockers, b.side, a.side), blockers, notes, timing, before: b.side, after: a.side, jobs,
+    verdict, summary: summarize(timing, verdict, blockers, b.side, a.side, opts.job !== undefined), blockers, notes, timing, before: b.side, after: a.side, jobs,
   };
 }
 

@@ -143,7 +143,7 @@ CI_AUDIT: status=<pass|findings|incomplete> critical=<N> high=<N> medium=<N> unv
 bin/gstack-ci-audit compare --before 101,102,103,104,105 --after 201:1-5 --job e2e
 ```
 
-A run is a run id; `201:2` is its second attempt and `201:1-5` its first five. `--job` compares one job instead of the whole workflow. `--no-tests` is for workflows that run no tests. Every answer exits `0`; `--json`, `--out` and `--public-safe` work as elsewhere.
+A run is a run id; `201:2` is its second attempt and `201:1-5` its first five. `--job` compares one job instead of the whole workflow: with `--job e2e`, the jobs `e2e (1/3)` and `e2e 2` count as its parts, the slowest one is its time and their tests add up. Use it for a job split into shards, where the same test can land in another shard on the next run. `--no-tests` is for workflows that run no tests. Every answer exits `0`; `--json`, `--out` and `--public-safe` work as elsewhere.
 
 **How to get fair runs.** Start at least 5 runs on each side, on the same runner type. Best is the same commit with the old and the new setting; second best is two commits that differ only in the change. Start them alternately (before, after, before, after), so a slow hour hits both sides. Re-running a finished run is fine when all its jobs run again; attempts that re-ran only the failed jobs are left out.
 

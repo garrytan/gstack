@@ -255,6 +255,18 @@ describe('comparing real runs', () => {
     await expect(compare(side(1, BEFORE), side(1, BEFORE))).rejects.toThrow('on both sides');
   });
 
+  test('one job covers its numbered parts, and only those', async () => {
+    const parts = ['E2E (slow) 1', 'E2E (slow) 2', 'lint'];
+    const r = await compare(side(1, BEFORE, { jobs: parts }), side(11, AFTER, { jobs: parts }), {}, { job: 'E2E (slow)' });
+    expect(r).toMatchObject({ verdict: 'faster', before: { median_s: 600, median_runner_min: 20 } });
+  });
+
+  test('without a gain it names the job that sets the time', async () => {
+    const r = await compare(side(1, BEFORE, { jobs: ['test', 'lint'] }), side(11, BEFORE, { jobs: ['test', 'lint'] }));
+    expect(r.notes.join(' ')).toContain('"test" in 10 ');
+    expect((await compare(side(1, BEFORE), side(11, BEFORE))).notes.join(' ')).not.toContain('longest job');
+  });
+
   test('every verdict exits 0, and JSON carries it', async () => {
     const before = side(1, BEFORE);
     const after = side(11, BEFORE);

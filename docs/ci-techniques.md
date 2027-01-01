@@ -24,7 +24,7 @@ Three rules go for all of them:
 
 ## Databases in tests
 
-First see whether the database still waits for the disk after every commit (`CI-15`, [recipe](ci-audit.md#ci-15-a-throwaway-database-without-crash-protection)). It is the smaller change, and it makes the next two matter less.
+First see whether the database still waits for the disk after every commit (`CI-15`, [recipe](ci-audit.md#ci-15-a-throwaway-database-without-crash-protection)). It is the smaller change, and it makes the next two matter less. Measure it too: on GBrain's end-to-end tests (8 runs before, 5 after) the slowest test shard gained between 8 and 40 seconds of 9m27s, too little to count. The whole workflow was "can't tell", because another job sets its time and swings by minutes from run to run.
 
 ### Copy a migrated database per test file
 
@@ -142,4 +142,4 @@ Many of these ideas were collected by others, and their pages show real code for
 - Pontus Abrahamsson, [How we made our CI 3x faster](https://glass.ramp.com/news/how-we-made-our-ci-3x-faster)
 - Vincent Koc, [on cutting OpenClaw's CI cost](https://vincent.build/openclaw-ci-cost-reduction/)
 
-The text here is our own, and so are the two results from GBrain.
+The text here is our own, and so are the three results from GBrain.
