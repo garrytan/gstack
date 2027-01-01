@@ -16,7 +16,7 @@ import * as path from 'node:path';
 import { atomicWriteSync } from '../../lib/fs-atomic';
 import { newestModel } from '../../lib/model-families';
 import { readLedger } from '../../lib/spend-ledger';
-import { priceClaudeUsage, priceCodexUsage, SpendTracker } from './crew-local-spend';
+import { codexDayDirs, priceClaudeUsage, priceCodexUsage, SpendTracker } from './crew-local-spend';
 import { captureProcessIdentity, isTrackedProcessAlive, mutateCrewState, reconcileCrewState } from './crew-local-state';
 import { CrewValidationError, isActiveStatus, spendFilePath, type CrewStateFile, type LaneRecord, type LocalHarness } from './crew-local-types';
 
@@ -59,8 +59,7 @@ const rows = function* (file: string, containing: string) {
   }
 };
 const claudeDir = (env: NodeJS.ProcessEnv) => env.CLAUDE_CONFIG_DIR || path.join(env.HOME || os.homedir(), '.claude');
-const codexFiles = (env: NodeJS.ProcessEnv) =>
-  under(path.join(env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex'), 'sessions')).flatMap(under).flatMap(under).flatMap(under).filter((f) => f.endsWith('.jsonl'));
+const codexFiles = (env: NodeJS.ProcessEnv) => codexDayDirs(env).flatMap(under).filter((f) => f.endsWith('.jsonl'));
 
 /** What it usually takes to land what the workers finished, tell the owner, and say no to one more job. */
 const ANSWERS_KEPT_BACK = 4;
@@ -352,19 +351,23 @@ export function captainGuide(opts: { bin: string; stateDir: string; status: stri
   const unseen = !opts.self
     ? "gstack-crew can't tell which session you are. Say so to the owner before anything starts: the daily limit holds for the workers, your own session comes on top uncounted, and a second Captain in this project isn't noticed.\n"
     : opts.self.pid === null ? "gstack-crew can't find your process here. Tell the owner before anything starts that a second Captain in this project isn't noticed.\n" : '';
-  return `You lead this project's crew from this session. gstack-crew starts workers on this machine, each in its own copy of the project on its own branch.
+  const livePage = [...(codex ? ['.agents/skills/gstack-land-and-deploy'] : []), 'land-and-deploy'].map((dir) => path.resolve(import.meta.dir, '../..', dir, 'SKILL.md')).find((file) => fs.existsSync(file));
+  return `You lead this project's crew from this session, from the goal to the finished result. gstack-crew starts workers on this machine, each in its own copy of the project on its own branch.
 Call it by its full path: ${opts.bin}
 ${unseen}
-1. Save the owner's daily limit first: gstack-crew limit --day <usd>. Only the owner sets or raises it. Your CREW.md is ${notes}, outside the project; write down there what the owner said and which worker has which piece.
-2. Start one worker per piece; no file belongs to two pieces:
+1. Only the owner says what it may cost, whether you may merge, and whether you may put it live. What they already said counts for the whole goal: never ask again. Ask for what's missing once, in one message. No amount, no workers. Without a yes to merging, green pull requests are your result; without a yes to going live, "merged, not live" is. If a merge here goes live by itself and they only allowed merging, tell them before the first merge.
+   Save the amount first: gstack-crew limit --day <usd>. Only the owner sets or raises it; if it is for the whole goal, save what is left of it each day. Your CREW.md is ${notes}, outside the project; write down there what the owner said and which worker has which piece.
+2. Do no more than the goal needs. One small piece: do it yourself, without a worker. Pieces that build on each other: write their order into CREW.md in a few words, start each when what it needs is merged, and change that plan when a result shows it was wrong. /review only for harm that can't be undone (rule 5). No other planning or review skill: none has beaten working without it.
+3. Start one worker per piece; no file belongs to two pieces:
    gstack-crew start --detach --lane <short-name> --harness ${codex ? `codex --model <smallest that does it: ${newestModel('luna')} or ${newestModel('astra')}>` : 'claude --model <smallest that does it: haiku, sonnet or opus>'} --planned "<its files>" --spend-cap <usd it may cost at most> --prompt "<goal, its files, how to test, what done means>"
    A worker starts only when what is left of the day covers its whole cap. The cap is a ceiling, not the price: a small piece usually costs far less.
-${codex ? `3. When all have started, run gstack-crew wait and stay with that one command until it ends: every worker is done or one stopped early. Codex isn't woken by a finished command, so don't end your turn, and don't look in between.
-4. A worker can't commit, push, open a pull request or merge. So for each finished piece you read the change in its worktree, test it, commit it there,` : `3. When all have started, run gstack-crew wait in the background and end your turn. It ends when every worker is done or one stopped early, and that wakes you. Looking in between costs money and changes nothing. If ending your turn would lose that wake-up, run it in the foreground.
-4. A worker commits on its branch; it can't push, open a pull request or merge. So for each finished piece you read the change, test it,`} push the branch and open the pull request, and you land it as rule 1 says if the owner allows merging. After the last one, run the tests on the base branch. Then gstack-crew clean --finished.
-5. If a worker stopped or crashed, or after a restart of yours: gstack-crew resume --detach --lane <id> goes on where it was. Never start a second worker for the same piece, and never do again what is finished below.
-6. When gstack-crew refuses or prints STOP, tell the owner what it says before you do anything else about it. Your own session counts toward the day too, but gstack-crew sees it only when you run one of its commands: run gstack-crew status before each landing. When the owner asks for more work, run gstack-crew status alone first, and plan only if it leaves money for new workers: a plan costs money too.${codex ? '' : " Claude Code leaves some of its own calls out of the file gstack-crew reads; it adds what they usually cost, so the count is close but can be a little low. The owner's /cost shows this session's exact figure."}
-7. Your last message says for each piece: done or not, where it is, and what it cost; then what the day has cost, your own session included.
+${codex ? `4. When all have started, run gstack-crew wait and stay with that one command until it ends: every worker is done or one stopped early. Codex isn't woken by a finished command, so don't end your turn, and don't look in between.
+5. A worker can't commit, push, open a pull request or merge. So for each finished piece you read the change in its worktree, test it, commit it there,` : `4. When all have started, run gstack-crew wait in the background and end your turn. It ends when every worker is done or one stopped early, and that wakes you. Looking in between costs money and changes nothing. If ending your turn would lose that wake-up, run it in the foreground.
+5. A worker commits on its branch; it can't push, open a pull request or merge. So for each finished piece you read the change, test it,`} push the branch and open the pull request, and you land it as rule 1 says if the owner allows merging. After the last one, run the tests on the base branch and use what changed there once. Then gstack-crew clean --finished.
+6. If the owner allows going live: once the last piece is merged, read ${livePage ?? 'the land-and-deploy page of gstack'} and follow it from step 2 on, one release for all pieces. The goal is reached when you have used every changed thing where its users use it, right after the release and again ten minutes later.
+7. If a worker stopped or crashed, or after a restart of yours: gstack-crew resume --detach --lane <id> goes on where it was. Never start a second worker for the same piece, and never do again what is finished below.
+8. When gstack-crew refuses or prints STOP, tell the owner what it says before you do anything else about it. Your own session counts toward the day too, but gstack-crew sees it only when you run one of its commands: run gstack-crew status before each landing and before the release. When the owner asks for more work, run gstack-crew status alone first, and plan only if it leaves money for new workers: a plan costs money too.${codex ? '' : " Claude Code leaves some of its own calls out of the file gstack-crew reads; it adds what they usually cost, so the count is close but can be a little low. The owner's /cost shows this session's exact figure."}
+9. Your last message says for each piece: done or not, where it is (live and used, merged, or a pull request), and what it cost; then what the day has cost, your own session included.
 
 WHERE THE CREW STANDS
 ${fs.existsSync(notes) ? `CREW.md:\n${fs.readFileSync(notes, 'utf8').trim()}\n\n` : ''}${opts.status}`;

@@ -22,6 +22,7 @@ import {
   stopLanes,
 } from '../lib/crew-local-runner';
 import { captainGuide, captainSelf, claimCaptain, dayLine, readDay, saveDailyLimit, waitForOwnAnswer, waitForWorkers } from '../lib/crew-local-day';
+import { runScriptSync } from '../../lib/script-invocation';
 import { mutateCrewState, readCrewState } from '../lib/crew-local-state';
 import { executePreparedLane } from '../lib/crew-local-supervise';
 import {
@@ -86,6 +87,12 @@ function readPromptArg(flags: Record<string, string>): string | undefined {
     return fs.readFileSync(path.resolve(flags['--prompt-file']), 'utf8');
   }
   return flags['--prompt'];
+}
+
+/** `gstack-config set proactive off`: no gstack skill starts unasked. */
+function suggestionsOff(): boolean {
+  const r = runScriptSync(path.resolve(import.meta.dir, '../../bin/gstack-config'), ['get', 'proactive'], { encoding: 'utf8', timeout: 10_000 });
+  return /^["']?(off|false|no|none|n|0|disabled|never)\b/i.test(String(r.stdout ?? '').trim());
 }
 
 function parseOptionalNumber(raw: string | undefined, name: string): number | undefined {
@@ -237,7 +244,7 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
         return 0;
       }
       const out = buildStatusViews(stateDir, repoRoot, detectBaseBranch(repoRoot));
-      process.stdout.write(`${captainGuide({ bin: import.meta.path, stateDir, self: captainSelf(), status: `${formatStatusTable(out.views, out.recovered)}\n${dayLine(readDay(stateDir, out.state))}` })}\n`);
+      process.stdout.write(`${suggestionsOff() ? "The owner has switched gstack's suggestions off. Unless they named /captain or asked for a crew, stop here, don't mention it, and do what they asked without it.\n\n" : ''}${captainGuide({ bin: import.meta.path, stateDir, self: captainSelf(), status: `${formatStatusTable(out.views, out.recovered)}\n${dayLine(readDay(stateDir, out.state))}` })}\n`);
       return 0;
     }
 

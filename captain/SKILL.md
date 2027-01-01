@@ -1,7 +1,9 @@
 ---
 name: captain
 version: 2.0.0
-description: "Run a crew of coding agents (/crew): one Captain starts workers under a daily spending limit, and each worker lands its own change. (gstack)"
+description: |
+  Use when given a goal and its budget, or asked for a crew of agents (/crew): takes
+  it live within that limit; not for one small change. (gstack)
 triggers:
   - captain
   - crew
@@ -29,7 +31,7 @@ One agent, the Captain, starts workers and answers to one person, the owner. Eac
 ~/.claude/skills/gstack/crew/bin/gstack-crew captain
 ```
 
-**Before the first worker,** ask the owner two things and write the answers, with the date and their words, in `CREW.md`:
+**Before the first worker,** write what the owner allows in `CREW.md`, with the date and their words. Ask only for what they haven't said:
 
 - What may the crew spend in a day, in dollars? No answer, no workers.
 - May workers merge their own green changes? Until they say yes, the owner merges.

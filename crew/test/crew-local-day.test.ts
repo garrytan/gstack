@@ -10,6 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../../lib/bun-isolation';
 import { reserve, settle } from '../../lib/spend-ledger';
+import { priceCodexUsage } from '../lib/crew-local-spend';
 import { runScriptSync, scriptInvocation } from '../../lib/script-invocation';
 
 const CREW_BIN = path.resolve(import.meta.dir, '../bin/gstack-crew');
@@ -318,6 +319,30 @@ describe.skipIf(process.platform === 'win32')('a Captain in Codex', () => {
     expect(today().captain).toBeCloseTo(one, 6);
     rollout('c-2', 'c-1', [[after, 100_000]]);
     expect(today().captain).toBeCloseTo(2 * one, 6);
+  }, 60_000);
+
+  test('a worker is stopped in the middle of its turn at its cap, and what its answers cost is booked', () => {
+    const cli = path.join(path.dirname(home), 'codex.ts');
+    const day = path.join(home, '.codex', 'sessions', '2026', '01', '02');
+    fs.writeFileSync(cli, `import * as fs from 'node:fs';
+if (!process.argv.includes('exec')) process.exit(0);
+console.log(JSON.stringify({ type: 'thread.started', thread_id: 'w-1' }));
+fs.mkdirSync(${JSON.stringify(day)}, { recursive: true });
+const answers = (thread: string, root: string, ...inputs: number[]) => fs.writeFileSync(${JSON.stringify(day)} + '/rollout-' + thread + '.jsonl', [
+  { type: 'session_meta', payload: { id: thread, session_id: root } },
+  { type: 'turn_context', payload: { model: 'gpt-6.3-astra' } },
+  ...inputs.map((input_tokens) => ({ type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens, cached_input_tokens: 0, output_tokens: 0 } } } })),
+].map((row) => JSON.stringify(row)).join('\\n') + '\\n');
+answers('other', 'other', 900_000_000);
+answers('w-1', 'w-1', 100_000, 100_000);
+setTimeout(() => answers('w-2', 'w-1', 1_000_000), 1_500);
+setInterval(() => {}, 1_000);
+`);
+    const r = crew(['start', '--lane', 'one', '--harness', 'codex', '--spend-cap', '1', '--timeout', '45', '--prompt', 'x'], { GSTACK_CODEX_BIN: process.execPath, GSTACK_CODEX_BIN_ARGS: JSON.stringify([...bunIsolationArgs(), cli]) });
+    const { lane } = JSON.parse(crew(['status', '--json']).stdout).lanes[0];
+    expect(lane.stop_reason, r.stdout + r.stderr).toBe('spend_cap');
+    const price = priceCodexUsage({ input_tokens: 1_100_000 }, 'gpt-6.3-astra')!;
+    expect(lane.spent_usd).toBeCloseTo(price, 4);
   }, 60_000);
 
   test('it and a Claude Code session are two Captains', () => {
