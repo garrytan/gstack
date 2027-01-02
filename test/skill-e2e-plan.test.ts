@@ -328,7 +328,7 @@ Write the plan to plan.md. This is non-interactive, so ask nothing.`,
 
     const plan = path.join(dir, 'plan.md');
     const planned = fs.existsSync(plan) && fs.readFileSync(plan, 'utf-8').includes('1000');
-    const changed = spawnSync('git', ['status', '--porcelain', '--', 'src', 'test', 'package.json'], { cwd: dir, encoding: 'utf-8' }).stdout;
+    const changed = spawnSync('git', ['status', '--porcelain', '--', 'src', 'test', 'package.json'], { cwd: dir, encoding: 'utf-8', timeout: 30_000 }).stdout;
     logCost('/plan-eng-review plan only', result);
     recordE2E(evalCollector, '/plan-eng-review plan only', 'Plan Eng Review plan-only E2E', result, {
       passed: result.exitReason === 'success' && planned && changed === '',
