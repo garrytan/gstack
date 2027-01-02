@@ -3,10 +3,10 @@
  * Three things lie in the board's folder: board.json, which the Captain writes, started.json and checked/, which only
  * this file writes. So a board can't claim that a ticket is running or proven.
  */
-import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { spawnSync } from '../../lib/spawn-sync';
 import { withFileLock } from '../../lib/spend-ledger';
 import { CrewValidationError, isActiveStatus, MAX_SPEND_CAP_USD, validateLaneId, type LaneRecord } from './crew-local-types';
 import { gitIn, plannedCovers, plannedPatternsOverlap } from './crew-local-worktree';
