@@ -341,47 +341,55 @@ const endedEarly = (lane: LaneRecord): boolean => ['failed', 'crashed', 'stopped
  * Return once every running worker is done, or as soon as one ends in any other way. A worker that ended early
  * before this wait began counts too, unless an earlier wait already returned with it. No model calls.
  */
-export async function waitForWorkers(opts: { repoRoot: string; stateDir: string; base: string; everyMs?: number }): Promise<void> {
+export async function waitForWorkers(opts: { repoRoot: string; stateDir: string; base: string; first?: boolean; everyMs?: number }): Promise<void> {
   const look = () => reconcileCrewState(opts.stateDir, opts.repoRoot, opts.base).state.lanes;
   let lanes = look();
-  const early = Object.values(lanes).some((lane) => endedEarly(lane) && lane.told_attempt !== lane.attempts);
+  const untold = (lane: LaneRecord) => lane.told_attempt !== lane.attempts && (endedEarly(lane) || lane.status === 'completed');
+  const early = Object.values(lanes).some((lane) => untold(lane) && (opts.first || endedEarly(lane)));
   const watched = Object.values(lanes).filter((lane) => isActiveStatus(lane.status)).map((lane) => lane.id);
   while (!early) {
     const now = watched.map((id) => lanes[id]).filter((lane) => lane !== undefined);
-    if (now.every((lane) => !isActiveStatus(lane.status)) || now.some((lane) => !isActiveStatus(lane.status) && lane.status !== 'completed')) break;
+    if (now.every((lane) => !isActiveStatus(lane.status)) || now.some((lane) => !isActiveStatus(lane.status) && (opts.first || lane.status !== 'completed'))) break;
     await Bun.sleep(opts.everyMs ?? 3_000);
     lanes = look();
   }
-  if (Object.values(lanes).some(endedEarly)) mutateCrewState(opts.stateDir, opts.repoRoot, opts.base, (s) => {
-    for (const lane of Object.values(s.lanes)) if (endedEarly(lane)) lane.told_attempt = lane.attempts;
+  if (Object.values(lanes).some(untold)) mutateCrewState(opts.stateDir, opts.repoRoot, opts.base, (s) => {
+    for (const seen of Object.values(lanes)) {
+      const lane = s.lanes[seen.id];
+      if (untold(seen) && lane?.run_id === seen.run_id && lane.attempts === seen.attempts) lane.told_attempt = seen.attempts;
+    }
   });
 }
 
 /** What `/captain` follows on a machine without Capy: how to lead with this tool, then where the crew stands. */
-export function captainGuide(opts: { bin: string; stateDir: string; status: string; self?: CaptainSelf | null }): string {
+export function captainGuide(opts: { bin: string; stateDir: string; status: string; self?: CaptainSelf | null; workers?: boolean }): string {
   const notes = path.join(opts.stateDir, 'CREW.md');
   const codex = opts.self?.harness === 'codex';
   const unseen = !opts.self
     ? "gstack-crew can't tell which session you are. Say so to the owner before anything starts: the daily limit holds for the workers, your own session comes on top uncounted, and a second Captain in this project isn't noticed.\n"
     : opts.self.pid === null ? "gstack-crew can't find your process here. Tell the owner before anything starts that a second Captain in this project isn't noticed.\n" : '';
   const livePage = [...(codex ? ['.agents/skills/gstack-ship'] : []), 'ship'].map((dir) => path.resolve(import.meta.dir, '../..', dir, 'SKILL.md')).find((file) => fs.existsSync(file));
-  return `You lead this project's crew from this session, from the goal to the finished result. gstack-crew starts workers on this machine, each in its own copy of the project on its own branch.
-Call it by its full path: ${opts.bin}
+  return `You lead this project's work from this session, from the goal to the finished result. Call gstack-crew by its full path: ${opts.bin}
 ${unseen}
-1. Only the owner says what it may cost, whether you may merge, and whether you may put it live. What they already said counts for the whole goal: never ask again. Ask for what's missing once, in one message. No amount, no workers. Without a yes to merging, green pull requests are your result; without a yes to going live, "merged, not live" is. If a merge here goes live by itself and they only allowed merging, tell them before the first merge.
-   Save the amount first: gstack-crew limit --day <usd>. Only the owner sets or raises it; if it is for the whole goal, save what is left of it each day. Your CREW.md is ${notes}, outside the project; write down there what the owner said and which worker has which piece.
-2. Do no more than the goal needs. One small piece: do it yourself, without a worker. Pieces that build on each other: write their order into CREW.md in a few words, start each when what it needs is merged, and change that plan when a result shows it was wrong. /review only for harm that can't be undone (rule 5). No other planning or review skill: none has beaten working without it.
-3. Start one worker per piece; no file belongs to two pieces:
-   gstack-crew start --detach --lane <short-name> --harness ${codex ? `codex --model <smallest that does it: ${newestModel('luna')} or ${newestModel('astra')}>` : 'claude --model <smallest that does it: haiku, sonnet or opus>'} --planned "<its files>" --spend-cap <usd it may cost at most> --prompt "<goal, its files, how to test, what done means>"
-   A worker starts only when what is left of the day covers its whole cap. The cap is a ceiling, not the price: a small piece usually costs far less.
-${codex ? `4. When all have started, run gstack-crew wait and stay with that one command until it ends: every worker is done or one stopped early. Codex isn't woken by a finished command, so don't end your turn, and don't look in between.
-5. A worker can't commit, push, open a pull request or merge. So for each finished piece you read the change in its worktree, test it, commit it there,` : `4. When all have started, run gstack-crew wait in the background and end your turn. It ends when every worker is done or one stopped early, and that wakes you. Looking in between costs money and changes nothing. If ending your turn would lose that wake-up, run it in the foreground.
-5. A worker commits on its branch; it can't push, open a pull request or merge. So for each finished piece you read the change, test it,`} push the branch and open the pull request, and you land it as rule 1 says if the owner allows merging. After the last one, run the tests on the base branch and use what changed there once. Then gstack-crew clean --finished.
-6. If the owner allows going live: once the last piece is merged, read ${livePage ?? 'the ship page of gstack'} and follow it from its part "Release" on, one release for all pieces. The goal is reached when you have used every changed thing where its users use it, right after the release and again ten minutes later. Run gstack-crew status before the release and again before that wait: after it your whole conversation is read again at full price. If it prints STOP, don't wait; say that the second look is missing and how the owner can do it.
-7. If a worker stopped or crashed, or after a restart of yours: gstack-crew resume --detach --lane <id> goes on where it was. Never start a second worker for the same piece, and never do again what is finished below.
-8. When gstack-crew refuses or prints STOP, tell the owner what it says before you do anything else about it. Your own session counts toward the day too, but gstack-crew sees it only when you run one of its commands: run gstack-crew status before each landing and before the release. When the owner asks for more work, run gstack-crew status alone first, and plan only if it leaves money for new workers: a plan costs money too.${codex ? '' : " Claude Code leaves some of its own calls out of the file gstack-crew reads; it adds what they usually cost, so the count is close but can be a little low. The owner's /cost shows this session's exact figure."}
-9. Your last message says for each piece: done or not, where it is (live and used, merged, or a pull request), and what it cost; then what the day has cost, your own session included.
-
+1. Only the owner says what it may cost, whether you may merge, and whether you may put it live. What they said counts for the whole goal: never ask again. Ask for what's missing once, in one message. Without a yes to merging, green pull requests are your result; without a yes to going live, "merged, not live" is. If a merge here goes live by itself and they only allowed merging, tell them before the first one.
+   Save the amount first: gstack-crew limit --day <usd>. Only the owner sets or raises it; if it is for the whole goal, save what is left of it each day. Write what they said into ${notes}.
+2. Do no more than the goal needs. One small piece: do it yourself, test it, open its pull request and land it as rule 1 says. For more than one piece run gstack-crew captain --workers first. /review only for harm that can't be undone; no other planning or review skill.
+3. If you may go live: after the last merge read ${livePage ?? 'the ship page of gstack'} and follow it from its part "Release" on, one release for everything. You're done when you have used every changed thing where its users use it, right after the release and again ten minutes later.
+4. Run gstack-crew status before each landing, before the release and before those ten minutes: that is when it counts your own session. When it refuses or prints STOP, tell the owner what it says before anything else. Don't wait then: say that the second look is missing and how they can do it.${codex ? '' : " Its count can be a little low; the owner's /cost is exact."}
+5. Your last message says for each piece: done or not, where it is (live and used, merged, or a pull request) and what it cost; then what the day has cost, your own session included.
+${opts.workers ? `\n${workersGuide(codex)}\n` : ''}
 WHERE THE CREW STANDS
 ${fs.existsSync(notes) ? `CREW.md:\n${fs.readFileSync(notes, 'utf8').trim()}\n\n` : ''}${opts.status}`;
+}
+
+/** The rest of it, for a goal that needs workers. */
+export function workersGuide(codex: boolean): string {
+  return `WORKERS: gstack-crew starts them on this machine, each in its own copy of the project on its own branch. Without an amount from the owner, start none.
+6. One worker per piece; no file belongs to two pieces. Write into CREW.md which worker has which piece. Pieces that build on each other: write their order there too, start each when what it needs is merged, and change the plan when a result shows it was wrong.
+   gstack-crew start --detach --lane <short-name> --harness ${codex ? `codex --model <smallest that does it: ${newestModel('luna')} or ${newestModel('astra')}>` : 'claude --model <smallest that does it: haiku, sonnet or opus>'} --planned "<its files>" --spend-cap <usd it may cost at most> --prompt "<goal, its files, how to test, what done means>"
+   A worker starts only when what is left of the day covers its whole cap. The cap is a ceiling, not the price: a small piece usually costs far less.
+${codex ? `7. When all have started, run gstack-crew wait and stay with that one command until it ends: every worker is done or one stopped early. Codex isn't woken by a finished command, so don't end your turn, and don't look in between.` : `7. When all have started, run gstack-crew wait in the background and end your turn. It ends when every worker is done or one stopped early, and that wakes you. Looking in between costs money and changes nothing. If ending your turn would lose that wake-up, run it in the foreground.`} If another piece waits for one that is running, use gstack-crew wait --first: it ends when one worker is done.
+${codex ? `8. A worker can't commit, push, open a pull request or merge. So for each finished piece you read the change in its worktree, test it, commit it there,` : `8. A worker commits on its branch; it can't push, open a pull request or merge. So for each finished piece you read the change, test it,`} push the branch and open the pull request, and you land it as rule 1 says if the owner allows merging. After the last one, run the tests on the base branch and use what changed there once. Then gstack-crew clean --finished.
+9. If a worker stopped or crashed, or after a restart of yours: gstack-crew resume --detach --lane <id> goes on where it was. Never start a second worker for the same piece, and never do again what is finished.
+10. When the owner asks for more work, run gstack-crew status alone first, and plan only if it leaves money for new workers: a plan costs money too.`;
 }

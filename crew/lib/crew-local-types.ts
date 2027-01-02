@@ -340,8 +340,8 @@ export interface ParsedCliArgs {
 }
 
 const CLI_BOOL_FLAGS = new Set([
-  '--detach', '--all', '--finished', '--delete-branch', '--force',
-  '--fresh-session', '--take-over', '--asked', '--screen', '--no-screen', '--dry-run', '--json', '--help', '-h',
+  '--first', '--detach', '--all', '--finished', '--delete-branch', '--force',
+  '--fresh-session', '--take-over', '--asked', '--workers', '--screen', '--no-screen', '--dry-run', '--json', '--help', '-h',
 ]);
 const CLI_MULTI_FLAGS = new Set(['--planned', '--allow-bash']);
 const CLI_COMMON_FLAGS = ['--repo', '--state-dir', '--json', '--help', '-h'] as const;
@@ -351,9 +351,9 @@ const CLI_ALLOWED_BY_CMD: Record<string, Set<string>> = {
     '--planned', '--branch', '--base', '--model', '--spend-cap', '--timeout',
     '--allow-bash', '--detach', '--take-over', '--grace-ms',
   ]),
-  captain: new Set([...CLI_COMMON_FLAGS, '--take-over', '--asked']),
+  captain: new Set([...CLI_COMMON_FLAGS, '--take-over', '--asked', '--workers']),
   limit: new Set([...CLI_COMMON_FLAGS, '--day', '--take-over']),
-  wait: new Set([...CLI_COMMON_FLAGS]),
+  wait: new Set([...CLI_COMMON_FLAGS, '--first']),
   run: new Set([...CLI_COMMON_FLAGS, '--manifest', '--concurrency', '--base', '--take-over', '--grace-ms']),
   status: new Set([...CLI_COMMON_FLAGS, '--lane']),
   resume: new Set([

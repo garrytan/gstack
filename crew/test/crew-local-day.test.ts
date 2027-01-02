@@ -48,7 +48,7 @@ if (prompt.includes('START HELPERS')) {
 if (prompt.includes('FAIL')) process.exit(3);
 if (prompt.includes('SHOW ORDERS')) fs.writeFileSync(${JSON.stringify(path.join(dir, 'orders.txt'))}, process.argv[process.argv.indexOf('--append-system-prompt') + 1]!);
 const free = ${JSON.stringify(path.join(dir, 'free'))};
-if (prompt.includes('HOLD')) setInterval(() => { if (fs.existsSync(free)) done(0.5); }, 50);
+if (prompt.includes('HOLD')) setInterval(() => { if (fs.existsSync(free) || (prompt.includes('HOLD FAST') && fs.existsSync(${JSON.stringify(path.join(dir, 'fast-release'))}))) done(0.5); }, 50);
 else done(0.5);
 `);
   env.GSTACK_CLAUDE_BIN = process.execPath;
@@ -402,7 +402,7 @@ setInterval(() => {}, 1_000);
     expect(no.stderr).toContain('Another open Claude Code session has led');
     const on = inCodex(['captain', '--take-over'], 'c-1');
     expect(on.status, on.stderr).toBe(0);
-    expect(on.stdout).toContain('--harness codex');
+    expect(inCodex(['captain', '--workers'], 'c-1').stdout).toContain('--harness codex');
   }, 60_000);
 
   test('where its process cannot be found, or no session is named, the owner hears what is not watched', () => {
@@ -413,10 +413,10 @@ setInterval(() => {}, 1_000);
 });
 
 /** gstack-crew wait in a process of its own; `looked` resolves once it has seen which workers run (it saves the state then, and nothing else does while they hold). */
-async function startWait() {
+async function startWait(first = false) {
   const saved = () => JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8')).updated_at;
   const before = saved();
-  const cmd = scriptInvocation(CREW_BIN, ['wait', '--repo', repo, '--state-dir', state]);
+  const cmd = scriptInvocation(CREW_BIN, ['wait', ...(first ? ['--first'] : []), '--repo', repo, '--state-dir', state]);
   if (!cmd.ok) throw new Error(cmd.error);
   const w = { ended: false, out: Promise.resolve('') };
   w.out = new Promise<string>((ok) => {
@@ -469,4 +469,35 @@ test('a worker the Captain stopped before the wait does not end it', async () =>
   expect(waiting.ended).toBe(false);
   letGo();
   expect(await waiting.out).toMatch(/one .*completed/);
+}, 60_000);
+
+test('wait --first reports a finished sibling once even if it beat the wait', async () => {
+  expect(start('slow', 2, 'HOLD').status).toBe(0);
+  try {
+    expect(start('fast', 2, 'DONE').status).toBe(0);
+    await until('fast:completed');
+    expect(crew(['wait', '--first']).stdout).toMatch(/fast .*completed/);
+    const next = await startWait(true);
+    await Bun.sleep(400);
+    expect(next.ended).toBe(false);
+    letGo();
+    expect(await next.out).toMatch(/slow .*completed/);
+  } finally { letGo(); }
+}, 60_000);
+
+test('first waits for a new completion after a normal wait; a slow sibling stays active', async () => {
+  expect(start('old', 2, 'DONE').status).toBe(0);
+  expect(crew(['wait']).stdout).toMatch(/old .*completed/);
+  expect(start('slow', 2, 'HOLD').status).toBe(0);
+  try {
+    await until('slow:running');
+    expect(start('fast', 2, 'HOLD FAST').status).toBe(0);
+    await until('fast:running');
+    const next = await startWait(true);
+    await Bun.sleep(400);
+    expect(next.ended).toBe(false);
+    fs.writeFileSync(path.join(path.dirname(home), 'fast-release'), '');
+    expect(await next.out).toMatch(/fast .*completed/);
+    expect(lanes()).toContain('slow:running');
+  } finally { letGo(); }
 }, 60_000);

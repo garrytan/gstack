@@ -21,7 +21,7 @@ import {
   startLane,
   stopLanes,
 } from '../lib/crew-local-runner';
-import { captainGuide, captainSelf, claimCaptain, dayLine, readDay, saveDailyLimit, waitForOwnAnswer, waitForWorkers } from '../lib/crew-local-day';
+import { captainGuide, captainSelf, claimCaptain, dayLine, readDay, saveDailyLimit, waitForOwnAnswer, waitForWorkers, workersGuide } from '../lib/crew-local-day';
 import { runScriptSync } from '../../lib/script-invocation';
 import { mutateCrewState, readCrewState } from '../lib/crew-local-state';
 import { executePreparedLane } from '../lib/crew-local-supervise';
@@ -54,11 +54,12 @@ Usage:
   gstack-crew run --manifest <lanes.json> [--concurrency <n>] [--base <ref>]
                   [--repo <path>] [--state-dir <path>] [--json]
 
-  gstack-crew captain [--take-over] [--asked]
+  gstack-crew captain [--take-over] [--asked] [--workers]
                                            what /captain follows without Capy, and where the crew stands;
-                                           --asked: the owner named it, so it starts with suggestions off too
+                                           --asked: the owner named it, so it starts with suggestions off too;
+                                           --workers: how to lead workers
   gstack-crew limit [--day <usd>]          what the owner allows this project's crew in a day (own clock)
-  gstack-crew wait                         return when every running worker is done, or one needs you
+  gstack-crew wait [--first]               return when every running worker is done (--first: when one is), or one needs you
 
   gstack-crew status [--lane <id>] [--repo <path>] [--state-dir <path>] [--json]
 
@@ -176,7 +177,6 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
     process.stdout.write(USAGE);
     return 0;
   }
-
   const repoRoot = resolveRepoRoot(flags['--repo'] ? path.resolve(flags['--repo']) : process.cwd());
   const stateDir = resolveCrewStateDir(repoRoot, process.env, flags['--state-dir']);
   const asJson = bools.has('--json');
@@ -239,6 +239,10 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
         process.stdout.write("The owner has switched gstack's suggestions off. If they typed /captain or /crew or asked for a crew of agents, run this again with --asked. If not, leave this skill now, don't mention it, and do what they asked as you would without it.\n");
         return 0;
       }
+      if (bools.has('--workers')) {
+        process.stdout.write(`${workersGuide(captainSelf()?.harness === 'codex')}\n`);
+        return 0;
+      }
       const usd = parseOptionalNumber(flags['--day'], '--day');
       mutateCrewState(stateDir, repoRoot, detectBaseBranch(repoRoot), (s) => {
         claimCaptain(s, { takeOver: bools.has('--take-over') });
@@ -250,12 +254,12 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
         return 0;
       }
       const out = buildStatusViews(stateDir, repoRoot, detectBaseBranch(repoRoot));
-      process.stdout.write(`${captainGuide({ bin: import.meta.path, stateDir, self: captainSelf(), status: `${formatStatusTable(out.views, out.recovered)}\n${dayLine(readDay(stateDir, out.state))}` })}\n`);
+      process.stdout.write(`${captainGuide({ bin: import.meta.path, stateDir, self: captainSelf(), workers: out.views.length > 0, status: `${formatStatusTable(out.views, out.recovered)}\n${dayLine(readDay(stateDir, out.state))}` })}\n`);
       return 0;
     }
 
     case 'wait':
-      await waitForWorkers({ repoRoot, stateDir, base: detectBaseBranch(repoRoot) });
+      await waitForWorkers({ repoRoot, stateDir, base: detectBaseBranch(repoRoot), first: bools.has('--first') });
     case 'status': {
       const base = detectBaseBranch(repoRoot);
       const out = buildStatusViews(stateDir, repoRoot, base, { laneId: flags['--lane'] });

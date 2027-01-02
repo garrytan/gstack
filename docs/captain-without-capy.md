@@ -154,9 +154,9 @@ crew/bin/gstack-crew clean --finished
 |---|---|
 | `start` | Create one git worktree and branch, persist state, and run a local `claude` or `codex` worker (foreground or `--detach`). |
 | `run` | Validate pairwise file ownership across a JSON manifest and run workers in parallel up to `--concurrency`. |
-| `captain` | What `/captain` follows without Capy, and where the crew stands. |
+| `captain` | What `/captain` follows without Capy, and where the crew stands; `--workers`: how it leads workers. |
 | `limit` | Show what today has cost and what is left; `--day <usd>` saves the owner's daily limit. |
-| `wait` | Return when every running worker is done, or as soon as one ends any other way, then print `status`. Makes no model calls. |
+| `wait` | Return when every running worker is done, or as soon as one ends any other way, then print `status`. With `--first`, return when one more worker is done. Makes no model calls. |
 | `status` | Reconcile process liveness, recover crashed workers, and show worktree SHA, dirty state, spend vs cap, and stop reason. |
 | `resume` | Restart a `crashed`, `stopped`, `failed`, or `completed` (non-landed) worker in its existing worktree and branch (reattaching the worktree from the branch if needed). |
 | `stop` | Send `SIGTERM` then `SIGKILL` to one worker's process group (or `--all`), settle the current attempt's spend, and preserve its worktree and branch. |
