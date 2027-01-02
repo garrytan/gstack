@@ -658,6 +658,8 @@ If you ask it to ship, release or go live, that's your yes to merging and releas
 
 It runs no coverage audit, plan audit or docs audit of its own, sets no limits on tokens or time, and doesn't set up a test framework.
 
+**Does it help?** On nine small made-up releases built to go wrong, three tries each, Claude Opus 5.6 ended well in 27 of 27 sessions (24 working releases, 3 held back and reported) with the page that gstack's `/gstack-ship` and `/land-and-deploy` now share, tested only as `/gstack-ship`, and in 11 of 27 without it on the same day; the page averaged $0.96 and 23 minutes a session, plain Opus $0.34 and 10 minutes. That doesn't show it to be better than what it replaced: on the seven of these cases that had been run before, it ended well in 21 of 21 sessions, and in saved sessions from earlier days `/land-and-deploy` did in 21, an older `/gstack-ship` in 20 and two plain sentences in 21. [The test](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2027-01-02-geva-1049-joint-ship-page-result.md).
+
 A lot of branches die when the interesting work is done and only the boring release work is left. Humans procrastinate that part. AI should not.
 
 ### Versions: where `/gstack-ship` looks, and when it ships without one
@@ -697,6 +699,8 @@ This gets a finished pull request to the people it's for, and doesn't call it li
 If it couldn't use the change on the live site, it says "merged, not confirmed live" and why. If there's nothing to release, like in a library, it says it's merged and stops.
 
 The merge command, `gstack-merge-pr`, works with GitHub. On another host it merges the way your project does.
+
+What our test of this page found is under [`/gstack-ship`](#gstack-ship), the name it was tested as.
 
 ### Setup
 
