@@ -751,6 +751,7 @@ function runLinker(opts: {
     extractFn('_gstack_link_target_abs'),
     extractFn('_gstack_target_is_ours'),
     extractFn('_claude_entry_is_ours'),
+    extractFn('_claude_entry_is_foreign'),
     extractFn('_write_owned_marker'),
     extractFn('_gstack_generated_header'),
     extractFn('_claude_entry_owned_strongly'),

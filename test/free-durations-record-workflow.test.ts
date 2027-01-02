@@ -42,6 +42,7 @@ test('Linux records on ubuntu-24.04 while free-suite defaults to ubicloud-standa
   const keep = linux.steps.find((step: any) => step.id === 'seed');
   expect(keep.if).toBe("always() && steps.record.outcome != 'skipped'");
   expect(keep.run).toContain('grep -q \'wrote [0-9]* durations to\' "$RUNNER_TEMP/record.log" || {');
+  expect(keep.run).toContain('cp scripts/free-test-durations.json scripts/free-test-times.json "$RUNNER_TEMP/seed/"\n');
   expect(linux.steps.at(-1).if).toBe("always() && steps.seed.outcome == 'success'");
   expect(linux.steps.at(-1).with).toMatchObject({ name: 'free-test-durations', path: '${{ runner.temp }}/seed/' });
 });
@@ -77,9 +78,10 @@ test('both recorders list exactly the files the recorder reported red, and more 
   expect(script).toContain('Files that failed while recording (durations kept; this PR\'s own free checks decide): $failed_line');
 });
 
-test('the propose step reconciles the allowlist before the ratchet runs and commits it with the two seeds, on one bot branch', () => {
+test('the propose step reconciles the allowlist before the ratchet runs and commits it with the seeds, on one bot branch', () => {
   const script: string = proposeStep.run;
-  expect(script).toContain('git add scripts/free-test-durations.json scripts/free-test-durations-windows.json scripts/free-test-seed-allowlist.json\n');
+  expect(script).toContain('git add scripts/free-test-durations.json scripts/free-test-times.json scripts/free-test-durations-windows.json scripts/free-test-seed-allowlist.json\n');
+  expect(script).toContain('cp "$RUNNER_TEMP/linux/free-test-times.json" scripts/free-test-times.json\n');
   const reconcile = script.indexOf('bun --no-env-file --config=/dev/null run scripts/free-seed-allowlist.ts --reconcile --recording "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"');
   expect(reconcile).toBeGreaterThan(script.indexOf('cp "$RUNNER_TEMP/linux/free-test-durations.json" scripts/free-test-durations.json'));
   expect(reconcile).toBeLessThan(script.indexOf('bun test test/free-seed-ratchet.test.ts'));
@@ -149,6 +151,7 @@ test('a refresh keeps a maintainer\'s commits on the open seed PR and leases the
     spawnSync('mkdir', ['-p', path.join(work, 'scripts')], { timeout: 10_000 });
     writeFileSync(path.join(work, 'scripts/free-test-durations.json'), `{"run":${Date.now()}}`);
     writeFileSync(path.join(work, 'scripts/free-test-durations-windows.json'), '{}');
+    writeFileSync(path.join(work, 'scripts/free-test-times.json'), '{}');
     writeFileSync(path.join(work, 'scripts/free-test-seed-allowlist.json'), '{"entries": []}');
     const result = spawnSync('bash', ['-c', `set -euo pipefail\n${publish}`], { cwd: work, encoding: 'utf8', timeout: 20_000,
       env: { ...env, PATH: `${stub}:${process.env.PATH}`, GITHUB_STEP_SUMMARY: path.join(dir, 'summary.md') } });
