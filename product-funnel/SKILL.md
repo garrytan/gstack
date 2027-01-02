@@ -79,14 +79,16 @@ No false urgency, hidden exits or pre-ticked boxes, even when they would lift a 
 | 20 up to the sample size | The same, and compare people who joined before and after a change | Claim the change caused it |
 | The sample size or more | An A/B test | Stop early because it looks good |
 
-`gstack-funnel sample --base 0.4 --change 0.1` gives 384 people in each version, enough to notice 40% becoming 50%. If that
-takes more than about a month, skip the test: ship the better-reasoned version and watch.
+`gstack-funnel sample --base 0.4 --change 0.1` gives 385 people in each version, enough to notice 40% becoming 50% four times in
+five. If that takes more than about a month, skip the test: ship the better-reasoned version and watch.
 
 ## 1. Check the data
 
 No events yet? Name the five or so steps worth recording, propose the smallest way to record them, and stop there.
 - List the team, test accounts and bots under `exclude`. The report still shows the bugs they hit, separately.
-- Record an invitation under the person invited, and list that step under `madeByOthers`.
+- Give a person one id on every device, before and after signing in. With two ids they look like two people who both stopped.
+- Record an invitation under the person invited, and list that step under `madeByOthers`. Events that happen without the
+  person, such as an email sent to them, go under `notUse`.
 - Do each step yourself with a test account and check that it arrives once. A step with no events is broken tracking until
   shown otherwise. Prefer steps the server records: pages lose events when they close.
 
@@ -99,7 +101,7 @@ No events yet? Name the five or so steps worth recording, propose the smallest w
 
 ## 3. Find the biggest problem
 
-`gstack-funnel report --events E.json --steps S.json`, then in this order:
+`gstack-funnel report --events E.json --steps S.json --now <when the export was made>`, then in this order:
 1. **Errors and dead taps**, most people affected first. These are bugs.
 2. **The step that loses the most people**, not the lowest percentage. Someone still inside the window hasn't left.
 3. **Slow steps.** A long median time often means confusion.
