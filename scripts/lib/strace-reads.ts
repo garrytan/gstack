@@ -4,8 +4,9 @@
  * Every path a system call names counts as touched, whether the call found
  * something or not: a missing file decides a test as much as a present one.
  * Folder listings are kept apart, because only a new or deleted entry changes
- * them. Git is read by what it opens: its index lists the files, its objects
- * hold the history.
+ * them. Git is read by what it opens: its index lists the files, except those
+ * every `git ls-files` of the test left out by name, and its objects hold the
+ * history.
  *
  * Bun lists every parent folder of an imported module once per process, with
  * the same calls as a test's own readdir. One listing of such a folder is
@@ -18,7 +19,8 @@ export const TRACED_CALLS = ['open', 'openat', 'openat2', 'execve', 'execveat', 
   'readlink', 'readlinkat', 'chdir', 'fchdir', 'getdents64', 'link', 'linkat', 'symlink', 'symlinkat', 'rename', 'renameat', 'renameat2', 'clone', 'clone3', 'fork', 'vfork'];
 export const straceArgs = (sink: string) => ['-f', '-y', '--seccomp-bpf', '--kill-on-exit', '-q', '-s', '4096', '-e', `trace=${TRACED_CALLS.join(',')}`, '-e', 'signal=none', '-o', `|${sink}`];
 
-export interface Touched { touch: string[]; list: string[]; git?: 'index' | 'history' }
+/** `except` names the files and folders a test that read git's index left out of its listing. */
+export interface Touched { touch: string[]; list: string[]; git?: 'index' | 'history'; except?: string[] }
 
 interface Image { program: string; args: string[]; cwd: string; opened: Set<string>; looked: Set<string>; listed: Map<string, number>; index: boolean; objects: boolean }
 interface Task { image: Image | null; cwd: string | null; waiting: Array<(task: Task) => void>; pending: string }
@@ -32,6 +34,8 @@ const DESCRIPTOR = /^\d+<((?:[^<>\\]|\\.)*)>/;
 const STRINGS = /"((?:[^"\\]|\\.)*)"/g;
 /** bunfig.toml loads it before every test file. */
 const PRELOADED = 'test-setup.ts';
+/** A name `git ls-files` leaves out, without wildcards. */
+const LEFT_OUT = /^:(?:!|\^|\(exclude\))([^*?[\]:()!^]+)$/;
 const CODE = /\.[cm]?[jt]sx?$/;
 
 const unquote = (text: string) => (text.includes('\\')
@@ -84,18 +88,24 @@ export class StraceReads {
     const list = new Set<string>();
     let index = false;
     let history = false;
+    let except: string[] | null = null;
     for (const image of this.images) {
       const git = /^git(\.|-|$)/.test(image.program);
       for (const file of image.opened) touch.add(file);
       index ||= image.index;
       history ||= image.objects;
       // Git compares what it lists and looks at with its index, and both are the same in every clean checkout.
-      if (git) { index ||= image.listed.size > 0; continue; }
+      const indexed = image.index || (git && image.listed.size > 0);
+      if (indexed) {
+        const named = git && image.cwd === this.root && image.args.includes('ls-files') ? image.args.flatMap(arg => LEFT_OUT.exec(arg)?.[1]?.replace(/\/$/, '') ?? []) : [];
+        except = except ? except.filter(file => named.includes(file)) : named;
+      }
+      if (git) { index ||= indexed; continue; }
       for (const file of image.looked) touch.add(file);
       const own = image.program === 'bun' ? this.importFolders(image) : new Set<string>();
       for (const [folder, times] of image.listed) if (times > 1 || !own.has(folder)) list.add(folder);
     }
-    return { touch: [...touch].sort(), list: [...list].sort(), ...(history ? { git: 'history' as const } : index ? { git: 'index' as const } : {}) };
+    return { touch: [...touch].sort(), list: [...list].sort(), ...(history ? { git: 'history' as const } : index ? { git: 'index' as const, ...(except?.length ? { except } : {}) } : {}) };
   }
 
   private task(pid: string): Task {

@@ -48,7 +48,7 @@ const LOADER_SETTINGS = /(^|\/)(package\.json|bunfig\.toml|tsconfig[^/]*\.json|j
 const MODULE = /\.([cm]?[jt]sx?|json)$/;
 const MODULE_ENDINGS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.json'];
 
-export interface FileChanges { everything: string | null; installed: boolean; paths: Set<string>; folders: Set<string> }
+export interface FileChanges { everything: string | null; installed: boolean; paths: Set<string>; folders: Set<string>; listed: string[] }
 
 const parent = (file: string) => (file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '');
 export function foldersOf(files: Iterable<string>): Set<string> {
@@ -61,6 +61,7 @@ export function foldersOf(files: Iterable<string>): Set<string> {
 export function fileChanges(before: FileList, after: FileList): FileChanges {
   const paths = new Set<string>();
   const folders = new Set<string>();
+  const listed: string[] = [];
   let everything: string | null = null;
   let installed = false;
   const [foldersBefore, foldersAfter] = [foldersOf(Object.keys(before)), foldersOf(Object.keys(after))];
@@ -72,6 +73,7 @@ export function fileChanges(before: FileList, after: FileList): FileChanges {
     installed ||= loads;
     if (loads || SUITE.test(file)) everything ??= `${file} ${added ? 'is new' : 'changed'}`;
     if (!added && after[file] !== undefined) continue;
+    listed.push(file);
     folders.add(parent(file));
     for (let folder = parent(file); foldersBefore.has(folder) !== foldersAfter.has(folder); folder = parent(folder)) {
       paths.add(folder);
@@ -84,7 +86,7 @@ export function fileChanges(before: FileList, after: FileList): FileChanges {
       if (stem.endsWith('/index')) for (const ending of MODULE_ENDINGS) paths.add(stem.slice(0, -'/index'.length) + ending);
     }
   }
-  return { everything, installed, paths, folders };
+  return { everything, installed, paths, folders, listed };
 }
 
 const reached = (reads: Touched, changes: FileChanges): string | null => {
@@ -92,7 +94,8 @@ const reached = (reads: Touched, changes: FileChanges): string | null => {
   if (file !== undefined) return file;
   const folder = reads.list.find(entry => changes.folders.has(entry));
   if (folder !== undefined) return `the files in ${folder || 'the top folder'}`;
-  return reads.git && changes.folders.size ? 'the list of files in git' : null;
+  const listed = reads.git ? changes.listed.find(entry => !(reads.except ?? []).some(left => entry === left || entry.startsWith(`${left}/`))) : undefined;
+  return listed !== undefined ? `the list of files in git: ${listed}` : null;
 };
 
 /** Why this test file has to run again, or null when it can be left out. */
@@ -146,7 +149,7 @@ export function testReads(touched: Touched, files: FileList, setup: Readonly<Rec
   }
   const list = [...new Set(touched.list.flatMap(folder => [folder, ...links.filter(([link]) => folder === link || folder.startsWith(`${link}/`)).map(([link, target]) => target + folder.slice(link.length))]))];
   return {
-    touch: [...touch].sort(), list: list.sort(), ...(touched.git ? { git: touched.git } : {}),
+    touch: [...touch].sort(), list: list.sort(), ...(touched.git ? { git: touched.git } : {}), ...(touched.except ? { except: touched.except } : {}),
     ...(steps.size ? { steps: [...steps].sort() } : {}), ...(unexplained ? { always: `it reads ${unexplained}, which is not in git` } : {}),
   };
 }

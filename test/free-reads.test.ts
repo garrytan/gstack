@@ -70,6 +70,9 @@ describe('a test file is left out only when nothing it read is different', () =>
     const listing = record({ tests: { ...tests, [A]: { touch: [A], list: [], git: 'index' } } });
     expect(runs({ 'docs/page.md': 2 }, listing)).toEqual([]);
     expect(runs({ 'docs/new.md': 2 }, listing)).toEqual([A]);
+    const named = record({ tests: { ...tests, [A]: { touch: [A], list: [], git: 'index', except: ['docs', 'README.md'] } } });
+    expect(runs({ 'docs/new.md': 2, 'README.md': 2 }, named)).toEqual([]);
+    expect(runs({ 'docs2/new.md': 2 }, named)).toEqual([A]);
     expect(whyItRuns('toString', record(), fileChanges(before, before))).toBe('no record');
   });
 
@@ -154,6 +157,18 @@ describe('what a traced run touched', () => {
   test("git's index is the list of files, its objects are the history", () => {
     const git = (file: string) => read([...START, '10 vfork() = 12', '12 execve("/usr/bin/git", ["git", "x"], 0x1) = 0', `12 openat(AT_FDCWD<ROOT>, ".git/${file}", O_RDONLY) = 3<ROOT/.git/${file}>`]).git;
     expect([git('config'), git('index'), git('objects/pack/p.pack'), git('objects/ab/cdef')]).toEqual([undefined, 'index', 'history', 'history']);
+  });
+
+  test('what every git ls-files of a test leaves out by name does not count as listed', () => {
+    const listed = (...commands: string[][]) => {
+      const { git, except } = read([...START, ...commands.flatMap((args, at) => [`10 vfork() = ${12 + at}`, `${12 + at} execve("/usr/bin/git", [${['git', ...args].map(arg => `"${arg}"`).join(', ')}], 0x1) = 0`,
+        `${12 + at} openat(AT_FDCWD<ROOT>, ".git/index", O_RDONLY) = 3<ROOT/.git/index>`])]);
+      return [git, except];
+    };
+    expect(listed(['ls-files', '-z', '--', ':(exclude)docs', ':!README.md', ':!*.ts'])).toEqual(['index', ['docs', 'README.md']]);
+    expect(listed(['ls-files', '--', ':!docs', ':!test/'], ['ls-files', '--', ':!test'])).toEqual(['index', ['test']]);
+    expect(listed(['ls-files', '--', ':!docs'], ['ls-files'])).toEqual(['index', undefined]);
+    expect(listed(['status', '--', ':!docs'])).toEqual(['index', undefined]);
   });
 
   test('a process the test left running is named once the test has ended, and only then', () => {
