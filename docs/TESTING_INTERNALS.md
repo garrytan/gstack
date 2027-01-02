@@ -178,9 +178,9 @@ independent machines without ordering unrelated jobs. Three workflow-level
 constants in `free-tests.yml` set that size for trusted runs: `FREE_SUITE_RUNNER`
 (`ubicloud-standard-8`), `FREE_SUITE_SHARDS` (`'32'`) and `FREE_SUITE_JOBS`
 (`'8'`, the [sub-shards](#sub-shards-inside-one-ci-job) each shard runs side by
-side), which `free-plan` resolves into the shards' runner, shard count and plan
-while failing closed to `ubuntu-24.04`, at `FREE_SUITE_FORK_SHARDS` and
-`FREE_SUITE_FORK_JOBS` (20 at k = 4), for untrusted or fork pull requests.
+side). `scripts/ci-free-plan.sh` turns them into the plan on every machine that
+needs it, at `FREE_SUITE_FORK_SHARDS` and `FREE_SUITE_FORK_JOBS` (20 at k = 4)
+for untrusted or fork pull requests, whose shards fail closed to `ubuntu-24.04`.
 A file recorded above 30 seconds is planned in [parts](#long-files-in-parts).
 GSTA-203 first chose 10 × `ubicloud-standard-8` at k = 4 by a 3-run A/B against
 20 × `ubicloud-standard-4` at k = 1 (the PR that set them has the table). GST-3303
@@ -198,36 +198,49 @@ staying inside the 20-job public concurrency cap at zero per-PR runner spend.
 When burst PR concurrency saturated that 20-job GitHub cap, only the heavy Linux
 `free-suite` shards returned to `ubicloud-standard-8` at 10 shards and k = 4
 for trusted same-repository pull requests and `main` pushes. The lightweight jobs
-(`reuse`, `docs-scope`, `docs-lane`, `free-plan`, `typecheck`, `quick-bun-default`,
+(`reuse`, `docs-scope`, `docs-lane`, `sizing`, `free-plan`, `typecheck`, `quick-bun-default`,
 `free-test-shadow`, `free-tests`) and the other Ubuntu checks on a pull request followed onto small
 Ubicloud runners under the same condition (`test/pr-check-runners.test.ts`), so
 they no longer wait for GitHub's shared machines. In January 2027 the suite went
 to 32 shards at k = 8 and `quick-bun-default` to 8 vCPUs, because pull requests
 waited a median of 400 seconds for their required checks and the longest single
 file alone took over two minutes; `ci-caches.yml` keeps the browser and system
-packages in `main`'s cache, where every pull request can read them. `free-plan` resolves the runner
-before `actions/checkout` (backed by a matching guard in `free-suite`'s
-`runs-on` expression) to force unmodified untrusted or fork pull requests
+packages in `main`'s cache, where every pull request can read them. Every
+`runs-on` expression forces unmodified untrusted or fork pull requests
 (where `head.repo.full_name != github.repository`, empty/deleted fork, or
 unknown event) onto free `ubuntu-24.04` (adversarial workflow edits remain
 gated by repository approval and runner-group ACLs).
+
+<a id="no-job-waits-for-another"></a>
+On a pull request no shard waits for another job. A machine asked for only after
+another job ended costs 15 to 25 seconds of queue and start, and Free Tests had
+two such rounds before the shards' result and one after it. So the shard list is
+fixed in `free-suite`'s matrix (a test compares it with the plan), each shard
+works out the same plan from the same commit, and `--ci-verify` refuses a result
+made under another plan. The required `free-tests` job starts with the others and
+reads GitHub's list of the run's jobs every 3 seconds
+(`scripts/free-tests-watch.ts`). A job counts as passed once its last test step
+has, the first failure turns the check red, and a planned shard or required job
+that is missing never passes. `docs-scope` and `macos-named-regressions` keep
+their order, because a pull request that doesn't need a Mac should not take one.
+
 A `workflow_dispatch` run may
 override them with `free_runner` (`ubuntu-24.04` or `ubicloud-standard-2`, `-4`, `-8` or `-16`),
-`free_shards` (1–40) and `free_jobs` (1–8) for runner-sizing experiments or
+`free_shards` (1–40) and `free_jobs` (1–8), which the `sizing` job checks and turns into the shard list, for runner-sizing experiments or
 manual diagnostic fallback runs; any override stamps `sizing_experiment: true`
 in `tested-tree/tree.json` (refused by `pregate`, `ci-carry`, `ci-tree-reuse`,
 and `land`), its job summary says so, and it is never cited as a PR or train
 Free Tests result (to move shipping runs back to `ubuntu-24.04`, change
 `FREE_SUITE_RUNNER`).
-Each `free-suite` job's GitHub timeout comes from the plan, not a fixed number
-(#3850): `--ci-plan --job-setup-seconds $FREE_SUITE_SETUP_SECONDS` emits every
-shard's `timeout_minutes` as the shard's runner wall (the packed wall above),
-plus the flaky-retry pass's wall (at most 5 files, so the 6-minute base), plus
-the job's setup and teardown (`ciShardJobTimeoutMinutes`). So GitHub never kills
-a hung file before the runner names it and retries it. A shard that would need
-more than 90 minutes fails the plan with `FREE_JOB_TIMEOUT_OVER_CAP`; plan more
-shards or a higher k instead. The plan step prints the emitted timeouts and adds
-them to its job summary. Each shard prints
+Each `free-suite` job's GitHub timeout is 90 minutes, the longest the planner
+allows (#3850): `--ci-plan --job-setup-seconds $FREE_SUITE_SETUP_SECONDS` adds up
+the shard's runner wall (the packed wall above), the flaky-retry pass's wall (at
+most 5 files, so the 6-minute base) and the job's setup and teardown
+(`ciShardJobTimeoutMinutes`). So GitHub never kills a hung file before the
+runner names it and retries it. A shard that would need more than 90 minutes
+fails the plan with `FREE_JOB_TIMEOUT_OVER_CAP`; plan more shards or a higher k
+instead. The plan step prints what each shard needs and adds it to its job
+summary. Each shard prints
 `RESOURCES: peak_used_mib=… min_free_disk_mib=… samples=…` from a memory and
 disk sample every 2 seconds, even when the suite fails. The public
 `TREE_MUTATING` map now classifies exclusive host-state fixtures; its sole
