@@ -1490,6 +1490,7 @@
     "test/sync-gbrain-cycle-freshness.test.ts": 98,
     "test/sync-gbrain-readiness-fixture.test.ts": 175,
     "test/sync-gbrain-source-probe.test.ts": 623,
+    "test/taken-skill-name.test.ts": 60000,
     "test/task-class-routing-policy.test.ts": 53,
     "test/tasks-prior.test.ts": 1938,
     "test/taste-engine.test.ts": 1815,

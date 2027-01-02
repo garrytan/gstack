@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -100,6 +100,25 @@ async function redeemToCookie(redeemUrl: string): Promise<{ cookie: string; stat
   const setCookie = res.headers.get('set-cookie') ?? '';
   const cookie = setCookie.split(';')[0] ?? '';
   return { cookie, status: res.status, location: res.headers.get('location') };
+}
+
+// Waits until a --serve process has written its redeem URL. One that ended first never will: fail then, with what it said.
+async function waitForRedeemUrl(child: ChildProcess, redeemOut: string): Promise<void> {
+  let said = '';
+  child.stdout?.on('data', (c) => { said += String(c); });
+  child.stderr?.on('data', (c) => { said += String(c); });
+  const deadline = Date.now() + 45_000;
+  while (!fs.existsSync(redeemOut) && Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error(`the preview process ended with exit code ${child.exitCode} before it was live:\n${said}`);
+    await Bun.sleep(100);
+  }
+}
+
+async function stopProcess(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const ended = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  child.kill('SIGTERM');
+  await ended;
 }
 
 describe('voice-preview end-to-end orchestrator, doctor, baseline, and CLI', () => {
@@ -412,8 +431,7 @@ describe('voice-preview end-to-end orchestrator, doctor, baseline, and CLI', () 
       let stdout = '';
       child.stdout?.on('data', (c) => { stdout += String(c); });
       try {
-        const deadline = Date.now() + 45_000;
-        while (!fs.existsSync(redeemOut) && Date.now() < deadline) await Bun.sleep(100);
+        await waitForRedeemUrl(child, redeemOut);
         expect(fs.existsSync(redeemOut)).toBe(true);
         if (process.platform !== 'win32') expect(fs.statSync(redeemOut).mode & 0o777).toBe(0o600);
         const redeemUrl = fs.readFileSync(redeemOut, 'utf8').trim();
@@ -436,14 +454,12 @@ describe('voice-preview end-to-end orchestrator, doctor, baseline, and CLI', () 
           { stdio: ['ignore', 'pipe', 'pipe'] },
         );
         try {
-          const deadline2 = Date.now() + 45_000;
-          while (!fs.existsSync(redeemOut2) && Date.now() < deadline2) await Bun.sleep(100);
+          await waitForRedeemUrl(child2, redeemOut2);
           expect(fs.existsSync(redeemOut2)).toBe(true);
           expect(readPreviewState(stateServe).activeRev).toBe(2);
 
           // Stop superseded rev-1 process — rev 2 MUST stay active and reachable (HTTP 200)!
-          child.kill('SIGTERM');
-          await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+          await stopProcess(child);
           expect(readPreviewState(stateServe).activeRev).toBe(2);
 
           const redeemUrl2 = fs.readFileSync(redeemOut2, 'utf8').trim();
@@ -452,14 +468,10 @@ describe('voice-preview end-to-end orchestrator, doctor, baseline, and CLI', () 
           const liveRes2 = await fetch(new URL('/', redeemUrl2), { headers: { cookie: auth2.cookie } });
           expect(liveRes2.status).toBe(200);
         } finally {
-          child2.kill('SIGTERM');
-          await new Promise<void>((resolve) => child2.once('exit', () => resolve()));
+          await stopProcess(child2);
         }
       } finally {
-        if (child.exitCode === null) {
-          child.kill('SIGTERM');
-          await new Promise<void>((resolve) => child.once('exit', () => resolve()));
-        }
+        await stopProcess(child);
       }
       expect(readPreviewState(stateServe).activeRev).toBeNull();
     },

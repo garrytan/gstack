@@ -273,17 +273,23 @@ $UNMERGED
 EOF
 
 ZERO=$(g hash-object --stdin < /dev/null | tr '0-9a-f' '0')
-# lsentry <tree> <path> — "<mode> <oid>" of <path> in <tree>, empty when absent.
-lsentry() { git --literal-pathspecs ls-tree -r -z "$1" -- "$2" 2>/dev/null | tr '\0' '\n' | awk -F '\t' 'NR == 1 { split($1, a, " "); print a[1] " " a[3] }'; }
+# lsentry <tree> <path> — sets LSENTRY to "<mode> <oid>" of <path> in <tree>,
+# empty when absent. One process per call: an install with the gstack- prefix
+# has an edited SKILL.md per skill, and each process costs Windows about 10 ms.
+lsentry() {
+  LSENTRY=$(git --literal-pathspecs ls-tree -r "$1" -- "$2" 2>/dev/null)
+  LSENTRY=${LSENTRY%%"$TAB"*}
+  case "$LSENTRY" in *' '*' '*) LSENTRY="${LSENTRY%% *} ${LSENTRY##* }" ;; *) LSENTRY="" ;; esac
+}
 # carry_line <path> — the index-info line that carries <path> as captured;
 # when the update also changed it, a clean three-way content merge of the
 # edit onto the target (as an autostash pop would make), else return 1.
 carry_line() {
-  _w=$(lsentry "$WTREE" "$1")
+  lsentry "$WTREE" "$1"; _w=$LSENTRY
   if git --literal-pathspecs diff-tree --quiet -r "$HEAD_OID" "$TARGET" -- "$1" >/dev/null 2>&1; then
     printf '%s\t%s\0' "${_w:-0 $ZERO}" "$1"; return 0
   fi
-  _t=$(lsentry "$TARGET" "$1"); _h=$(lsentry "$HEAD_OID" "$1")
+  lsentry "$TARGET" "$1"; _t=$LSENTRY; lsentry "$HEAD_OID" "$1"; _h=$LSENTRY
   [ "$_w" = "$_t" ] && return 0
   for _e in "$_h" "$_w" "$_t"; do case "${_e%% *}" in 100644|100755) ;; *) return 1 ;; esac; done
   g cat-file blob "${_h#* }" > "$TMP/m.base" && g cat-file blob "${_w#* }" > "$TMP/m.ours" && g cat-file blob "${_t#* }" > "$TMP/m.theirs" || return 1

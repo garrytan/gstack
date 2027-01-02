@@ -5,7 +5,8 @@ should point here instead of restating it. What stops a merge is on one page: [t
 
 ## Who reviews code
 
-**`/review` starts four readers that don't see each other's findings,** or two for a small change. Then the agent you asked
+**`/review` starts two readers that don't see each other's findings,** or four when more than about 200 lines
+of code changed. Then the agent you asked
 looks for what they missed, tests what they found and repairs the serious bugs in one pass. The land check decides whether
 one left open stops a merge.
 

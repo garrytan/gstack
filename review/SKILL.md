@@ -51,7 +51,7 @@ Then read the change and nothing else, in as few calls as you can: `git diff <DI
 
 ## 2. Independent readers
 
-Start 4 readers in one message, or 2 when fewer than about 50 lines of code changed: use the Agent tool with `subagent_type: "fork"`, which starts from what you have read (and `run_in_background: false` if the tool offers it). If this conversation already wrote or discussed the change, or there is no `fork`, use `subagent_type: "general-purpose"` instead and give each the same prompt plus the `DIFF_BASE`, the changed files and the page about principles or threats. The prompt, word for word:
+Start 2 readers in one message, or 4 when more than about 200 lines of code changed: use the Agent tool with `subagent_type: "fork"`, which starts from what you have read (and `run_in_background: false` if the tool offers it). If this conversation already wrote or discussed the change, or there is no `fork`, use `subagent_type: "general-purpose"` instead and give each the same prompt plus the `DIFF_BASE`, the changed files and the page about principles or threats. The prompt, word for word:
 
 > Review this change on your own and tell me every bug you find in it, the serious ones first. For each: file and line, what triggers it, what goes wrong. Read more code if you need it. Run and change nothing: every finding gets tested afterwards.
 
