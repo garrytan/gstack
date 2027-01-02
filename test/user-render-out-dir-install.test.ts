@@ -246,6 +246,7 @@ describe('link_claude_skill_dirs prefers rendered SKILL.md (behavior)', () => {
         extractFn(SETUP_SRC, '_gstack_generated_header'),
         extractFn(SETUP_SRC, '_claude_entry_owned_strongly'),
         extractFn(SETUP_SRC, '_claude_entry_is_ours'),
+        extractFn(SETUP_SRC, '_claude_entry_is_foreign'),
         extractFn(SETUP_SRC, '_write_owned_marker'),
         extractFn(SETUP_SRC, '_backup_skill_md'),
         extractFn(SETUP_SRC, '_cleanup_weak_dir'),

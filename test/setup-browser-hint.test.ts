@@ -33,10 +33,10 @@ function extractFn(name: string): string {
 }
 
 // The reason branch of the final summary, up to (not including) the
-// foreign-entries report that follows it.
+// report on taken names that follows it.
 function summaryReasonBlock(): string {
   const start = SETUP_SRC.indexOf('# ─── Chromium bootstrap summary');
-  const end = SETUP_SRC.indexOf('if [ ${#_FOREIGN_SKIPPED_ENTRIES[@]}', start);
+  const end = SETUP_SRC.indexOf('for _name in ${_RENAMED_CLAUDE[@]', start);
   if (start < 0 || end < 0) throw new Error('Could not locate the Chromium bootstrap summary block in setup');
   return SETUP_SRC.slice(start, end);
 }

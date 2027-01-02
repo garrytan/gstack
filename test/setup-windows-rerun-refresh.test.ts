@@ -164,6 +164,14 @@ function runInstaller(
     // Ownership gates (#2142) — dependencies of every installer under test.
     extractFn('_owned_for_windows_refresh'),
     extractFn('_sidecar_root_user_owned'),
+    `. "${path.join(ROOT, 'bin/gstack-skill-name.sh')}"`,
+    'GSTACK_STATE_ROOT="$HOME/.gstack"',
+    'SOURCE_GSTACK_DIR="${SOURCE_GSTACK_DIR:-/nonexistent}"',
+    extractFn('_gstack_link_target_abs'),
+    extractFn('_gstack_target_is_ours'),
+    extractFn('_gstack_generated_header'),
+    extractFn('_host_link_is_ours'),
+    extractFn('_codex_own_names'),
     ...fns.map(extractFn),
     invocation,
   ].join('\n');

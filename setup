@@ -2012,7 +2012,7 @@ _gstack_target_is_ours() {
   render="${GSTACK_USER_RENDER_DIR:-$GSTACK_STATE_ROOT/render/claude}"
   render_real="$(cd "$render" 2>/dev/null && pwd -P || printf '%s' "$render")"
   case "$t" in
-    "$g"/*|"$g_real"/*|"$render"/*|"$render_real"/*|gstack/*|*/gstack/*|*/.gstack/render/claude/*) return 0 ;;
+    "$g"/*|"$g_real"/*|"$render"/*|"$render_real"/*|gstack/*|*/gstack/*|*/.gstack/render/claude/*|*/.gstack/renamed/claude/*|*/.gstack/renamed/codex/*) return 0 ;;
   esac
   # A checkout named without a `gstack` segment (git worktree add
   # ../gstack-<branch>, a ZIP unpacked as gstack-main): the target's skill
@@ -2047,6 +2047,15 @@ _claude_entry_is_ours() {
   fi
   return 1
 }
+# _claude_entry_is_foreign ENTRY SRC_SKILL_MD GSTACK_DIR — something is there and it is not ours.
+_claude_entry_is_foreign() {
+  { [ -e "$1" ] || [ -L "$1" ]; } && ! _claude_entry_is_ours "$1" "$2" "$3"
+}
+# A person's own skill keeps its name and gstack's takes gstack-<name>; these
+# are the gstack-<name> entries this run installed, for the closing lines.
+_RENAMED_CLAUDE=()
+_RENAMED_CODEX=()
+_FOREIGN_SKIPPED_CODEX=()
 # _claude_entry_owned_strongly ENTRY GSTACK_DIR — we created it: a symlink into
 # gstack, or a real dir with the .gstack-owned marker or a SKILL.md symlink
 # into gstack. Only strong proof authorizes deleting a directory whole.
@@ -2630,13 +2639,27 @@ _PLAN_MODE_ARG=""
 [ "$("$GSTACK_CONFIG" get plan_mode_preamble 2>/dev/null || true)" != off ] || _PLAN_MODE_ARG="--plan-mode=off"
 _OP_LEARN_ARG=""
 [ "$("$GSTACK_CONFIG" get operational_learnings 2>/dev/null || true)" != off ] || _OP_LEARN_ARG="--operational-learnings=off"
+# _host_link_is_ours LINK — a link in a non-Claude host's skills folder is
+# gstack's when it resolves into gstack or to a generated page, or dangles where
+# gstack's renders live. Any other link is the person's own skill.
+_host_link_is_ours() {
+  local dest
+  dest="$(_gstack_link_target_abs "$1")" || return 1
+  _gstack_target_is_ours "$dest" "$SOURCE_GSTACK_DIR" && return 0
+  if [ ! -e "$1" ]; then
+    case "$dest" in */.*/skills/"${1##*/}") return 0 ;; *) return 1 ;; esac
+  fi
+  _gstack_generated_header "$1/SKILL.md"
+}
 # _remove_disabled_host_entry ENTRY — drop a non-Claude host's gstack-owned
 # entry for a disabled skill (a link, or a generated copy); anything else stays.
 _remove_disabled_host_entry() {
   { [ -e "$1" ] || [ -L "$1" ]; } || return 0
   # A retired skill's entry may hold the user's files: _prune_stale_generated backs those up.
   case " ${GSTACK_RETIRED_SKILLS:-} " in *" $(basename "$1" | sed 's/^gstack-//') "*) return 0 ;; esac
-  if [ -L "$1" ] || { [ -d "$1" ] && _owned_for_windows_refresh "$1"; }; then
+  if [ -L "$1" ] && _host_link_is_ours "$1"; then
+    rm -f "$1"
+  elif [ ! -L "$1" ] && [ -d "$1" ] && _owned_for_windows_refresh "$1"; then
     rm -rf "$1"
   else
     echo "  kept $1: disabled in gstack config, but not gstack-managed" >&2
@@ -4232,12 +4255,37 @@ link_claude_skill_dirs() {
         link_name="$skill_name"
       fi
       target="$skills_dir/$link_name"
+      # #2569: prefer a rendered :user variant when present. gbrain installs
+      # render brain-aware SKILL.md into ${GSTACK_HOME}/render/claude via
+      # gen:skill-docs --out-dir instead of dirtying the tracked source
+      # checkout; when a render exists for this skill, serve it (an
+      # always-prefixed skill's only with a current record, gstack_render_serves). Its STOP
+      # pointers are absolute render-dir paths, but its section index names
+      # `sections/<f>.md` relative to this directory, so the runtime assets
+      # below prefer the render too (F5, #2706).
+      _skill_md_src="$gstack_dir/$dir_name/SKILL.md"
+      _render_dir="${GSTACK_USER_RENDER_DIR:-$GSTACK_STATE_ROOT/render/claude}"
+      _skill_render=""
+      if gstack_render_serves "$_render_dir" "$dir_name"; then
+        _skill_md_src="$_render_dir/$dir_name/SKILL.md"
+        _skill_render="$_render_dir/$dir_name"
+      fi
       # #2119: a destination that exists and is NOT ours is a user's skill that
-      # shares our name. Never rm/mkdir/ln into it — skip and report.
-      if { [ -e "$target" ] || [ -L "$target" ]; } && ! _claude_entry_is_ours "$target" "$gstack_dir/$dir_name/SKILL.md" "$gstack_dir"; then
-        echo "  skipped $link_name: existing entry is not gstack-managed (foreign skill with the same name) — left untouched" >&2
-        _FOREIGN_SKIPPED_ENTRIES+=("$link_name")
-        continue
+      # shares our name. Never rm/mkdir/ln into it: gstack's own goes to
+      # gstack-<name>, and only when that is taken too is it skipped.
+      if _claude_entry_is_foreign "$target" "$gstack_dir/$dir_name/SKILL.md" "$gstack_dir"; then
+        if [ "${link_name#gstack-}" = "$link_name" ] \
+          && ! _claude_entry_is_foreign "$skills_dir/gstack-$link_name" "$gstack_dir/$dir_name/SKILL.md" "$gstack_dir" \
+          && gstack_write_renamed_skill "${_skill_md_src%/*/*}" claude "$gstack_dir/$dir_name" "gstack-$link_name" "$_skill_md_src"; then
+          link_name="gstack-$link_name"
+          target="$skills_dir/$link_name"
+          _skill_md_src="$GSTACK_RENAMED_DIR/SKILL.md"
+          case " ${_RENAMED_CLAUDE[*]:-} " in *" $link_name "*) ;; *) _RENAMED_CLAUDE+=("$link_name") ;; esac
+        else
+          echo "  skipped $link_name: existing entry is not gstack-managed (foreign skill with the same name) — left untouched" >&2
+          _FOREIGN_SKIPPED_ENTRIES+=("$link_name")
+          continue
+        fi
       fi
       # Remember whether WE are creating this directory: only then may the
       # provenance marker below make it deletable whole. A directory we merely
@@ -4267,21 +4315,6 @@ link_claude_skill_dirs() {
       mkdir -p "$target"
       # Validate target isn't a symlink before creating the link
       if [ -L "$target/SKILL.md" ]; then rm "$target/SKILL.md"; fi
-      # #2569: prefer a rendered :user variant when present. gbrain installs
-      # render brain-aware SKILL.md into ${GSTACK_HOME}/render/claude via
-      # gen:skill-docs --out-dir instead of dirtying the tracked source
-      # checkout; when a render exists for this skill, serve it (an
-      # always-prefixed skill's only with a current record, gstack_render_serves). Its STOP
-      # pointers are absolute render-dir paths, but its section index names
-      # `sections/<f>.md` relative to this directory, so the runtime assets
-      # below prefer the render too (F5, #2706).
-      _skill_md_src="$gstack_dir/$dir_name/SKILL.md"
-      _render_dir="${GSTACK_USER_RENDER_DIR:-$GSTACK_STATE_ROOT/render/claude}"
-      _skill_render=""
-      if gstack_render_serves "$_render_dir" "$dir_name"; then
-        _skill_md_src="$_render_dir/$dir_name/SKILL.md"
-        _skill_render="$_render_dir/$dir_name"
-      fi
       # A real-file SKILL.md we can only WEAKLY prove ours and whose content
       # differs from what we are about to serve is moved aside, not overwritten.
       if [ -f "$target/SKILL.md" ] && [ ! -L "$target/SKILL.md" ] && ! _claude_entry_owned_strongly "$target" "$gstack_dir" \
@@ -4476,6 +4509,8 @@ cleanup_prefixed_claude_symlinks() {
       # Nor for an always-prefixed skill (ship → gstack-ship, #4775).
       case " ${GSTACK_PREFIXED_SKILLS:-} " in *" $skill_name "*) continue ;; esac
       prefixed_target="$skills_dir/gstack-$skill_name"
+      # The person's own skill has the plain name, so gstack's belongs there.
+      if _claude_entry_is_foreign "$skills_dir/$skill_name" "$skill_dir/SKILL.md" "$gstack_dir"; then continue; fi
       # Remove directory symlinks pointing into gstack/ — anchored path
       # segments, same as cleanup_old_claude_symlinks and gstack-uninstall: a
       # bare *gstack* substring would wipe a user skill under ~/tools/gstack-fork/.
@@ -4504,7 +4539,8 @@ cleanup_prefixed_claude_symlinks() {
         && { [ -f "$prefixed_target/.gstack-owned" ] \
              || cmp -s "$prefixed_target/SKILL.md" "$skill_dir/SKILL.md" \
              || _gstack_generated_header "$prefixed_target/SKILL.md"; }; then
-        if [ -f "$prefixed_target/.gstack-owned" ]; then rm -rf "$prefixed_target"; else _cleanup_weak_dir "$prefixed_target" "$gstack_dir" "$skill_dir/SKILL.md" "gstack-$skill_name"; fi
+        # A folder setup used for a taken name may hold files the person added.
+        if [ -f "$prefixed_target/.gstack-owned" ] && ! gstack_was_renamed "$prefixed_target" "$(readlink "$prefixed_target/SKILL.md" 2>/dev/null)" "$gstack_dir" "${GSTACK_USER_RENDER_DIR:-$GSTACK_STATE_ROOT/render/claude}"; then rm -rf "$prefixed_target"; else _cleanup_weak_dir "$prefixed_target" "$gstack_dir" "$skill_dir/SKILL.md" "gstack-$skill_name"; fi
         removed+=("gstack-$skill_name")
       fi
     fi
@@ -4512,6 +4548,22 @@ cleanup_prefixed_claude_symlinks() {
   if [ ${#removed[@]} -gt 0 ]; then
     echo "  cleaned up prefixed entries: ${removed[*]}"
   fi
+}
+
+# _codex_own_names SKILLS_DIR — sets _CODEX_OWN_NAMES to the names of the
+# person's own skills in the two folders Codex reads for every project. Codex
+# goes by the name: line, and loads neither of two skills that share one.
+_codex_own_names() {
+  local md dir
+  _CODEX_OWN_NAMES=" "
+  for md in "$1"/*/SKILL.md "$HOME/.agents/skills"/*/SKILL.md; do
+    [ -f "$md" ] || continue
+    dir="${md%/SKILL.md}"; dir="${dir##*/}"
+    case "$dir" in gstack|gstack-*) ! _gstack_generated_header "$md" || continue ;; esac
+    gstack_skill_md_name "$md"
+    GSTACK_SKILL_NAME="${GSTACK_SKILL_NAME//[\"\']/}"
+    _CODEX_OWN_NAMES="$_CODEX_OWN_NAMES${GSTACK_SKILL_NAME:-$dir} "
+  done
 }
 
 # ─── Helper: link generated Codex skills into a skills parent directory ──
@@ -4533,6 +4585,8 @@ link_codex_skill_dirs() {
     return 1
   fi
 
+  local plain
+  _codex_own_names "$skills_dir"
   for skill_dir in "$agents_dir"/gstack*/; do
     if [ -f "$skill_dir/SKILL.md" ]; then
       skill_name=${skill_dir%/}; skill_name=${skill_name##*/}
@@ -4544,6 +4598,30 @@ link_codex_skill_dirs() {
       [ "$skill_name" = "gstack" ] && continue
       if [ "${CODEX_REPO_LOCAL:-0}" -eq 1 ] && [ "$skill_name" = "gstack-claude" ]; then continue; fi
       target="$skills_dir/$skill_name"
+      gstack_skill_md_name "$skill_dir/SKILL.md"; plain=$GSTACK_SKILL_NAME
+      # The person's own skill under gstack's name: never replaced.
+      if { [ -L "$target" ] && ! _host_link_is_ours "$target"; } \
+        || { [ -f "$target/SKILL.md" ] && ! _owned_for_windows_refresh "$target" && ! [ "$target" -ef "$skill_dir" ]; }; then
+        echo "  left in place (existing dir not gstack-managed — no generated banner): $target" >&2
+        _FOREIGN_SKIPPED_CODEX+=("$skill_name")
+        continue
+      fi
+      # The person's own skill has this name. gstack's calls itself
+      # gstack-<name> then, or stays out when that is taken too: a second skill
+      # with the same name would switch off both.
+      case "$_CODEX_OWN_NAMES" in *" $plain "*)
+        if [ "$skills_dir" -ef "$agents_dir" ]; then
+          : # Codex reads this checkout's own render here; nothing is installed.
+        elif [ "$plain" != "$skill_name" ] && case "$_CODEX_OWN_NAMES" in *" $skill_name "*) false ;; *) true ;; esac \
+          && gstack_write_renamed_skill "$gstack_dir" codex "${skill_dir%/}" "$skill_name"; then
+          skill_dir="$GSTACK_RENAMED_DIR"
+          _RENAMED_CODEX+=("$skill_name")
+        else
+          [ ! -L "$target" ] || rm -f "$target"
+          _FOREIGN_SKIPPED_CODEX+=("$plain")
+          continue
+        fi ;;
+      esac
       # Create or update symlink
       # #2444: on Windows the installed target is a REAL directory copy, so
       # the symlink-or-missing guard skipped every re-run and SKILL.md never
@@ -7218,11 +7296,19 @@ elif [ -n "${_PW_FAIL_REASON:-}" ]; then
     "$SOURCE_GSTACK_DIR/bin/gstack-telemetry-log" --event-type onboarding --skill _setup_playwright --outcome "$_PW_FAIL_REASON" --no-sweep >/dev/null 2>&1 || true
   fi
 fi
-if [ ${#_FOREIGN_SKIPPED_ENTRIES[@]} -gt 0 ]; then
+for _name in ${_RENAMED_CLAUDE[@]+"${_RENAMED_CLAUDE[@]}"}; do
+  log "You already have a skill called ${_name#gstack-}. It's untouched; gstack's is called $_name. In Claude Code, type: /$_name"
+done
+for _name in ${_RENAMED_CODEX[@]+"${_RENAMED_CODEX[@]}"}; do
+  log "You already have a skill called ${_name#gstack-}. It's untouched; gstack's is called $_name. In Codex, type: \$$_name"
+done
+for _host in claude codex; do
+  if [ "$_host" = claude ]; then _names="${_FOREIGN_SKIPPED_ENTRIES[*]:-}"; else _names="${_FOREIGN_SKIPPED_CODEX[*]:-}"; fi
+  [ -n "$_names" ] || continue
   log ""
-  log "Not registered (a skill you own already uses the name; left untouched): ${_FOREIGN_SKIPPED_ENTRIES[*]}"
-  log "  Rename or move yours, or switch modes (./setup --prefix / --no-prefix) so the names no longer collide."
-fi
+  log "Not registered (a skill you own already uses the name; left untouched): $_names"
+  log "  To get gstack's as well, rename your own skill, then run: ./setup --host $_host"
+done
 if [ ${#_BACKED_UP_SKILL_MDS[@]} -gt 0 ]; then
   log ""
   log "Moved ${#_BACKED_UP_SKILL_MDS[@]} customized SKILL.md file(s) to $_SKILL_BACKUP_ROOT before installing gstack's: ${_BACKED_UP_SKILL_MDS[*]}"
