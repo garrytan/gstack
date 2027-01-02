@@ -4,7 +4,7 @@
  * commit. It refuses unless the land check says yes at the pin (docs/ship-policy.md#land-check), the pin is the PR's head, the
  * diff leaves VERSION, the manifest version and the CHANGELOG at its merge base
  * (versions are set at release), every check at the pin is green with none pending and each required check present,
- * and GitHub reports the PR mergeable and clean. Then land takes the land lock and re-fetches the base. When the base
+ * and GitHub reports the PR mergeable and clean (or blocked, where lib/land-blocked.ts lets GitHub's own merge decide). Then land takes the land lock and re-fetches the base. When the base
  * moved past the pin's merge base, the checks at the pin never saw the tree that would land (GST-1316), so land builds
  * the pin merged onto the base tip and runs the base policy's land.merged_checks there (lib/land-merged-checks.ts;
  * repo commands, so only under --allow-repo-commands and never under --dry-run), refusing on a conflict or a failure;
@@ -18,6 +18,7 @@
  */
 import { MIN_POLL_MS, pollDelayMs } from './gh-poll';
 import { mergedChecksFor } from './land-docs-only';
+import { blockedMergeArgs, blockedMergeRefusal } from './land-blocked';
 import { landMergedCi } from './land-merged-ci';
 import { changedCheckouts, CHECK_TIMEOUT_MS, mergedCommit, runMergedChecks, type MergedRun } from './land-merged-checks';
 import { landPlan } from './plan-record';
@@ -295,7 +296,10 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   const missing = required.filter(n => !passed.has(n));
   if (missing.length) return fail(lines, { code: 'QUEUE_LAND_CHECKS', message: `required check(s) ${missing.join(', ')} did not pass at the pin ${o.pin.slice(0, 12)}`, fix: `dispatch them on the branch (gh workflow run <workflow> --ref ${info.headRefName}) and rerun land once they pass; a check that runs on pull_request_target (such as Plain title) cannot be dispatched, so edit the PR title to rerun it` });
   const merge = settledView(ctx, o.pr, info);
-  if (merge.mergeable !== 'MERGEABLE' || merge.mergeStateStatus !== 'CLEAN') return fail(lines, { code: 'QUEUE_LAND_NOT_CLEAN', message: `GitHub reports #${o.pr} mergeable=${merge.mergeable ?? 'unknown'} mergeStateStatus=${merge.mergeStateStatus ?? 'unknown'}`, fix: merge.mergeable === 'CONFLICTING' ? `the lane merges origin/${ctx.base} into the branch, resolves, runs /gstack-ship and ready at the new head` : 'UNKNOWN means GitHub is still computing after half a minute: rerun land; BLOCKED or BEHIND names the branch rule to meet first' });
+  const blocked = merge.mergeable === 'MERGEABLE' && merge.mergeStateStatus === 'BLOCKED';
+  const whyNot = blocked ? blockedMergeRefusal(ctx, { pr: o.pr, base: ctx.base, passed }) : null;
+  if (whyNot) return fail(lines, { code: 'QUEUE_LAND_NOT_CLEAN', message: `GitHub reports #${o.pr} mergeable=MERGEABLE mergeStateStatus=BLOCKED, and ${whyNot}`, fix: 'meet the branch rule, or have a person who may merge do it' });
+  if (!blocked && (merge.mergeable !== 'MERGEABLE' || merge.mergeStateStatus !== 'CLEAN')) return fail(lines, { code: 'QUEUE_LAND_NOT_CLEAN', message: `GitHub reports #${o.pr} mergeable=${merge.mergeable ?? 'unknown'} mergeStateStatus=${merge.mergeStateStatus ?? 'unknown'}`, fix: merge.mergeable === 'CONFLICTING' ? `the lane merges origin/${ctx.base} into the branch, resolves, runs /gstack-ship and ready at the new head` : 'UNKNOWN means GitHub is still computing after half a minute: rerun land; BEHIND: merge the base into the branch first' });
   let held: HeldLandLock | undefined;
   if (!o.dryRun) {
     const got = takeLock();
@@ -350,7 +354,7 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     const msg = landMessage(root, { pr: o.pr, title: info.title ?? '', prBody: info.body ?? '', mergeBase, pin: o.pin, tip, policy, override: o.body ?? (release ? sectionText(info.body ?? '', 'Release notes') || undefined : undefined) });
     if ('error' in msg) return fail(lines, { code: 'QUEUE_NOT_READY', message: msg.error, fix: 'rewrite the PR title or the opening lines of its body, or pass land --body-file <file> with the plain lines to use; then rerun land' });
     lines.push(...messageLines(msg));
-    if (o.dryRun) return { ok: true, run, lines: [...lines, `DRY-RUN: nothing merged (would run gh pr merge ${o.pr} --${msg.method} --match-head-commit ${o.pin} with the SUBJECT and BODY above)`] };
+    if (o.dryRun) return { ok: true, run, lines: [...lines, `DRY-RUN: nothing merged (would run ${blocked ? `GitHub's normal merge of #${o.pr} (${msg.method}) at ${o.pin}` : `gh pr merge ${o.pr} --${msg.method} --match-head-commit ${o.pin}`} with the SUBJECT and BODY above)`] };
     const liveInfo = view(ctx, o.pr);
     if ('code' in liveInfo) return fail(lines, liveInfo);
     if (liveInfo.state !== 'OPEN') return fail(lines, { code: 'QUEUE_NOT_READY', message: `#${o.pr} is ${liveInfo.state}` });
@@ -378,7 +382,7 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     const lost = held!.set('merging');
     if (lost) return fail(lines, held!.lost ? overtaken(lost) : lost);
     if (now().getTime() - Date.parse(held!.lock.phase_at!) > LAND_LEASE_MS / 2) return fail(lines, { code: 'QUEUE_LAND_LOCKED', message: 'this machine paused right before the merge, so the land lock may be another land\'s by now; nothing merged', fix: 'rerun land' });
-    const m = ctx.gh(mergeArgs(o.pr, o.pin, msg));
+    const m = ctx.gh((blocked ? blockedMergeArgs : mergeArgs)(o.pr, o.pin, msg));
     let merge: string | undefined;
     for (let i = 0; i < (m.ok ? 3 : 1) && !isSha(merge); i++) {
       if (i) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pollDelayMs(MIN_POLL_MS));
@@ -386,7 +390,8 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
       merge = 'code' in after || after.state !== 'MERGED' ? undefined : after.mergeCommit?.oid;
     }
     if (!isSha(merge) && m.ok) return fail(lines, { code: 'QUEUE_NOT_READY', message: `gh pr merge accepted #${o.pr}, but GitHub does not show it merged yet; nothing is verified`, fix: `rerun gstack-ship-queue land --pr ${o.pr} --pin ${o.pin} in a minute; once GitHub shows the merge it goes straight to the tree check` });
-    if (!isSha(merge)) return fail(lines, { code: 'QUEUE_NOT_READY', message: `gh pr merge refused: ${(m.err ?? m.out).trim().slice(0, 200) || 'the PR is not merged'}`, fix: `read the refusal; rerun land --pr ${o.pr} --pin ${o.pin} once it is fixed` });
+    if (!isSha(merge)) return fail(lines, { code: 'QUEUE_NOT_READY', message: `${blocked ? 'GitHub' : 'gh pr merge'} refused${blocked ? ' the normal merge' : ''}: ${(m.err ?? m.out).trim().slice(0, 200) || 'the PR is not merged'}`, fix: `read the refusal; rerun land --pr ${o.pr} --pin ${o.pin} once it is fixed` });
+    if (blocked) lines.push(`BLOCKED: GitHub reported #${o.pr} as blocked for this sign-in and accepted the normal merge at the pin`);
     return verifyMerge(ctx, root, o.pr, o.pin, merge!, lines, run, now(), release ? mergeBase : undefined, { checks, on: tip, allow: o.allowRepoCommands, held });
   };
   let out: StepOutput;

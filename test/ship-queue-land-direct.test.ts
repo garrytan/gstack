@@ -68,6 +68,12 @@ function setup(policy: Record<string, unknown> = POLICY): Fx {
     "  const h=a[a.indexOf('--head')+1];console.log(JSON.stringify(Object.entries(d.prs).filter(([,p])=>p.headRefName===h&&p.state==='OPEN').map(([n,p])=>({number:+n,isCrossRepository:p.isCrossRepository}))));process.exit(0)}",
     "if(a[0]==='pr'&&a[1]==='edit'&&d.listPrs){if(d.offline){console.error('error connecting to api.github.com');process.exit(1)}",
     "  d.prs[a[2]].body=fs.readFileSync(a[a.indexOf('--body-file')+1],'utf8');save();process.exit(0)}",
+    "if(a[0]==='api'&&d.rules&&a[1]==='graphql'){console.log(JSON.stringify({data:{repository:{pullRequest:{viewerCanMergeAsAdmin:d.rules.admin,reviewDecision:d.rules.review}}}}));process.exit(0)}",
+    "if(a[0]==='api'&&d.rules&&/rules\\/branches\\/main/.test(a[1])){console.log(JSON.stringify([{type:'deletion',ruleset_id:7},{type:'required_status_checks',ruleset_id:7,parameters:{required_status_checks:d.rules.required.map(context=>({context}))}}]));process.exit(0)}",
+    "if(a[0]==='api'&&d.rules&&/rulesets\\/7$/.test(a[1])){console.log(JSON.stringify({id:7,current_user_can_bypass:d.rules.bypass}));process.exit(0)}",
+    "if(a[0]==='api'&&d.rules&&/branches\\/main$/.test(a[1])){console.log(JSON.stringify({protection:{enabled:false}}));process.exit(0)}",
+    "if(a[0]==='api'&&d.rules&&a[2]==='PUT'){d.put=a.slice(3);save();if(d.rules.refuse){console.error(d.rules.refuse);process.exit(1)}",
+    "  const f=k=>a.find(x=>x.startsWith(k+'=')).slice(k.length+1);a.splice(0,a.length,'pr','merge',/pulls\\/(\\d+)/.exec(a[3])[1],'--'+f('merge_method'),'--match-head-commit',f('sha'),'--subject',f('commit_title'),'--body',f('commit_message'))}",
     "if(a[0]==='api'&&/actions\\/runs\\?head_sha=/.test(a[1])){console.log(JSON.stringify({total_count:0,workflow_runs:[]}));process.exit(0)}",
     "if(a[0]==='api'){const m=/commits\\/([0-9a-f]+)\\/(check-runs|status)/.exec(a[1]);if(!m)process.exit(1);",
     "  if(m[2]==='status'){console.log(JSON.stringify({total_count:0,statuses:[]}));process.exit(0)}",
@@ -1032,6 +1038,44 @@ describe('land --pin: refusals (nothing merged)', () => {
     const r = land(fx, '18', pin);
     refused(fx, r, 'QUEUE_LAND_NOT_CLEAN');
     expect(r.err).toContain('DIRTY');
+  }, 90_000);
+
+  const RULES = { admin: false, review: null, bypass: 'never', required: REQUIRED };
+  const blockedLand = (pr: string, rules: Record<string, unknown>) => {
+    const fx = setup();
+    const pin = openPr(fx, pr);
+    fx.write(d => { d.prs[pr].mergeStateStatus = 'BLOCKED'; d.rules = { ...RULES, ...rules }; });
+    return { fx, pin, r: land(fx, pr, pin) };
+  };
+
+  test('BLOCKED with every rule met: land asks GitHub for the normal merge at the pin and says so', () => {
+    const { fx, pin, r } = blockedLand('41', {});
+    expect(r.err).toBe('');
+    expect(r.status).toBe(EXIT.ok);
+    expect(r.out).toContain('BLOCKED: GitHub reported #41 as blocked for this sign-in and accepted the normal merge');
+    expect(fx.read().put).toContain(`sha=${pin}`);
+    expect(fx.read().mergeArgs).toEqual(merged('41', pin));
+  }, 90_000);
+
+  for (const [what, rules, says] of [
+    ['an admin sign-in', { admin: true }, 'can merge past the branch rules'],
+    ['a sign-in the ruleset lets past', { bypass: 'always' }, 'can bypass ruleset 7 (always)'],
+    ['a bypass answer that is missing', { bypass: undefined }, 'could not read whether this sign-in can bypass ruleset 7'],
+    ['an admin answer that is missing', { admin: undefined }, 'could not read whether this sign-in can bypass the branch rules'],
+    ['a missing review', { review: 'REVIEW_REQUIRED' }, 'a review is missing (REVIEW_REQUIRED)'],
+    ['a required check that did not run', { required: [...REQUIRED, 'never-ran'] }, 'required check(s) never-ran did not pass'],
+  ] as const) test(`BLOCKED and ${what}: land merges nothing`, () => {
+    const { fx, r } = blockedLand('42', rules);
+    refused(fx, r, 'QUEUE_LAND_NOT_CLEAN');
+    expect(r.err).toContain(says);
+    expect(fx.read().put).toBeUndefined();
+  }, 90_000);
+
+  test("BLOCKED and GitHub refuses the normal merge: land passes on GitHub's words", () => {
+    const { fx, r } = blockedLand('43', { refuse: 'Repository rule violations found' });
+    refused(fx, r, 'QUEUE_NOT_READY');
+    expect(r.err).toContain('GitHub refused the normal merge: Repository rule violations found');
+    expect(fx.read().prs['43'].state).toBe('OPEN');
   }, 90_000);
 
   test('land asks GitHub again while it still works out whether the pull request can merge, and then merges', () => {

@@ -439,7 +439,7 @@ export const RELEASE_RESULT_CODES = {
   QUEUE_LAND_NOT_CLEAN: {
     anchor: 'queue-land-not-clean', doc: 'crew/docs/troubleshooting.md',
     summary: 'GitHub does not report the PR mergeable and clean (a conflict, a branch rule, or a state GitHub is still computing)',
-    fix: 'CONFLICTING: the lane merges the base into the branch, resolves, runs /gstack-ship and ready at the new head; UNKNOWN after half a minute of asking: rerun land; BLOCKED or BEHIND: meet the branch rule it names',
+    fix: 'CONFLICTING: the lane merges the base into the branch, resolves, runs /gstack-ship and ready at the new head; UNKNOWN after half a minute of asking: rerun land; BLOCKED: the message says which check or review is missing, or why land leaves the merge to a person; BEHIND: merge the base into the branch',
   },
   QUEUE_LAND_UNVERIFIED: {
     anchor: 'queue-land-unverified', doc: 'crew/docs/troubleshooting.md',
