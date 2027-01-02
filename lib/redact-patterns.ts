@@ -658,8 +658,30 @@ export function isPlaceholderSpan(span: string): boolean {
   const isCompound = span.includes("://") || span.includes("@");
   if (!isCompound && PLACEHOLDER_SUBSTRING.some((re) => re.test(span))) return true;
   return false;
+
+/**
+ * True when a span is a pure template literal composed only of ${...} interpolations.
+ * This exempts TypeScript template literals like `${foo}` or `${foo}${bar}` from the
+ * env.kv secret pre-gate, while still catching real secrets in template positions.
+ */
+export function isPureTemplateLiteral(span: string): boolean {
+  if (!/^\$\{/.test(span) || !/\}$/.test(span)) return false;
+  const cleaned = span.replace(/\$\{[^}]*\}/g, '');
+  return /^\s*$/.test(cleaned);
+}
 }
 
+
+/**
+ * True when a span is a pure template literal composed only of ${...} interpolations.
+ * This exempts TypeScript template literals like `${foo}` or `${foo}${bar}` from the
+ * env.kv secret pre-gate, while still catching real secrets in template positions.
+ */
+export function isPureTemplateLiteral(span: string): boolean {
+  if (!/^\$\{/.test(span) || !/\}$/.test(span)) return false;
+  const cleaned = span.replace(/\$\{[^}]*\}/g, '');
+  return /^\s*$/.test(cleaned);
+}
 /** Canonical 8-4-4-4-12 hex UUID. Global: a line may hold several. */
 const UUID_RE = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/g;
 
@@ -2155,8 +2177,9 @@ export const PATTERNS: RedactPattern[] = [
     validate: (span, match, opts) =>
       isCredentialShapedEnvName(match[0]) &&
       (concatenationHoldsSecret(match) ||
-        (!isPlaceholderSpan(span) &&
+        (!isPlaceholderSpan(span) &&\n        !isPureTemplateLiteral(span) &&
           !/^\$\{?[A-Za-z_]/.test(span) &&
+          !isPureTemplateLiteral(span) &&
           !isBareEnvRead(span, match) &&
           !isCallExpression(span, match) &&
           !isSourceExpression(span, match, opts?.sourcePath) &&
@@ -2206,7 +2229,7 @@ export const PATTERNS: RedactPattern[] = [
     validate: (span, match, opts) => {
       if (opts?.sourcePath && !RUST_SOURCE.test(opts.sourcePath)) return false;
       const name = /\b(?:let|const|static)[ \t]+(?:mut[ \t]+)?(\w+)/i.exec(match[0])?.[1];
-      return !!name && isCredentialShapedEnvName(`${name}=`) && !isPlaceholderSpan(span) && !/^\$\{?[A-Za-z_]/.test(span) && shannonEntropy(span) >= 3.0;
+      return !!name && isCredentialShapedEnvName(`${name}=`) && !isPlaceholderSpan(span) &&\n        !isPureTemplateLiteral(span) && !/^\$\{?[A-Za-z_]/.test(span) && shannonEntropy(span) >= 3.0;
     },
   },
   {
@@ -2272,7 +2295,7 @@ export const PATTERNS: RedactPattern[] = [
     nearRegex: /authorization/i,
     nearWindow: 80,
     validate: (span) =>
-      !isPlaceholderSpan(span) &&
+      !isPlaceholderSpan(span) &&\n        !isPureTemplateLiteral(span) &&
       !/^\$\{?[A-Za-z_]/.test(span) &&
       shannonEntropy(span) >= 3.0,
   },
