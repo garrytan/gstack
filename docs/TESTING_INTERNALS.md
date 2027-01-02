@@ -1805,7 +1805,7 @@ the pull request sees it said out loud.
 
 ### Long files in parts
 
-A test file recorded above 30 seconds (`LONG_FILE_MS` in
+A test file recorded above 20 seconds (`LONG_FILE_MS` in
 `scripts/lib/free-parts.ts`) runs in CI as several planned names,
 `test/x.test.ts [2/6]`, each in its own bun child and possibly on its own
 machine, so the longest file no longer sets how long a pull request waits. Local
@@ -1827,7 +1827,7 @@ runs, `test:quick` and Windows never divide a file.
   block in one part.
 
 - A new file has no recorded time, and nobody knows yet that it is long. When a
-  whole file takes more than 30 seconds in CI with no recorded time, or more than
+  whole file takes more than 20 seconds in CI with no recorded time, or more than
   three times the recorded one, the pull request shows a warning on that file
   with the command to run once: `bun run scripts/test-free-shards.ts
   --record-file <file>`. It times that file alone and changes only its entries in
