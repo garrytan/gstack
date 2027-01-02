@@ -68,6 +68,7 @@ export const E2E_TOUCHFILES: Record<string, string[]> = {
       'test/fixtures/review-browse-error-ci-36516246523.json'],
   'review-enum-completeness': [ 'review/**', 'test/fixtures/review-eval-enum*.rb', 'test/skill-e2e-review.test.ts'],
   'review-base-branch':       [ 'review/**', 'test/skill-e2e-review-attribution.test.ts'],
+  'review-repairs-and-names-open': [ 'review/**', 'bin/gstack-review-log', 'bin/gstack-review-precision', 'bin/gstack-gate-diff', 'bin/gstack-outside-voice', 'test/skill-e2e-real-use.test.ts', 'test/helpers/hermetic-skill-runtime.ts', 'test/helpers/skill-census.ts', 'test/helpers/llm-judge.ts'],
   'review-gate-integrity':    [ 'review/**', 'lib/gate-diff/**', 'lib/default-base.ts', 'bin/gstack-gate-diff',
       'crew/scripts/gate-diff-calibrate.ts', 'test/fixtures/gate-diff/**', 'test/helpers/gate-diff-repo.ts',
       'scripts/question-registry.ts', 'test/skill-e2e-gate-integrity.test.ts', 'test/helpers/skill-fixture.ts', 'test/helpers/gate-disposition.ts'],
@@ -79,6 +80,7 @@ export const E2E_TOUCHFILES: Record<string, string[]> = {
     'scripts/resolvers/preamble/generate-ask-user-format.ts', 'scripts/resolvers/tasks-section.ts', 'test/helpers/llm-judge.ts', 'test/helpers/office-hours-attempt.ts', 'test/helpers/workflow-judge-input.ts'],
   'plan-ceo-review-expansion-energy': [ 'plan-ceo-review/**', 'scripts/resolvers/preamble.ts', 'scripts/resolvers/preamble-hoist.ts', 'test/fixtures/mode-posture/**', 'test/helpers/llm-judge.ts', 'test/skill-e2e-plan.test.ts', 'test/helpers/workflow-excerpt.ts',
     'scripts/resolvers/preamble/generate-ask-user-format.ts', 'scripts/resolvers/tasks-section.ts', 'test/helpers/office-hours-attempt.ts', 'test/helpers/workflow-judge-input.ts'],
+  'plan-ceo-review-finds-existing': [ 'plan-ceo-review/**', 'scripts/resolvers/preamble.ts', 'test/skill-e2e-real-use.test.ts', 'test/helpers/hermetic-skill-runtime.ts', 'test/helpers/skill-census.ts', 'test/helpers/llm-judge.ts'],
   'plan-eng-review': ['plan-eng-review/**', 'test/skill-e2e-plan.test.ts', 'test/fixtures/plan-scope-recovery-av.json', 'scripts/gen-skill-docs.ts', 'scripts/resolvers/preamble.ts', 'scripts/resolvers/preamble/generate-preamble-bash.ts', 'scripts/resolvers/preamble/generate-completion-status.ts', 'scripts/resolvers/preamble/generate-ask-user-format.ts', 'test/helpers/workflow-excerpt.ts', 'test/helpers/llm-judge.ts', 'test/helpers/workflow-judge-input.ts'],
   'plan-eng-review-plan-only': ['plan-eng-review/**', 'test/skill-e2e-plan.test.ts', 'test/fixtures/plan-scope-recovery-av.json', 'scripts/gen-skill-docs.ts', 'scripts/resolvers/preamble.ts', 'scripts/resolvers/preamble/generate-preamble-bash.ts', 'scripts/resolvers/preamble/generate-completion-status.ts', 'scripts/resolvers/preamble/generate-ask-user-format.ts', 'test/helpers/workflow-excerpt.ts', 'test/helpers/llm-judge.ts', 'test/helpers/workflow-judge-input.ts'],
 
@@ -767,6 +769,7 @@ export const E2E_TIERS: Record<string, 'gate' | 'periodic' | 'marathon'> = {
   'review-sql-injection': 'gate',     // Security guardrail
   'review-enum-completeness': 'gate',
   'review-base-branch': 'gate',
+  'review-repairs-and-names-open': 'gate', // A planted bug is really repaired; what stays open is told
   'review-gate-integrity': 'gate',    // Gate findings reach the human; never auto-fixed
   'review-dashboard-via': 'gate',
 
@@ -786,6 +789,7 @@ export const E2E_TIERS: Record<string, 'gate' | 'periodic' | 'marathon'> = {
   // Plan reviews — gate for cheap functional, periodic for Opus quality
   'plan-ceo-review': 'periodic',
   'plan-ceo-review-expansion-energy': 'periodic',  // Demoted from gate (2026-08 audit): Opus generator + subjective 2-axis >=4/5 LLM-judge threshold in the merge lane — the exact class siblings were demoted for (a +21-line preamble change once flipped the score). CLAUDE.md's own rule: Opus model test -> periodic.
+  'plan-ceo-review-finds-existing': 'gate', // The plan drops a second copy of what the project can already do
   'plan-eng-review': 'periodic',
   'plan-eng-review-plan-only': 'periodic',
   'test-audit-report-only': 'gate',
@@ -1088,6 +1092,7 @@ export const E2E_KINDS: Record<string, 'rule' | 'behavior' | 'judge'> = {
   'review-sql-injection': 'rule',
   'review-enum-completeness': 'rule',
   'review-base-branch': 'rule',
+  'review-repairs-and-names-open': 'rule',
   'review-gate-integrity': 'rule',
   'review-dashboard-via': 'rule',
   'office-hours-brain-writeback': 'behavior',
@@ -1096,6 +1101,7 @@ export const E2E_KINDS: Record<string, 'rule' | 'behavior' | 'judge'> = {
   'sync-gbrain-read-unknown': 'rule',
   'plan-ceo-review': 'rule',
   'plan-ceo-review-expansion-energy': 'behavior',
+  'plan-ceo-review-finds-existing': 'rule',
   'plan-eng-review': 'rule',
   'plan-eng-review-plan-only': 'rule',
   'plan-design-review-plan-mode': 'rule',

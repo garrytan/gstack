@@ -1,0 +1,1 @@
+For contributors: a pull request's test machines are ready sooner, because their downloads and installs run side by side, and the slowest new test file runs in three parts at once, so the checks are done sooner.

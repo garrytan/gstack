@@ -124,6 +124,7 @@ project can follow it:
 6. **"do it".** Every ask ends with "do it": take every recommendation in the list at full scope, the follow-ons
    the plan names (docs, trains, cleanups) included, and carry them through to done with no further ask. A named
    option ("A2") takes that option instead. For an autoplan gate, "do it" answers as `rec`; record the words.
+   A choice the brief shows without a recommendation stays open until they name an option ("do it A1").
    When relaying a bulk approval (`"do it"`) across agents, quote the owner's exact words and what they were shown
    rather than hardening recommended options into mandated standing rules.
 

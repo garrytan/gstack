@@ -226,6 +226,14 @@ two Macs, each with its files side by side (`scripts/ci-side-by-side.sh`), and a
 pull request that reaches none of its tests doesn't wait for them
 ([macOS scope](pregate.md#macos-scope)).
 
+Inside `free-suite` and `quick-bun-default` the setup steps run side by side
+(`background: true`, collected by a `- wait:` step): the cached downloads arrive
+together, and the system packages install while the plan is made and the
+generated files are built. Only what needs a browser comes after the last
+`- wait:`. When Ubicloud's own machines are full, some shards run on machines it
+rents from AWS. They start about 30 seconds later and read each file for the first
+time over the network, so the first step reads dpkg's package list ahead.
+
 A `workflow_dispatch` run may
 override them with `free_runner` (`ubuntu-24.04` or `ubicloud-standard-2`, `-4`, `-8` or `-16`),
 `free_shards` (1–40) and `free_jobs` (1–8), which the `sizing` job checks and turns into the shard list, for runner-sizing experiments or

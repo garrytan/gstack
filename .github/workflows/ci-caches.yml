@@ -42,7 +42,7 @@ jobs:
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Read the Playwright version for the browser cache key
         id: playwright
-        run: echo "version=$(node -p 'require("playwright-core/package.json").version')" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(sed -n 's/.*"playwright-core@\([0-9][^"]*\)".*/\1/p' bun.lock | sort -u)" >> "$GITHUB_OUTPUT"
       - name: Fingerprint the runner's installed system packages
         id: apt_base
         env:

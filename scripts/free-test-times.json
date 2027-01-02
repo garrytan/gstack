@@ -2163,6 +2163,19 @@
    "state-root isolation guard test/update-channel-setup.test.ts passes and writes nothing to an exported state root or HOME": 54198,
    "state-root isolation guard test/outside-voice-preflight.test.ts passes and writes nothing to an exported state root or HOME": 619
   },
+  "test/taken-skill-name.test.ts": {
+   "Claude Code: a name the person already uses only the taken ones are renamed, a second run changes nothing, and the plain name comes back": 7363,
+   "Claude Code: a name the person already uses both names taken: gstack's stays out, and setup says so": 2337,
+   "Claude Code: a name the person already uses a folder that only holds the person's files keeps them, run after run": 6792,
+   "Claude Code: a name the person already uses turning the skill off, --prefix and back, and uninstall remove only gstack's": 11378,
+   "Codex: a name the person already uses gstack's gets its own name, whatever folder theirs is in, and gives the plain one back": 6280,
+   "Codex: a name the person already uses their own link called gstack-<name> is never replaced or removed, on or off": 4721,
+   "Codex: a name the person already uses uninstall removes the renamed one and leaves theirs": 2329,
+   "where setup copies instead of linking the person's files in gstack-<name> stay when the plain name comes back, in a second install root too": 5170,
+   "where setup copies instead of linking a folder that only holds the person's files is left alone, run after run": 4423,
+   "where setup copies instead of linking Codex: once both names are taken, gstack's copy goes": 4447,
+   "a running skill knows the names the start block names the renamed skills, and says nothing without one": 5448
+  },
   "test/telemetry-default-setup.test.ts": {
    "usage counts after ./setup a first install: the notice comes last, nothing goes out for a day, then exactly the listed fields do": 12588,
    "usage counts after ./setup an update without a saved answer is untouched": 6114,
