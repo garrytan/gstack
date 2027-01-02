@@ -163,6 +163,7 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   careful: CLAUDE_ONLY,
   'ci-audit': CLAUDE_ONLY,
   'complexity-killer': CLAUDE_ONLY,
+  'product-funnel': CLAUDE_ONLY,
   'claude-code': CLAUDE_ONLY,
   'context-restore': CLAUDE_ONLY,
   'context-save': CLAUDE_ONLY,

@@ -1,0 +1,4 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
+import { funnelMain } from '../lib/product-funnel';
+
+process.exitCode = funnelMain(process.argv.slice(2));

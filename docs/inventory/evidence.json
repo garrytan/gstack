@@ -261,6 +261,13 @@
       "note": "masked: each plain session ran in its own container from an image without gstack, with no folder of the host mounted and no internet.",
       "seed": "GEVA-2, 2026-11-02: land-and-deploy: untested (never measured)"
     },
+    "product-funnel": {
+      "status": "untested",
+      "reason": "Measure whether the skill finds more planted causes of product drop-off, with fewer false claims, than the same agent without it (docs/evals/product-funnel-prereg.md).",
+      "plan": "test/fixtures/skill-evals/product-funnel/tasks.json",
+      "owner": "gstack maintainers",
+      "measure_by": "2027-01-31"
+    },
     "complexity-killer": {
       "status": "untested",
       "reason": "Measure whether skill guidance improves safe simplification picks over the deterministic four-part CLI report alone.",
