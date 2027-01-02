@@ -17,7 +17,10 @@ page describes `/review`. Of the records an older gstack
 wrote (round counts, stages, receipts), only a hold someone typed still stops a merge.
 
 **Another company's model reads once, at the end:** the change and its repair, whenever something was repaired, a revert
-wouldn't undo the harm, or you ask for it. When none is installed, a fresh reader reads the repair and the report says so.
+wouldn't undo the harm, or you ask for it. When none is installed, a fresh reader steps in
+after a repair and reads the same two things, and the report says so. In Claude Code that's a second Claude, which found
+fewer of the serious bugs in our test than OpenAI's model. So installing Codex and signing in to it makes that last reading
+better.
 
 **A fix is proven by a test** that failed before and passes now. What the last reading finds isn't repaired in the same
 run, because nobody would read that code: a repair that broke something is taken back, and the rest is named as open.

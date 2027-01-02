@@ -1,0 +1,1 @@
+The guide to `/review` now says who reads last in Claude Code when Codex isn't installed. It's a second Claude, and in our test a second Claude found fewer of the serious bugs than OpenAI's model. Install Codex and sign in to it to make that last reading better.
