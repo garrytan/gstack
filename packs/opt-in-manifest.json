@@ -70,7 +70,7 @@
     },
     "ops": {
       "description": "Operational telemetry, retros, model benchmarks, context save/restore, and cloud runners.",
-      "count": 11,
+      "count": 12,
       "skills": [
         "benchmark-models",
         "ci-audit",
@@ -80,6 +80,7 @@
         "eval-plan",
         "health",
         "learn",
+        "product-funnel",
         "retro",
         "runaway-stopper",
         "ubicloud"
@@ -459,6 +460,14 @@
       "description": "Plan capped migration slices, track trunk drift, verify base syncs, and run isolated mutation audits for large rewrites. Use for /port. (gstack)",
       "path": "port/SKILL.md",
       "template_path": "port/SKILL.md.tmpl"
+    },
+    {
+      "name": "product-funnel",
+      "dir": "product-funnel",
+      "pack": "ops",
+      "description": "Find where people stop in your product, learn why, fix one thing and check that it helped. Use for: product funnel, where do people drop off. (gstack)",
+      "path": "product-funnel/SKILL.md",
+      "template_path": "product-funnel/SKILL.md.tmpl"
     },
     {
       "name": "retro",

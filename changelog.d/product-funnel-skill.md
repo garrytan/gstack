@@ -1,0 +1,1 @@
+- Add optional `/product-funnel`: find where people stop in your product, learn why, fix one thing and check whether it helped. Its `bin/gstack-funnel` command turns your own event export into a funnel, feature use, returns and errors. It runs locally and sends nothing.

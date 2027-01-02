@@ -62,6 +62,7 @@ Conventions:
 - [/plan-eng-review](plan-eng-review/SKILL.md): Makes a plan ready to build: checks it against the code, finds what it forgot (existing data, parallel runs, half-failed steps) and fixes the plan.
 - [/plan-tune](plan-tune/SKILL.md): Self-tuning question sensitivity + developer psychographic for gstack (v1: observational).
 - [/port](port/SKILL.md): Plan capped migration slices, track trunk drift, verify base syncs, and run isolated mutation audits for large rewrites.
+- [/product-funnel](product-funnel/SKILL.md): Find where people stop in your product, learn why, fix one thing and check that it helped.
 - [/retro](retro/SKILL.md): Retrospective from the repository: what users got and still have, who did what, how it compares with the period before, and what to change.
 - [/review](review/SKILL.md): Use when you review a diff before it lands: local changes, a branch or a PR.
 - [/runaway-stopper](runaway-stopper/SKILL.md): See where a Capy crew's money goes without landing work, in dollars, and fix the cause.

@@ -62,6 +62,7 @@ gstack/
 ├── autoplan/        # /autoplan skill (auto-review pipeline: CEO → design → DX → eng, eng always last)
 ├── benchmark/       # /benchmark skill (performance regression detection)
 ├── runaway-stopper/ # /runaway-stopper skill (money spent without landing work: check.js, run by /captain before each start and once an hour)
+├── product-funnel/  # Opt-in /product-funnel skill (where people stop in a product, and whether a fix helped; bin/gstack-funnel)
 ├── ubicloud/        # /ubicloud skill (ephemeral Ubicloud VMs: TTL + reaper, quota preflight, watchdog, verify; bin/gstack-ubi)
 ├── canary/          # /canary skill (post-deploy monitoring loop)
 ├── codex/           # /codex skill (multi-AI second opinion via OpenAI Codex CLI)
