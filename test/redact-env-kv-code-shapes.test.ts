@@ -6,13 +6,12 @@
  * hold case putting a real-looking secret in the same position: a TypeScript
  * type with spaced generic arguments, a Python keyword argument reading a
  * CONSTANT_CASE setting, and a quoted camelCase dotted field path (#4289).
- * Two reported shapes stay known limits: an array of names (GBRA-615) and a
- * string-literal generic type (CAPY-1); a JS/TS template key (#4287) was the
- * third until gstack#6046 (redact-env-kv-template.test.ts). An
+ * Three reported shapes stay known limits: a JS/TS template key (#4287), an
+ * array of names (GBRA-615) and a string-literal generic type (CAPY-1). An
  * entropy test on their text alone let random hex and encoded literals through
  * (the second-model audit's bypasses below), so they still report.
  */
-// Value: protects=env.kv passes three code shapes while a secret in the same position, a config file or a string still reports, and the two known-limit shapes and the audit's bypass lines keep reporting; fails_when=one of the fixed false positives returns, or an exemption lets a high-entropy, hex, encoded or provider-shaped value through; why_new=the cases had no test; seam=none; no_claim=scanner-level only, the pregate case lives in pregate-secrets-source-context.test.ts
+// Value: protects=env.kv passes three code shapes while a secret in the same position, a config file or a string still reports, and the three known-limit shapes and the audit's bypass lines keep reporting; fails_when=one of the fixed false positives returns, or an exemption lets a high-entropy, hex, encoded or provider-shaped value through; why_new=the cases had no test; seam=none; no_claim=scanner-level only, the pregate case lives in pregate-secrets-source-context.test.ts
 import { describe, expect, test } from "bun:test";
 import { scan } from "../lib/redact-engine";
 
@@ -103,9 +102,10 @@ describe("env.kv: code shapes are not secrets (GST-3004)", () => {
     ]);
   });
 
-  test("known limits: arrays of names and string-literal generic types still report, and so do the audit's bypass lines", () => {
+  test("known limits: template keys, arrays of names and string-literal generic types still report, and so do the audit's bypass lines", () => {
     const template = (text: string) => text.replaceAll(BT, "\x60").replaceAll("@{", "$" + "{");
     holds([
+      [template("  key: ~@{over.day}|@{over.groomerId}|over_tough|~,"), "src/cache.ts"],
       ['  "reveal_secret": [load_secrets, "secretsOperations"],', "src/core/operation-loaders.generated.ts"],
       ['  session: Pick<Session, "id" | "forkedFrom"> | null,', "src/orchestrator.ts"],
       [template("password = ~" + SPACED + "@{suffix}~;"), "src/client.ts"],

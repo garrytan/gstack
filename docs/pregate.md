@@ -2243,25 +2243,19 @@ those, each with its scope and its reason:
   lines (the `base64` command's and MIME's 76-column output, PEM's 64) is
   matched line by line, so an encoded value that crosses a line break is not
   found.
-- Templates (gstack#6046): a JS/TS template that only builds its value
-  (``token: `${prefix}${suffix}`,``, ``apiKey: `${process.env.API_KEY}`,``,
-  ``key={`row-${id}`}``) no longer reports as `env.kv`. It has to be the whole
-  value: only closing brackets and a `,` or `;` may follow it on its line, and
-  the next line has to start something new. Its slots may hold names, reads,
-  calls and numbers. Of what is written out in it, default values and digits
-  included, less than 8 characters may be left once common code words
-  (`Bearer`, `user`, `profile`; the list is `lib/template-words.ts`) and plain
-  separators are taken out. On a line that names a password, secret,
-  credential or DSN the words count too. Anything else reports as before: a
-  fixed key beside a slot or split into pieces, a literal key or a default
-  inside the braces, a passphrase, a shell or dotenv line (``API_KEY=`…` ``),
-  a comment or an escape in the template, and a value that later code joins to
-  something. A secret-shaped key after a space or a quote in a template
-  (``apiKey: `${cfg || "<key>"}`,``), which gave no finding before, reports
-  too, on a line without a `/`, `#` or `<`. Known limits: a bare name in a slot
-  is read as the variable it is, whatever it spells, and a harmless template
-  with rarer words or a chain after its object (`}).expect(200)`) still
-  reports.
+- Templates (gstack#6046): a JS/TS template that only builds its value from
+  names (``token: `${prefix}${suffix}`,``, ``apiKey: `${process.env.API_KEY}`,``,
+  ``token: `Bearer ${token}`,``, ``key={`row-${id}`}``) no longer reports as
+  `env.kv`. Less than 8 characters may be written out in it, default values and
+  digits in its slots included, and its value has to end on its line with a
+  `,`, a `;` or the JSX attribute's `}`. Anything else reports as before:
+  longer fixed text, harmless or not (`user-profile-${id}`, #4287), a shell or
+  dotenv line (``API_KEY=`…` ``), a comment or an escape in the template, a
+  value without a closing `,` or `;`, and one whose statement goes on after a
+  closing bracket (`}).token ?? "…"`). A secret-shaped key after a space or a
+  quote in a template (``apiKey: `${cfg || "<key>"}`,``), which gave no finding
+  before, reports too, on a line without a `/`, `#` or `<`. A bare name in a
+  slot is read as the variable it is, whatever it spells.
 - Known limits, still reported, allowlist them by value: an array of names in
   source code (`"get_token": [load_auth, "authOperations"]`), and a generic
   type with string-literal arguments (`Pick<Session, "id" | "forkedFrom">`).

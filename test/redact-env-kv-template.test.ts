@@ -270,6 +270,57 @@ describe("a key written in or beside a template still reports", () => {
     ], true);
   });
 
+  test("a statement that goes on after a nested object, an array or a call", () => {
+    const body = t("${prefix}${suffix}");
+    expectEach([
+      `const auth = ({\n  nested: {\n    token: ${body},\n  },\n}).nested.token ?? "${S}";`,
+      `const auth = [\n  {\n    token: ${body},\n  },\n][0].token ?? "${S}";`,
+      `const auth = build(\n  {\n    token: ${body},\n  },\n) ?? "${S}";`,
+      `const auth = concat(\n  (\n    token = ${body}\n  ),\n  // prod fallback\n  "${S}",\n);`,
+      `const auth = ({\n  nested: {\n    token: ${body},\n  }, // prod\n}).nested.token ?? "${S}";`,
+      `+    token: ${body},\n   },\n }).nested.token ?? "${S}";`,
+      `const auth = ({\n  token: ${body}, })\n  as any ?? "${S}";`,
+      `const auth = ({\n  token: ${body}, })\n  satisfies Auth ?? "${S}";`,
+      `const auth = ({\n  token: ${body},\n  // the old one;\n}) as any ?? "${S}";`,
+      `const auth = ({\n  token: ${body},\n  load() {\n    run();\n  },\n}).token ?? "${S}";`,
+      `const auth = (() => {\n  return {\n    token: ${body},\n  };\n})().token ?? "${S}";`,
+      `const auth = [\n  token = ${body},\n  ...["${S}"],\n].join("");`,
+      `const auth = cond ? ({\n  token: ${body}, })\n  [key]: "${S}";`,
+    ], true);
+  });
+
+  test("a password or key made of common words", () => {
+    const year = j("20", "26");
+    const phrase = ["ghost", "clock", "ring", "light"].join("-");
+    expectEach([
+      `  auth: ${t("${user}:" + j("Admin", "Prod", year, "!"))},`,
+      `  basic_auth: ${t("${user}:" + j("Secure#", "Admin-", year, "?9xK"))},`,
+      `  redis_auth: ${t("${env}:" + j("Prod", "Billing", "Admin#99"))},`,
+      `  auth_token: ${t("${user.id}:" + j("System", "Admin#", "9x2K"))},`,
+      `  authorization_token: ${t("${env}-" + ["Prod", "Billing", "Admin", year].join("-") + "!")},`,
+      `  token: ${t("${user.id}:" + j("Staging", "Server!99"))},`,
+      `  token: ${t("${Buffer.from(" + t("${user}:" + j("Prod", "Admin", "Billing", year, "!")) + ').toString("base64")}')},`,
+      `  auth: ${t("${user}:" + phrase)},`,
+      `  authToken: ${t("${Buffer.from(" + t("${userId}:" + phrase) + ').toString("base64")}')},`,
+      `  apiKey: ${t('${cfg.apiKey ?? "' + j("prod_admin_", "9x2Km7P") + '"}')},`,
+      `  apiKey: ${t('${process.env.API_KEY ?? "' + ["Prod", "Admin", "Token", year].join("-") + '!"}')},`,
+      `  apiKey: ${t("${env}-" + j("Api9", "New2", "Key4", "Use8"))},`,
+      `  token: ${t("${env}-" + j("xAdmin9", "yProd4", "zKey2"))},`,
+      `  apiKey: ${t("${env}-" + ["AUTH", "NODE", "WIRE", "9X2K"].join("-"))},`,
+      `  webhook_key: ${t("whsec_${env}" + j("9x2", "Km7P"))},`,
+      `  cookie: ${t("session=${id}; token=" + j("Prod", "Admin", "Billing", year, "!"))};`,
+    ], true);
+  });
+
+  test("fixed text of 8 characters or more, harmless or not, and a value that does not end on its line", () => {
+    expectEach([
+      `  cache_key: ${t("user-profile-${user.id}")},`,
+      `  key: ${t("${over.day}|${over.groomerId}|over_tough|")},`,
+      `  session_key: ${t("session:${user.id}:${device.id}")},`,
+      `  apiKey: ${t("${process.env.API_KEY}")}`,
+    ], true);
+  });
+
   test("redacting the text takes the key out", () => {
     for (const line of [`  apiKey: ${t('${cfg || "' + S + '"}')},`, `  apiKey: ${t('Bearer ${"' + S + '"}')},`, `  token: ${t("Bearer ${prefix}" + S)},`])
       expect(redactFindingSpans(line, { repoVisibility: "private", processEnv: {} })).not.toContain(S);
@@ -280,16 +331,16 @@ describe("a template that only builds its value gives no finding (gstack#6046)",
   test("slots holding names, reads and calls", () => {
     expectEach([
       `  token: ${t("${prefix}${suffix}")},`,
+      `  token: ${t("${prefix}${suffix}")};`,
       `  apiKey: ${t("${process.env.API_KEY}")},`,
-      `  apiKey: ${t("${process.env.API_KEY}")}`,
       `  apiKey: ${t("${process.env['API_KEY']}")},`,
       `  apiToken: ${t("${process.env.QASE_API_TOKEN}")},`,
       `  secret: ${t("${config.auth?.clientSecret ?? fallbackSecret}")},`,
       `  token: ${t("${user.id}:${createToken(user, 32)}")};`,
-      `  session_key: ${t("${ids[0]}-${Date.now()}")} });`,
+      `  session_key: ${t("${ids[0]}-${Date.now()}")};`,
       `+  token: ${t("${prefix}${suffix}")},`,
-      `+  token: ${t("${prefix}${suffix}")}\n+}\n+\n+export default client;`,
-      `await send({\n  token: ${t("${prefix}${suffix}")},\n});\nawait done();`,
+      `+  token: ${t("${prefix}${suffix}")},\n+});\n+\n+export default client;`,
+      `await send({\n  token: ${t("${prefix}${suffix}")},\n});\nawait done().then(next);`,
       `await send({\n  token: ${t("${prefix}${suffix}")},\n  "x-id": id,\n});`,
       `await send({\n  auth: {\n    token: ${t("${prefix}${suffix}")},\n  },\n  id,\n});`,
       `        key={${t("${item.id}-${index}")}}`,
@@ -297,21 +348,16 @@ describe("a template that only builds its value gives no finding (gstack#6046)",
       `        key={${t("${item.id}-${index}")}}\n        className="row"`,
       `        key={${t("row-${index}")}}\n      />`,
       `        key={${t("row-${index}")}}\n      >\n        {row}`,
-      `const session_key = ${t("${ids[0]}-${getUTCFullYear(now)}")}\n\n// the next step\nconst row = 1`,
     ], false);
   });
 
-  test("harmless fixed text around them", () => {
+  test("under 8 characters of fixed text around them", () => {
     expectEach([
       `  token: ${t("Bearer ${accessToken}")},`,
       `  token: ${t("${scheme} ${accessToken}")},`,
       `  token: ${t("token:${accessToken}")},`,
-      `  session_key: ${t("session:${user.id}:${device.id}")},`,
-      `  key: ${t("${over.day}|${over.groomerId}|over_tough|")},`,
-      `  cache_key: ${t("user-profile-${user.id}")},`,
+      `  apiKey: ${t("tr_dev_${slug}")},`,
       `        key={${t("row-${item.id}-${index}")}}`,
-      `  apiKey: ${t("tr_dev_${slug}_b")},`,
-      `  cookie: ${t("session=${id}; path=/; max-age=3600")};`,
     ], false);
   });
 });
