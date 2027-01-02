@@ -217,7 +217,7 @@ export function junitFileTimes(xml: string): Record<string, number> {
     if (name !== 'testsuite') continue;
     if (closing) { depth--; continue; }
     const attrs = attributes(body);
-    if (depth === 0 && attrs.name) times[attrs.name] = Math.round(Number(attrs.time ?? 0) * 1000);
+    if (depth === 0 && attrs.name) times[attrs.name.replaceAll('\\', '/')] = Math.round(Number(attrs.time ?? 0) * 1000);
     if (!selfClosing) depth++;
   }
   return times;
