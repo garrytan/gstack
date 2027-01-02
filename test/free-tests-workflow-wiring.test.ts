@@ -599,10 +599,10 @@ describe('free-tests workflow wiring', () => {
     }
   });
 
-  test.skipIf(!Bun.which('bash'))('trusted shards run on ubicloud-standard-8 and every other one on ubuntu-24.04, and the plan script takes the matching size, checks overrides and keeps GITHUB_OUTPUT from the planner', () => {
+  test.skipIf(!Bun.which('bash'))('trusted shards run on ubicloud-standard-4 and every other one on ubuntu-24.04, and the plan script takes the matching size, checks overrides and keeps GITHUB_OUTPUT from the planner', () => {
     const workflow = Bun.YAML.parse(source) as any;
     const { env, jobs } = workflow;
-    expect(env).toMatchObject({ FREE_SUITE_RUNNER: 'ubicloud-standard-8', FREE_SUITE_SHARDS: '32', FREE_SUITE_JOBS: '8', FREE_SUITE_FORK_SHARDS: '20', FREE_SUITE_FORK_JOBS: '4',
+    expect(env).toMatchObject({ FREE_SUITE_RUNNER: 'ubicloud-standard-4', FREE_SUITE_SHARDS: '32', FREE_SUITE_JOBS: '8', FREE_SUITE_FORK_SHARDS: '20', FREE_SUITE_FORK_JOBS: '4',
       FREE_SUITE_SHARDS_OVERRIDE: '${{ inputs.free_shards }}', FREE_SUITE_JOBS_OVERRIDE: '${{ inputs.free_jobs }}' });
     expect(workflow.on.workflow_dispatch.inputs.free_runner).toMatchObject({ type: 'string', default: '' });
     const small = ['reuse', 'docs-scope', 'docs-lane', 'sizing', 'free-plan', 'typecheck', 'free-test-shadow', 'free-tests'];
@@ -646,7 +646,7 @@ describe('free-tests workflow wiring', () => {
       }
       const check = jobs.sizing.steps.find((step: any) => step.id === 'runner').run as string;
       for (const runner of ['ubuntu-24.04', 'ubicloud-standard-4', 'ubicloud-standard-16']) expect(bash(['-c', check], { RUNNER_OVERRIDE: runner }).output).toBe(`runner=${runner}\n`);
-      expect(bash(['-c', check], { RUNNER_OVERRIDE: '' }).output).toBe('runner=ubicloud-standard-8\n');
+      expect(bash(['-c', check], { RUNNER_OVERRIDE: '' }).output).toBe('runner=ubicloud-standard-4\n');
       for (const runner of ['ubuntu-latest', 'ubicloud-standard-8 x']) expect([runner, bash(['-c', check], { RUNNER_OVERRIDE: runner })]).toEqual([runner, expect.objectContaining({ status: 1, output: '' })]);
       if (Bun.which('jq')) {
         const sized = bash(['-c', jobs.sizing.steps.find((step: any) => step.id === 'plan').run], { RUNNER: 'ubicloud-standard-4', FREE_SUITE_SHARDS_OVERRIDE: '16' });

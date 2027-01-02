@@ -5,7 +5,7 @@
  * run/quick/status under local-fallback, unchanged base-policy behavior when
  * origin/<base> exists, and fail-closed gstack-pregate on missing remote base.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -16,6 +16,9 @@ import { BASE_PREGATE, BIN, cleanup, commit, makeFixtureRepo, runBin, write, typ
 
 const repos: FixtureRepo[] = [];
 const dirs: string[] = [];
+/** One build cache for the file: with an empty one per test, each Go test compiled Go's standard library again. */
+const goCache = fs.mkdtempSync(path.join(os.tmpdir(), 'checks-offline-gocache-'));
+afterAll(() => fs.rmSync(goCache, { recursive: true, force: true }));
 afterEach(() => {
   while (repos.length) cleanup(repos.pop()!);
   while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true });
@@ -45,6 +48,7 @@ function makeLocalRepo(files: Record<string, string>, opts: { branch?: string; r
     GSTACK_HOME: home,
     GSTACK_STATE_DIR: home,
     HOME: home,
+    GOCACHE: goCache,
     GIT_CONFIG_GLOBAL: gitconfig,
     GIT_CONFIG_NOSYSTEM: '1',
   };

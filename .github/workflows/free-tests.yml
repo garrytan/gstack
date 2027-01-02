@@ -64,9 +64,10 @@ on:
 # FREE_SUITE_JOBS is k in `--ci-plan --shard-jobs k`: each shard runs
 # min(k, its parallel files) sandboxed sub-shards side by side
 # (scripts/lib/shard-jobs.ts); the exclusive host-state shard stays one child.
-# 32 shards of 8 is what gets the Linux suite under a minute: a file longer
+# 32 shards of 8 get the Linux suite done in about a minute: a file longer
 # than 30 s is planned in parts (scripts/lib/free-parts.ts), so no single file
-# sets the pace. A fork's run gets the FORK pair instead, because GitHub's free
+# sets the pace. On 4 processors a shard keeps them about 85% busy, on 8 it
+# left half idle, and all our pull requests share one processor limit. A fork's run gets the FORK pair instead, because GitHub's free
 # machines have 4 processors and GitHub runs 20 of them at once for us.
 # FREE_SUITE_SETUP_SECONDS is a free-suite job's time outside the "Run free
 # suite" step. --ci-plan adds it to each shard's runner wall and flaky-retry
@@ -74,7 +75,7 @@ on:
 # free-suite's timeout (#3850), so GitHub never kills a job before the runner
 # can name a hung file.
 env:
-  FREE_SUITE_RUNNER: ubicloud-standard-8
+  FREE_SUITE_RUNNER: ubicloud-standard-4
   FREE_SUITE_SHARDS: '32'
   FREE_SUITE_JOBS: '8'
   FREE_SUITE_FORK_SHARDS: '20'
@@ -626,7 +627,7 @@ jobs:
     name: free-suite (${{ matrix.shard }})
     needs: [reuse, sizing]
     if: ${{ !cancelled() && (needs.reuse.result != 'success' || needs.reuse.outputs.reused != 'true') && (needs.sizing.result == 'skipped' || needs.sizing.result == 'success') }}
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && (needs.sizing.outputs.runner || 'ubicloud-standard-8') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && (needs.sizing.outputs.runner || 'ubicloud-standard-4') || 'ubuntu-24.04' }}
     # MAX_CI_JOB_TIMEOUT_MINUTES: --ci-plan refuses a shard that needs longer (#3850).
     timeout-minutes: 90
     strategy:

@@ -456,7 +456,7 @@
     "test/changed-files-union.test.ts": 334,
     "test/changelog-fragments.test.ts": 2002,
     "test/changelog-merge-damage.test.ts": 37,
-    "test/checks-offline-fallback.test.ts": 15324,
+    "test/checks-offline-fallback.test.ts": 45000,
     "test/choice-page.test.ts": 1913,
     "test/chromium-sandbox-ci.test.ts": 374,
     "test/ci-advisory-filter.test.ts": 112,
