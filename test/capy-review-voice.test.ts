@@ -56,7 +56,7 @@ beforeAll(() => {
   root = path.join(host.home, '.local/share/gstack');
   origin = path.join(host.base, 'origin');
   fs.mkdirSync(origin, { recursive: true });
-  const copy = run(`git -C "${REPO}" ls-files -z --cached --others --exclude-standard | tar -C "${REPO}" --null --no-recursion --ignore-failed-read -T - -cf - 2>/dev/null | tar -C "${origin}" -xf -`, host.base, host.env, 120_000);
+  const copy = run(`git -C "${REPO}" ls-files -z --cached --others --exclude-standard -- . ':(exclude)changelog.d' | tar -C "${REPO}" --null --no-recursion --ignore-failed-read -T - -cf - 2>/dev/null | tar -C "${origin}" -xf -`, host.base, host.env, 120_000);
   expect(copy.status, copy.stderr).toBe(0);
   git(['init', '-q', '-b', 'main'], origin);
   git(['add', '-A'], origin);

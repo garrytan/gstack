@@ -80,7 +80,7 @@ describe('a test file is left out only when nothing it read is different', () =>
     const after = { ...before, 'skill/SKILL.md.tmpl': blob(2), 'docs/page.md': blob(2) };
     const moved = carryForward(record(), 'b'.repeat(40), after, [A, B]);
     expect([moved.commit, Object.keys(moved.tests), Object.keys(moved.steps)]).toEqual(['b'.repeat(40), [A], []]);
-    expect(Object.keys(carryForward(record(), COMMIT, { ...before, 'bun.lock': blob(1) }, [A, B]).tests)).toEqual([]);
+    for (const file of ['bun.lock', 'scripts/lib/strace-reads.ts']) expect([file, Object.keys(carryForward(record(), COMMIT, { ...before, [file]: blob(1) }, [A, B]).tests)]).toEqual([file, []]);
     expect(Object.keys(carryForward(record(), COMMIT, before, [B]).tests)).toEqual([B]);
   });
 
@@ -168,7 +168,26 @@ describe('what a traced run touched', () => {
     expect(listed(['ls-files', '-z', '--', ':(exclude)docs', ':!README.md', ':!*.ts'])).toEqual(['index', ['docs', 'README.md']]);
     expect(listed(['ls-files', '--', ':!docs', ':!test/'], ['ls-files', '--', ':!test'])).toEqual(['index', ['test']]);
     expect(listed(['ls-files', '--', ':!docs'], ['ls-files'])).toEqual(['index', undefined]);
+    expect(listed(['-C', root, 'ls-files', '--', ':!docs'])).toEqual(['index', ['docs']]);
+    expect(listed(['-C', 'lib', 'ls-files', '--', ':!docs'])).toEqual(['index', undefined]);
     expect(listed(['status', '--', ':!docs'])).toEqual(['index', undefined]);
+  });
+
+  test('a git command that answers from names alone, or from one fixed commit, does not stand for the list of files', () => {
+    const asked = (...args: string[]) => {
+      const { git, touch } = read([...START, '10 vfork() = 12', `12 execve("/usr/bin/git", [${['git', ...args].map(arg => `"${arg}"`).join(', ')}], 0x1) = 0`,
+        '12 openat(AT_FDCWD<ROOT>, ".git/index", O_RDONLY) = 3<ROOT/.git/index>', '12 openat(AT_FDCWD<ROOT>, ".gitignore", O_RDONLY) = 3<ROOT/.gitignore>',
+        '12 newfstatat(AT_FDCWD<ROOT>, "made", 0x1, 0) = -1 ENOENT', ...(args.includes('show') ? ['12 openat(AT_FDCWD<ROOT>, ".git/objects/ab/cdef", O_RDONLY) = 3<ROOT/.git/objects/ab/cdef>'] : [])]);
+      return [git, touch.includes('made'), touch.includes('.gitignore')];
+    };
+    const commit = 'd'.repeat(40);
+    expect(asked('-C', '/x', 'rev-parse', '--short', 'HEAD')).toEqual([undefined, false, true]);
+    expect(asked('-c', 'a=b', 'for-each-ref', 'refs/heads/')).toEqual([undefined, false, true]);
+    expect(asked('check-ignore', 'made')).toEqual([undefined, true, true]);
+    expect(asked('check-ignore', '--stdin')[0]).toBe('index');
+    expect(asked('rev-parse', ':lib/a.ts')[0]).toBe('index');
+    expect(asked('show', `${commit}:lib/a.ts`)[0]).toBeUndefined();
+    expect(['HEAD:lib/a.ts', commit].map(what => asked('show', what)[0])).toEqual(['history', 'history']);
   });
 
   test('a process the test left running is named once the test has ended, and only then', () => {

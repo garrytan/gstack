@@ -1,0 +1,1 @@
+A pull request to gstack runs fewer free tests that its change can't affect. A test that only asks git for a commit's name no longer runs because a new file was added, and test files between half a second and two seconds now have a record of what they read.

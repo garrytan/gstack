@@ -21,7 +21,7 @@ import type { Touched } from './strace-reads';
 export const FREE_READS_REF = 'refs/gstack/free-reads';
 export const FREE_READS_FILE = 'free-reads.json.gz';
 /** Shorter files cost less to run than to trace: they always run. */
-export const TRACED_MS = 2_000;
+export const TRACED_MS = 500;
 
 /** path -> "<mode> <blob>" */
 export type FileList = Record<string, string>;
@@ -44,6 +44,8 @@ export interface PassedBefore { commit: string; files: string[] }
 const INSTALLED = /^(package\.json|bun\.lock|bunfig\.toml|tsconfig[^/]*\.json|test-setup\.ts)$/;
 /** How the free suite itself is run. */
 const SUITE = /^(\.github\/workflows\/free-(tests|reads)\.yml|scripts\/(ci-free-plan\.sh|free-reads\.ts|test-free-shards\.ts|lib\/(free|shard|strace)-[^/]*\.ts))$/;
+/** Reads a trace: one it read before its change may say something else now. */
+const TRACE_READER = 'scripts/lib/strace-reads.ts';
 const LOADER_SETTINGS = /(^|\/)(package\.json|bunfig\.toml|tsconfig[^/]*\.json|jsconfig\.json)$/;
 const MODULE = /\.([cm]?[jt]sx?|json)$/;
 const MODULE_ENDINGS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.json'];
@@ -127,8 +129,9 @@ export function passedBefore(record: FreeReads, tests: readonly string[], files:
 /** The record moved to a newer commit: every test and setup step nothing reached keeps its entry, the rest need a new trace. */
 export function carryForward(record: FreeReads, commit: string, files: FileList, tests: readonly string[]): FreeReads {
   const changes = fileChanges(record.files, files);
-  const steps = changes.installed ? {} : Object.fromEntries(Object.entries(record.steps).filter(([, step]) => !reached(step, changes)));
-  const kept = tests.filter(file => !changes.installed && Object.hasOwn(record.tests, file)
+  const fresh = changes.installed || changes.paths.has(TRACE_READER);
+  const steps = fresh ? {} : Object.fromEntries(Object.entries(record.steps).filter(([, step]) => !reached(step, changes)));
+  const kept = tests.filter(file => !fresh && Object.hasOwn(record.tests, file)
     && !changes.paths.has(file) && !reached(record.tests[file]!, changes) && (record.tests[file]!.steps ?? []).every(step => steps[step]));
   return { version: 1, commit, files, steps, tests: Object.fromEntries(kept.map(file => [file, record.tests[file]!])) };
 }
