@@ -16,7 +16,7 @@
  *       After a complete run on main: a red one pauses the selection, a green one ends the pause. Kept as refs beside the
  *       records (<unix seconds>-paused-<run id>, -resumed-<run id>), so a record pushed at the same time can't undo it.
  */
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../lib/spawn-sync';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';

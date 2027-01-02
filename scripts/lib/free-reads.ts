@@ -12,7 +12,7 @@
  * one that failed while traced, and the whole suite when a file changed that
  * decides how tests run at all (INSTALLED, SUITE).
  */
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../../lib/spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
