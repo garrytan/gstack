@@ -38,7 +38,6 @@ interface SkillSaveMeta {
 
 const skillSaveMap: Record<string, SkillSaveMeta> = {
   'office-hours':         { slugPrefix: 'office-hours',    title: 'Office Hours',    tag: 'design-doc' },
-  'plan-design-review':   { slugPrefix: 'design-reviews',  title: 'Design Review',   tag: 'design-review' },
   'design-consultation':  { slugPrefix: 'design-systems',  title: 'Design System',   tag: 'design-system' },
 };
 

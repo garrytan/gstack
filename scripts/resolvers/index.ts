@@ -22,13 +22,12 @@ import { outsideVoiceFor, outsideVoiceGuard, outsideVoiceInvocation, outsideVoic
 // Domain modules
 import { generateSkillPreamble } from './preamble-hoist';
 import { generateDesignHardRules, generateDesignOutsideVoices, generateDesignSetup, generateDesignShotgunGeneration, generateDesignShotgunLoop, generateTasteProfile, generateUXPrinciples, generateOverusedFonts, generateDesignSlopBullets, generateDesignMdCheck } from './design';
-import { generateReviewDashboard, generatePlanFileReviewReport } from './review-dashboard';
+import { generatePlanFileReviewReport } from './review-dashboard';
 import { generateExitPlanModeGate } from './plan-gates';
 import { generateSlugEval, generateSlugSetup, generateBaseBranchDetect, generateDeployBootstrap, generateCoAuthorTrailer, generateCodexWebSearchFlag, generateCodexModelConfigFlag, generateCodexReviewModelConfigFlag, generateClaudeModelFlag, generateSetupCommand } from './utility';
 import { generateLearningsSearch, generateLearningsLog } from './learnings';
 import { generateRepairCheck, generateReviewReads } from './review-reads';
 import { generateGBrainContextLoad, generateGBrainSaveResults, generateBrainPreflight, generateBrainCacheRefresh } from './gbrain';
-import { generateTasksSectionEmit } from './tasks-section';
 import { SECTION, SECTION_INDEX } from './sections';
 import { DESIGN_MOTION_TABLE, DESIGN_PERSUADE_CHECKS } from './design-craft';
 import { generateFreeTextFile } from './free-text-file';
@@ -97,7 +96,6 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   DESIGN_PERSUADE_CHECKS,
   UX_PRINCIPLES: generateUXPrinciples,
   DESIGN_OUTSIDE_VOICES: generateDesignOutsideVoices,
-  REVIEW_DASHBOARD: generateReviewDashboard,
   PLAN_FILE_REVIEW_REPORT: generatePlanFileReviewReport,
   EXIT_PLAN_MODE_GATE: generateExitPlanModeGate,
   DESIGN_SETUP: generateDesignSetup,
@@ -126,7 +124,6 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   GBRAIN_SAVE_RESULTS: generateGBrainSaveResults,
   BRAIN_PREFLIGHT: generateBrainPreflight,
   BRAIN_CACHE_REFRESH: generateBrainCacheRefresh,
-  TASKS_SECTION_EMIT: generateTasksSectionEmit,
   COORDINATOR_CONTRACT: generateCoordinatorContract,
   SPEC_WORKER: generateSpecWorker,
   AUTOPLAN_DISCLOSURES: generateAutoplanDisclosures,

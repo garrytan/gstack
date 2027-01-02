@@ -374,7 +374,7 @@ describe('gen-skill-docs', () => {
   });
 
   test('generated SKILL.md with LEARNINGS_LOG contains operational type', () => {
-    const content = readSkillUnion('plan-design-review');
+    const content = readSkillUnion('design-consultation');
     expect(content).toContain('operational');
   });
 
@@ -684,51 +684,6 @@ describe('description quality evals', () => {
   });
 });
 
-describe('REVIEW_DASHBOARD resolver', () => {
-  const REVIEW_SKILLS = ['plan-design-review'];
-
-  test('resolver output contains key dashboard elements', () => {
-    const content = readSkillUnion('plan-design-review'); // carved: dashboard moved to section
-    expect(content).toContain('VERDICT');
-    expect(content).toContain('CLEARED');
-    expect(content).toContain('Eng Review');
-    expect(content).toContain('A record never expires because of its age');
-    expect(content).toContain('Design Review');
-    expect(content).toContain('skip_eng_review');
-  });
-
-  test('dashboard bash block includes git HEAD for staleness detection', () => {
-    const content = readSkillUnion('plan-design-review'); // carved: dashboard moved to section
-    expect(content).toContain('git rev-parse --short HEAD');
-    expect(content).toContain('---HEAD---');
-  });
-
-  for (const skill of REVIEW_SKILLS) {
-    test(`${skill} contains review chaining section`, () => {
-      const content = readSkillUnion(skill); // carved skills: union skeleton + sections
-      expect(content).toContain('Review Chaining');
-    });
-
-    test(`${skill} Review Log includes commit field`, () => {
-      const content = readSkillUnion(skill); // carved skills: union skeleton + sections
-      expect(content).toContain('"commit"');
-    });
-  }
-
-  test('plan-design-review chaining mentions eng, ceo, and design skills', () => {
-    const content = readSkillUnion('plan-design-review');
-    expect(content).toContain('/plan-eng-review');
-    expect(content).toContain('/plan-ceo-review');
-    expect(content).toContain('/design-shotgun');
-    expect(content).toContain('/design-html');
-  });
-
-  test('ship does NOT contain review chaining', () => {
-    const content = readShipUnion();
-    expect(content).not.toContain('Review Chaining');
-  });
-});
-
 // ─── Review page and specialist checklists ─────────────────
 
 describe('review page and its specialist checklists', () => {
@@ -748,7 +703,7 @@ describe('review page and its specialist checklists', () => {
 // --- {{PLAN_FILE_REVIEW_REPORT}} resolver tests ---
 
 describe('PLAN_FILE_REVIEW_REPORT resolver', () => {
-  const REVIEW_SKILLS = ['plan-design-review', 'codex'];
+  const REVIEW_SKILLS = ['codex'];
 
   for (const skill of REVIEW_SKILLS) {
     test(`plan file review report appears in ${skill} generated file`, () => {
@@ -758,7 +713,7 @@ describe('PLAN_FILE_REVIEW_REPORT resolver', () => {
   }
 
   test('resolver output contains key report elements', () => {
-    const content = readSkillUnion('plan-design-review'); // carved: report writer moved to section
+    const content = readSkillUnion('codex');
     expect(content).toContain('Trigger');
     expect(content).toContain('Findings');
     expect(content).toContain('VERDICT');
@@ -873,7 +828,7 @@ describe('Codex filesystem boundary', () => {
 // --- Codex outside-voice availability probe ---
 
 describe('Codex outside voice is offered behind an executed availability probe', () => {
-  test.each(['plan-design-review'])('%s probes codex and has a not-installed fallback', skill => {
+  test.each(['design-consultation'])('%s probes codex and has a not-installed fallback', skill => {
     const content = readSkillUnion(skill);
     expect(content).toContain('command -v codex');
     expect(content).toContain('not_installed');
@@ -1074,12 +1029,6 @@ describe('preamble routing probe (bin/gstack-skill-start)', () => {
 // --- {{DESIGN_OUTSIDE_VOICES}} resolver tests ---
 
 describe('DESIGN_OUTSIDE_VOICES resolver', () => {
-  test('plan-design-review contains outside voices section', () => {
-    const content = readSkillUnion('plan-design-review');
-    expect(content).toContain('Design Outside Voices');
-    expect(content).toContain('CODEX_MODE: ready');
-    expect(content).toContain('LITMUS SCORECARD');
-  });
 
   test('design-consultation contains outside voices section', () => {
     const content = readSkillUnion('design-consultation');
@@ -1133,10 +1082,9 @@ describe('DESIGN_OUTSIDE_VOICES resolver', () => {
   test('branches correctly per skillName — different prompts', () => {
     const planContent = readSkillUnion('plan-design-review');
     const consultContent = readSkillUnion('design-consultation');
-    // plan-design-review uses analytical prompt (high reasoning); run-with-timeout
-    // turns --effort X into -c model_reasoning_effort="X" (test/codex-probe-subcommands.test.ts)
-    expect(planContent).toContain('run-with-timeout --effort high ');
-    expect(planContent).not.toContain('--effort medium');
+    // plan-design-review hands the finished plan to one reader through the bounded runner
+    expect(planContent).toContain('gstack-outside-voice run ');
+    expect(planContent).not.toContain('run-with-timeout');
     // design-consultation uses creative prompt (medium reasoning)
     expect(consultContent).toContain('run-with-timeout --effort medium ');
     expect(consultContent).not.toContain('--effort high');
@@ -1146,7 +1094,7 @@ describe('DESIGN_OUTSIDE_VOICES resolver', () => {
 // --- {{DESIGN_HARD_RULES}} resolver tests ---
 
 describe('DESIGN_HARD_RULES resolver', () => {
-  test('plan-design-review Pass 4 contains hard rules', () => {
+  test('plan-design-review carries the hard rules for a new look', () => {
     const content = readSkillUnion('plan-design-review');
     expect(content).toContain('Design Hard Rules');
     expect(content).toContain('Classifier');
@@ -1175,25 +1123,6 @@ describe('DESIGN_HARD_RULES resolver', () => {
     expect(content).not.toMatch(/^- \[[a-z-]+\] /m);
     // The old menu is gone.
     expect(content).not.toContain('Font recommendations by purpose');
-  });
-
-});
-
-describe('Design approval reconciliation', () => {
-
-  test('Design blocking Exit checklist reconciles approvals and refreshes stale output after a decision', () => {
-    const main = fs.readFileSync(path.join(ROOT, 'plan-design-review/SKILL.md'), 'utf8');
-    const check = extractMarkdownSection(main, '## Section self-check');
-    expect(check).toMatch(/run approval check 0/i);
-    const gate = extractMarkdownSection(main, '## EXIT PLAN MODE GATE (BLOCKING)').replace(/\s+/g, ' ');
-    ordered(gate, ['0. Approvals:', '1. Read the plan file']);
-    const approvals = gate.slice(gate.indexOf('0. Approvals:'), gate.indexOf('1. Read the plan file'));
-    expect(approvals).toMatch(/never group distinct issues/i);
-    expect(approvals).toMatch(/navigation are not approval/i);
-    expect(approvals).toContain('preamble-authorized');
-    expect(approvals).toMatch(/deferrals remain unresolved/i);
-    expectMentions(approvals, [['wait','pending','drafts']], 'approvals');
-    ordered(approvals, ['refresh the plan and report', 'Read-back gate', 'rerun this gate']);
   });
 
 });
@@ -1228,11 +1157,6 @@ describe('DESIGN_MD_CHECK resolver and open DESIGN.md adoption', () => {
     expect(c).toContain('"{colors.primary}"');
     // the legacy template is gone
     expect(c).not.toContain('## Product Context\n- **What this is:**');
-  });
-
-  test('plan-design-review names tokens the way DESIGN.md does', () => {
-    const pdr = readSkillUnion('plan-design-review');
-    expect(pdr).toContain('{colors.primary}');
   });
 
   test('every rendered gstack-design-md invocation uses bun --no-env-file', () => {
@@ -1685,7 +1609,7 @@ describe('Codex generation (--host codex)', () => {
   // ─── Design outside voices: Codex host guard ─────────────────
 
   test('codex host retains design outside voices through Claude Code', () => {
-    const codexContent = readExternalSkillUnion(EXTERNAL_OUT, '.agents', 'plan-design-review');
+    const codexContent = readExternalSkillUnion(EXTERNAL_OUT, '.agents', 'design-consultation');
     expect(codexContent).toContain('Design Outside Voices');
     expect(codexContent).toContain('gstack-claude-code');
   });
@@ -2694,7 +2618,7 @@ describe('codex commands must not use inline $(git rev-parse --show-toplevel) fo
 // ─── Learnings + Confidence Resolver Tests ─────────────────────
 
 describe('LEARNINGS_SEARCH resolver', () => {
-  const SEARCH_SKILLS = ['plan-design-review'];
+  const SEARCH_SKILLS = ['design-consultation'];
 
   for (const skill of SEARCH_SKILLS) {
     test(`${skill} generated SKILL.md contains learnings search`, () => {
@@ -2705,13 +2629,13 @@ describe('LEARNINGS_SEARCH resolver', () => {
   }
 
   test('learnings search includes cross-project config check', () => {
-    const content = readSkillUnion('plan-design-review');
+    const content = readSkillUnion('design-consultation');
     expect(content).toContain('cross_project_learnings');
     expect(content).toContain('--cross-project');
   });
 
   test('learnings search includes AskUserQuestion for first-time cross-project opt-in', () => {
-    const content = readSkillUnion('plan-design-review');
+    const content = readSkillUnion('design-consultation');
     expect(content).toContain('Enable cross-project learnings');
     expect(content).toContain('project-scoped only');
   });
@@ -2990,7 +2914,7 @@ function renderPlanReportAndGate(): string {
   const { generatePlanFileReviewReport } = require('../scripts/resolvers/review-dashboard');
   const { generateExitPlanModeGate } = require('../scripts/resolvers/plan-gates');
   const { HOST_PATHS } = require('../scripts/resolvers/types');
-  const skills = ['codex', 'plan-design-review'];
+  const skills = ['codex'];
   return ALL_HOST_CONFIGS.flatMap((host) => skills.map((skillName) => {
     const ctx = { skillName, tmplPath: `${skillName}/SKILL.md.tmpl`, host: host.name, paths: HOST_PATHS[host.name] };
     return `${generatePlanFileReviewReport(ctx)}\n${generateExitPlanModeGate(ctx)}`;
@@ -3008,7 +2932,7 @@ function renderPlanReportAndGate(): string {
 // doesn't support today).
 describe('GSTACK REVIEW REPORT delete-then-append flow', () => {
   const PLAN_REVIEW_SKILLS = [
-    'plan-design-review',
+    'codex',
   ];
 
   for (const skill of PLAN_REVIEW_SKILLS) {
@@ -3030,7 +2954,7 @@ describe('GSTACK REVIEW REPORT delete-then-append flow', () => {
 
   test('the report example renders as a markdown code block', () => {
     const { lexer } = require('marked');
-    for (const page of ['codex/SKILL.md', 'plan-design-review/sections/review-sections.md']) {
+    for (const page of ['codex/SKILL.md']) {
       const blocks = lexer(fs.readFileSync(path.join(ROOT, page), 'utf-8')).filter((t: any) => t.type === 'code' && t.lang === 'markdown');
       expect(blocks.some((t: any) => t.text.startsWith('## GSTACK REVIEW REPORT'))).toBe(true);
     }
@@ -3094,61 +3018,10 @@ describe('LEARNINGS_SEARCH resolver: query parameter', () => {
 });
 
 describe('EXIT PLAN MODE GATE placement', () => {
-  const planSkills = ['plan-design-review'];
-
-  // Strip fenced code blocks before matching headings — PLAN_FILE_REVIEW_REPORT
-  // already contains `## GSTACK REVIEW REPORT` inside a markdown example fence,
-  // and the gate text itself shows `## GSTACK REVIEW REPORT` inside a fence too.
-  const stripFences = (md: string) => md.replace(/```[\s\S]*?```/g, '');
-
-  test('the gate is the last thing on the page', () => {
-    for (const skill of planSkills) {
-      const md = fs.readFileSync(path.join(ROOT, skill, 'SKILL.md'), 'utf-8');
-      const lastH2 = [...stripFences(md).matchAll(/^## .+$/gm)].map(m => m[0]).at(-1);
-      expect(lastH2, `${skill}/SKILL.md last ## heading (fences stripped)`).toBe('## EXIT PLAN MODE GATE (BLOCKING)');
-      expect(extractMarkdownSection(md, '## EXIT PLAN MODE GATE (BLOCKING)'), `${skill}/SKILL.md gate body`).toMatch(/do not call ExitPlanMode/i);
-    }
-  });
-
   test('codex/SKILL.md contains gate (mid-file per D5; Step 2B/2C follow)', () => {
     const codex = fs.readFileSync(path.join(ROOT, 'codex', 'SKILL.md'), 'utf-8');
     expect(codex).toContain('## EXIT PLAN MODE GATE (BLOCKING)');
     expect(extractMarkdownSection(codex, '## EXIT PLAN MODE GATE (BLOCKING)')).toMatch(/do not call ExitPlanMode/i);
-  });
-});
-
-describe('plan-design-review scope gate', () => {
-  const START_MARKER = '**Exceptions — check in this order, BEFORE asking:**';
-  const END_MARKER = 'When no exception above applied:';
-
-  function extractExceptionsBlock(skill: string): string {
-    const md = fs.readFileSync(path.join(ROOT, skill, 'SKILL.md'), 'utf-8');
-    const start = md.indexOf(START_MARKER);
-    expect(start, `${skill}/SKILL.md: exceptions block start marker present`).toBeGreaterThan(-1);
-    const end = md.indexOf(END_MARKER, start);
-    expect(end, `${skill}/SKILL.md: exceptions block end marker present`).toBeGreaterThan(start);
-    return md.slice(start, end + END_MARKER.length);
-  }
-
-  test('exceptions block carries the announcement string the PTY detectors pin', () => {
-    for (const skill of ['plan-design-review']) {
-      const block = extractExceptionsBlock(skill);
-      expect(block, `${skill}: verbatim announcement`).toContain(
-        'Scope gate: plan mode — auto-selected B (reviewing <target>).',
-      );
-    }
-  });
-
-  test('gate menu carries the question strings the PTY question detector pins', () => {
-    // isScopeGateQuestionVisible (claude-pty-runner.ts) anchors on the
-    // question text + option A's body. If the menu is reworded without
-    // updating the detector, the paid smokes' must-stay-false assertions go
-    // vacuous — this free pin fails first.
-    for (const skill of ['plan-design-review']) {
-      const md = fs.readFileSync(path.join(ROOT, skill, 'SKILL.md'), 'utf-8');
-      expect(md, `${skill}: gate question text`).toContain('What should I review?');
-      expect(md, `${skill}: option A body text`).toContain('The current branch diff');
-    }
   });
 });
 
@@ -3157,12 +3030,10 @@ describe('GSTACK REVIEW REPORT mandatory unresolved-decisions status', () => {
   // Regression guard: a future token-cut that drops the unresolved-status line
   // again fails here. See plan-flag-unresolved-issues.
   const REPORT_CONSUMERS = [
-    'plan-design-review',
     'codex',
   ];
   // Gate text rides in EXIT_PLAN_MODE_GATE (lives in SKILL.md, not sections).
   const GATE_SKILLS = [
-    'plan-design-review',
     'codex',
   ];
 

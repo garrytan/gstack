@@ -349,7 +349,8 @@ export const QUESTIONS = {
   },
 
   // -----------------------------------------------------------------------
-  // /plan-design-review — UI/UX plan audit
+  // /plan-design-review — no longer asked under these ids. They stay because
+  // people's saved answers to them still count in their developer profile.
   // -----------------------------------------------------------------------
   'plan-design-review-mode': {
     id: 'plan-design-review-mode',

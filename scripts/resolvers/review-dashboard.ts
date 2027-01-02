@@ -1,116 +1,25 @@
 /**
- * Review dashboard and plan-file review report resolvers.
+ * Plan-file review report resolver.
  *
  * Moved from scripts/resolvers/review.ts.
  */
 import { type TemplateContext } from './types';
 
-export function generateReviewDashboard(_ctx: TemplateContext): string {
-  return `## Review Readiness Dashboard
-
-After completing the review, read the review log and config to display the dashboard.
-
-\`\`\`bash
-~/.claude/skills/gstack/bin/gstack-review-read
-\`\`\`
-
-**1. Choose the records to display.** Use the latest record for each row below.
-A record never expires because of its age. Never substitute an older success for a
-newer failure. Ship metrics are not review records.
-
-| Row | Choose the latest of | Status suffix |
-|---|---|---|
-| Eng Review | \`review\` or \`plan-eng-review\` | (DIFF) or (PLAN) |
-| CEO Review | \`plan-ceo-review\` | — |
-| Design Review | \`plan-design-review\` or \`design-review-lite\` | (FULL) or (LITE) |
-| Outside voice (code) | \`adversarial-review\`, \`edge-case-audit\`, or legacy \`codex-review\` | — |
-| Outside Voice | \`codex-plan-review\` from CEO or Eng review | — |
-
-Keep each record's host, source, outside_provider, outside_status and phase.
-Historical source "claude" is a native subagent; "claude-code" is the external CLI.
-Do not infer old providers or unknown models from today's harness. A native result
-does not fill missing, disabled or skipped outside coverage.
-
-**Source attribution:** Append a recorded \`via\` to the suffix ("CLEAR (PLAN via
-/autoplan)"); without one, keep "CLEAR (PLAN)" or "CLEAR (DIFF)". Below the dashboard, group \`autoplan-voices\`
-and \`design-outside-voices\` by workflow run and phase. Show each phase's provider
-and outside_status; retain partial coverage. These details do not clear Eng Review.
-
-**2. Check freshness before choosing a verdict.**
-
-- **Content-first rule:** For \`review\`, \`edge-case-audit\`, \`adversarial-review\`, \`codex-review\`,
-  ship-stage reviews and \`design-review-lite\`, use \`review_freshness.status\`
-  and show its \`reason\`. CURRENT means a completed clean review whose start and
-  end content fingerprints equal the current \`---WTREE---\` fingerprint.
-  STALE or UNVERIFIED cannot clear Eng Review. Missing \`review_freshness\`,
-  including legacy log-only records, means UNVERIFIED. Never fall back to HEAD
-  equality or commit distance for diff evidence, even at zero commits.
-  Show recorded cycles, completed/converged fields and missing source/phase
-  coverage. Unknown coverage is not a pass.
-- **Plan records** (plan-ceo-review, plan-eng-review, plan-design-review and
-  codex-plan-review) use the plan and commit checks below, not the working-tree fingerprint.
-  If \`plan_sha256\` is set, compare the plan file; a mismatch makes the record stale.
-  Compare the recorded commit with \`---HEAD---\`; if different, run
-  \`git rev-list --count STORED_COMMIT..HEAD\` and report
-  "Note: {skill} review from {date} may be stale — {N} commits since review".
-  A failed command means UNKNOWN, treated as stale; without commit tracking,
-  suggest a re-run. Omit notes when all reviews are current.
-
-**3. Choose the historical verdict.** CLEARED requires the selected Eng Review
-to be \`clean\` and fresh under step 2. Otherwise report NOT CLEARED
-and its missing, stale or open-issue reason. If \`skip_eng_review\` is true, show
-"SKIPPED (global)" for Eng Review and CLEARED for this dashboard.
-Eng Review is required by default; \`gstack-config set skip_eng_review true\` disables that requirement.
-
-Other rows add context, not a substitute for Eng Review:
-- Recommend CEO Review for product/scope decisions, not routine fixes.
-- Recommend Design Review for UI/UX work, not backend, infrastructure or prompt-only work.
-- A code review is the Red Team and the outside voice, nothing else.
-- Outside Voice is the default-on plan review after CEO/Eng review. \`codex_reviews\`
-  disables that extra step. Provider failure uses native fallback and records
-  missing outside coverage; this dashboard row never gates shipping.
-
-**4. Display the dashboard.** Show missing, stale, disabled or unavailable results
-explicitly, never as CLEAR. Display a fresh \`clean\` result as CLEAR and
-\`issues_open\` as ISSUES OPEN without changing the stored status.
-
-\`\`\`
-+====================================================================+
-|                    REVIEW READINESS DASHBOARD                       |
-+====================================================================+
-| Review          | Runs | Last Run            | Status    | Required |
-|-----------------|------|---------------------|-----------|----------|
-| Eng Review      |  1   | 2026-03-16 15:00    | CLEAR     | YES      |
-| CEO Review      |  0   | —                   | —         | no       |
-| Design Review   |  0   | —                   | —         | no       |
-| Adversarial     |  0   | —                   | —         | no       |
-| Outside Voice   |  0   | —                   | —         | no       |
-+--------------------------------------------------------------------+
-| VERDICT: CLEARED — Eng Review passed                                |
-+====================================================================+
-\`\`\``;
-}
-
-export function generatePlanFileReviewReport(ctx: TemplateContext): string {
-  const beforeLog = ctx.skillName === 'plan-design-review';
+export function generatePlanFileReviewReport(_ctx: TemplateContext): string {
   return `## Plan File Review Report
 
-${beforeLog ? 'Save the accepted plan changes and full review output, including the report below, before logging or announcing completion.' : `After displaying the Review Readiness Dashboard in conversation output, also update the
-**plan file** itself so review status is visible to anyone reading the plan.`}
+After displaying the Review Readiness Dashboard in conversation output, also update the
+**plan file** itself so review status is visible to anyone reading the plan.
 
 ### Detect the plan file
 
-${beforeLog ? `Use an explicitly requested output/report file first. Otherwise use the reviewed plan named by the user, then the host active plan. If no file is in scope, skip this section; ordinary no-file review logging still applies.` : `1. Check if there is an active plan file in this conversation (the host provides plan file
+1. Check if there is an active plan file in this conversation (the host provides plan file
    paths in system messages — look for plan file references in the conversation context).
-2. If not found, skip this section silently — not every review runs in plan mode.`}
+2. If not found, skip this section silently — not every review runs in plan mode.
 
 ### Generate the report
 
-${beforeLog ? `Run \`~/.claude/skills/gstack/bin/gstack-review-read\` for prior review entries.
-Use the current Completion Summary for this review's status and findings;
-apply the Review Log field rules below and add exactly one to its prior run count.
-Do not pre-log this run to populate the report.
-Use prior entries for other reviews, retaining their status, attribution and freshness.` : `Read the review log output you already have from the Review Readiness Dashboard step above.`}
+Read the review log output you already have from the Review Readiness Dashboard step above.
 
 Parse each JSONL entry using recorded provenance. Historical source "claude" is a native Claude subagent; "claude-code" is the external CLI. Keep historical codex identifiers and never relabel old records from the current harness. Unknown model identity remains unknown. For new records, show host, outside_provider, outside_status, and phase. Only completed external records establish outside coverage; native fallbacks do not.
 
@@ -132,9 +41,9 @@ Each skill logs different fields:
 - **codex-review**: \`status\`, \`gate\`, \`findings\`, \`findings_fixed\`
   → Findings: "{findings} findings, {findings_fixed}/{findings} fixed"
 
-${beforeLog ? 'The current row and its later log must describe the same saved review.' : `All fields needed for the Findings column are now present in the JSONL entries.
+All fields needed for the Findings column are now present in the JSONL entries.
 For the review you just completed, you may use richer details from your own Completion
-Summary. For prior reviews, use the JSONL fields directly — they contain all required data.`}
+Summary. For prior reviews, use the JSONL fields directly — they contain all required data.
 
 Produce this markdown table:
 
@@ -171,17 +80,15 @@ DROP the current skill's row; emit the sentinel only when both are zero.
 
 ### Write to the plan file
 
-${beforeLog ? '**PLAN MODE EXCEPTION — ALWAYS RUN:** Save the complete reviewed plan/report with only accepted changes applied; keep unresolved choices pending.' : `**PLAN MODE EXCEPTION — ALWAYS RUN:** This writes to the plan file, which is the one
+**PLAN MODE EXCEPTION — ALWAYS RUN:** This writes to the plan file, which is the one
 file you are allowed to edit in plan mode. The plan file review report is part of the
-plan's living status.`}
+plan's living status.
 
 The report must always be the LAST section of the plan file — never mid-file.
 Use a single delete-then-append flow:
 
-${beforeLog ? `1. Read the existing plan/report, if present. Preserve its content and apply only
-   accepted changes; include the full review output. Locate any existing
-   \`## GSTACK REVIEW REPORT\` section.` : `1. Read the plan file (Read tool) to see its full current content. Search the read
-   output for a \`## GSTACK REVIEW REPORT\` heading anywhere in the file.`}
+1. Read the plan file (Read tool) to see its full current content. Search the read
+   output for a \`## GSTACK REVIEW REPORT\` heading anywhere in the file.
 2. If found, use the Edit tool to DELETE the entire existing section. Match from
    \`## GSTACK REVIEW REPORT\` through either the next \`## \` heading or end of
    file, whichever comes first. Replace with the empty string. This applies
@@ -190,14 +97,11 @@ ${beforeLog ? `1. Read the existing plan/report, if present. Preserve its conten
    changed the content), re-read the plan file and retry once.
 3. If a report was deleted, Read the updated file. Append the new
    \`## GSTACK REVIEW REPORT\` at EOF. Use Edit to match the suffix
-   confirmed by the latest Read, or Write the full file with the report last.${beforeLog ? ' Append whether or not a prior report existed.' : ''}
+   confirmed by the latest Read, or Write the full file with the report last.
    "Unresolved Decisions" is not an EOF anchor when other sections follow it.
-${beforeLog ? `4. **Read-back gate:** Read the saved file. Verify the accepted changes, full review
-   output, current review row, verdict and final unresolved-decisions status, with
-   \`## GSTACK REVIEW REPORT\` as the last section. If writing or verification fails,
-   report the error and stop before Review Log or decision logging.` : `4. Verify with the Read tool that \`## GSTACK REVIEW REPORT\` is the last
+4. Verify with the Read tool that \`## GSTACK REVIEW REPORT\` is the last
    \`## \` heading in the file before continuing. If it isn't, repeat steps
-   2-3 once.`}
+   2-3 once.
 
 Do NOT replace the section in place; delete it and append the new report at EOF,
 so the review report is always the plan's last section.`;

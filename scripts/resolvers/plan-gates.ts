@@ -5,24 +5,13 @@
  */
 import { type TemplateContext } from './types';
 
-export function generateExitPlanModeGate(ctx: TemplateContext): string {
-  // The design review reconciles issue decisions before summaries and logging.
-  // Writing a report or choosing the review's approach cannot supply approval.
-  const approvals = ctx.skillName === 'plan-design-review' ? `0. Approvals: each issue's remedy needs its own AskUserQuestion call and answer.
-   Never group distinct issues. DESIGN.md tokens and navigation are not approval.
-   Honor prior exact decisions and preamble-authorized per-issue auto-decisions;
-   record why. Deferrals remain unresolved.
-   If missing, reset drafts to pending, ask and wait. After answers or resets,
-   refresh the plan and report, pass the Read-back gate, then update the review
-   log and rerun this gate.
-
-` : '';
+export function generateExitPlanModeGate(_ctx: TemplateContext): string {
   return `## EXIT PLAN MODE GATE (BLOCKING)
 
 Before calling ExitPlanMode, run this self-check. If any item fails, do the
 missing work — do NOT call ExitPlanMode:
 
-${approvals}1. Read the plan file with the Read tool (after your most recent write to it).
+1. Read the plan file with the Read tool (after your most recent write to it).
 2. Confirm the LAST \`## \` heading in the file is \`## GSTACK REVIEW REPORT\`.
    In-body prose that mentions "outside voice", "codex findings", or similar
    does NOT count — only the structured \`## GSTACK REVIEW REPORT\` section

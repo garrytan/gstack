@@ -158,7 +158,7 @@ export interface ModuleFilter {
   fullRoot?: string;
 }
 
-/** Resolver function signature. args is populated for parameterized placeholders like {{TASKS_SECTION_EMIT:design-review}}. */
+/** Resolver function signature. args is populated for parameterized placeholders like {{SPEC_WORKER:claude}}. */
 export type ResolverFn = (ctx: TemplateContext, args?: string[]) => string;
 
 // NOTE: a gated-resolver mechanism (ResolverEntry { resolve, appliesTo } +

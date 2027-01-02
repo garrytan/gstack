@@ -53,20 +53,15 @@ export function generatePreambleBash(ctx: TemplateContext): string {
   const loadoutFlags = loadoutStartFlags(ctx);
   const startCommand = start ? start.command : `${ctx.paths.binDir}/gstack-skill-start`;
 
-  const gated = ctx.skillName === 'plan-design-review';
-  const atLoad = injectsAtLoad(ctx) && !gated;
+  const atLoad = injectsAtLoad(ctx);
   const startArgs = `--skill "${ctx.skillName}" --model "${ctx.model ?? 'none'}"${loadoutFlags}${brainHealthFlag}`;
-  const entry = gated
-    ? `## Preamble (after scope gate)
-
-**Before the command below:** resolve the Scope gate above. If the gate asks a question, wait for its answer.`
-    : atLoad
-      ? `## Preamble (run first)
+  const entry = atLoad
+    ? `## Preamble (run first)
 
 ${loadLine(ctx, `start ${startArgs}`)}
 
 If the line above is not the start output, run this once; otherwise it already ran:`
-      : '## Preamble (run first)';
+    : '## Preamble (run first)';
   const source = atLoad
     ? 'the start output above (or, if you ran the\ncommand, its direct tool result)'
     : 'the direct tool result of the\n\`gstack-skill-start\` command you just executed';
