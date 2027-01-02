@@ -179,7 +179,7 @@ export function validateSkillPacksRegistry(root = ROOT): string[] {
   }
 
   const core = registry.packs[DEFAULT_PACK];
-  if (!core || !Array.isArray(core.skills) || core.skills.length !== 12) {
+  if (!core || !Array.isArray(core.skills) || core.skills.length !== 13) {
     problems.push(`pack "core" must contain exactly 13 skills (got ${core?.skills?.length ?? 0})`);
   }
 

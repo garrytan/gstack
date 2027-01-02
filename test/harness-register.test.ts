@@ -76,7 +76,7 @@ describe('gstack-harness register and unregister (skill folders)', () => {
     fs.writeFileSync(path.join(skills, 'mine', 'SKILL.md'), '---\nname: mine\ndescription: my own\n---\nmine\n');
     const r = register(opts(d, 'openclaw', { mode: 'router', env: { OPENCLAW_STATE_DIR: path.join(d, 'oc') } }));
     expect(r.mode).toBe('router');
-    expect(r.skills).toBe(14);
+    expect(r.skills).toBe(15);
     expect(fs.readdirSync(skills).sort()).toEqual(['gstack', 'mine']);
     const router = fs.readFileSync(path.join(skills, 'gstack', 'SKILL.md'), 'utf8');
     expect(router).toContain('description: ' + ROUTER_DESCRIPTION);
@@ -175,7 +175,7 @@ describe('gstack-harness register and unregister (skill folders)', () => {
 
     // OpenClaw --skills all must retain the root gstack router under both core and --pack full
     const ocAllCore = register(opts(d, 'openclaw', { mode: 'all', skillsDir: path.join(d, 'oc-all-core'), env: { GSTACK_STATE_ROOT: state, GSTACK_SKILL_PACKS: 'core' } }));
-    expect(ocAllCore.skills).toBe(14);
+    expect(ocAllCore.skills).toBe(15);
     expect(fs.existsSync(path.join(d, 'oc-all-core', 'gstack', 'SKILL.md'))).toBe(true);
     const ocAllFull = register(opts(d, 'openclaw', { mode: 'all', skillsDir: path.join(d, 'oc-all-full'), env: { GSTACK_STATE_ROOT: state, GSTACK_SKILL_PACKS: 'full' } }));
     expect(ocAllFull.skills).toBeGreaterThan(50);
