@@ -20,6 +20,8 @@
  */
 
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, statSync, writeSync, type Stats } from "fs";
+import { PUBLISHED_TEXT_MAX } from '../scripts/lib/published-text';
+export const LINE_TEXT_MAX = PUBLISHED_TEXT_MAX;
 
 /**
  * Prompt-injection patterns. If any matches a free-text field (insight, rationale,
