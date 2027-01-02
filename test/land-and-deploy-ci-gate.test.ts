@@ -1,11 +1,11 @@
 /**
  * /land-and-deploy merge gate journeys (#2995): v1.90.2.0 gated only on
  * `gh pr checks --required`, so repos without required checks merged over red
- * or pending CI. These tests run the template's own merge blocks with the real
- * bin/gstack-ci-gate against a fake `gh` that records every `gh pr merge`.
+ * or pending CI. These tests run bin/gstack-merge-pr, the one way both skills merge,
+ * with the real bin/gstack-ci-gate against a fake `gh` that records every `gh pr merge`.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -13,9 +13,9 @@ import { getQuestion } from '../scripts/question-registry';
 
 const ROOT = join(import.meta.dir, '..');
 const GATE_BIN = join(ROOT, 'bin', 'gstack-ci-gate');
-const source = (name: string) => readFileSync(join(ROOT, 'land-and-deploy', name), 'utf8');
 const HEAD = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
+const MERGE_COMMIT = 'c'.repeat(40);
 
 const FAKE_GH = `#!/usr/bin/env bash
 D="$FAKE_GH_DIR"
@@ -26,8 +26,11 @@ if [ "$1" = api ]; then
     */actions/runs\?*) echo '{"total_count":0,"workflow_runs":[]}'; exit 0 ;;
   esac
   kind=api
-elif [ "$1 $2" = "pr merge" ]; then printf '%s\\n' "$*" >> "$D/merges.log"; exit 0
-elif [ "$1 $2" = "pr view" ]; then kind=head
+elif [ "$1 $2" = "pr merge" ]; then
+  printf '%s\\n' "$*" >> "$D/merges.log"; cp "$D/state.after" "$D/state"; exit "$(cat "$D/merge.code")"
+elif [ "$1 $2" = "pr view" ]; then
+  case " $* " in *" state,mergeCommit "*) cat "$D/state"; exit "$(cat "$D/state.code" 2>/dev/null || echo 0)" ;; esac
+  kind=head
 elif [ "$1 $2" = "pr checks" ]; then case " $* " in *" --required "*) kind=required ;; *) kind=all ;; esac
 else echo "fake gh: unexpected $*" >&2; exit 97
 fi
@@ -44,30 +47,26 @@ const NONE: Reply = { err: "no checks reported on the 'feature' branch", code: 1
 const NONE_REQUIRED: Reply = { err: "no required checks reported on the 'feature' branch", code: 1 };
 const head = (sha: string): Reply => ({ out: `${sha}\n`, code: 0 });
 
-/** The one fenced block that runs `gh pr merge` (#4770: auto-merge is gone), without the line of placeholders the agent fills in. */
-function mergeBlocks(): Record<'direct', string> {
-  const blocks = [...source('SKILL.md.tmpl').matchAll(/```bash\n([\s\S]*?)\n```/g)]
-    .map(match => match[1])
-    .filter(block => /\bgh pr merge /.test(block));
-  expect(blocks).toHaveLength(1);
-  expect(blocks[0]).not.toContain('--auto');
-  const [fill, ...rest] = blocks[0].split('\n');
-  for (const name of ['REPO', 'PR_NUMBER', 'PR_HEAD', 'MERGE_FLAG']) expect(fill).toContain(`${name}=<`);
-  return { direct: rest.join('\n') };
-}
-
 let dir: string;
+const tool = (name: string, body: string) => {
+  writeFileSync(join(dir, 'gstack', name), `#!/usr/bin/env bash\n${body}\n`);
+  chmodSync(join(dir, 'gstack', name), 0o755);
+};
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'ci-gate-journey-'));
   mkdirSync(join(dir, 'bin'));
   writeFileSync(join(dir, 'bin', 'gh'), FAKE_GH);
   chmodSync(join(dir, 'bin', 'gh'), 0o755);
+  mkdirSync(join(dir, 'gstack'));
+  copyFileSync(join(ROOT, 'bin', 'gstack-merge-pr'), join(dir, 'gstack', 'gstack-merge-pr'));
+  tool('gstack-ci-gate', `exec "${GATE_BIN}" "$@" --registration-wait 0`);
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 interface Journey {
   heads?: Reply[]; required: Reply | Reply[]; all: Reply | Reply[]; api?: Reply;
-  mode: 'direct'; noCiApprovedHead?: string; override?: string; landCheck?: 'no';
+  mode: 'direct'; noCiApprovedHead?: string; override?: string[]; landCheck?: 'no';
+  before?: string; after?: string; mergeCode?: number;
 }
 function runJourney(j: Journey) {
   const replies: Record<string, Reply | Reply[] | undefined> = { head: j.heads ?? [head(HEAD)], required: j.required, all: j.all, api: j.api ?? { err: 'HTTP 404', code: 1 } };
@@ -80,18 +79,14 @@ function runJourney(j: Journey) {
       writeFileSync(`${stem}.code`, String(r.code ?? 0));
     });
   }
-  const block = mergeBlocks()[j.mode].replaceAll('~/.claude/skills/gstack/bin/gstack-ci-gate', GATE_BIN)
-    .replaceAll('~/.claude/skills/gstack/bin/gstack-land-check', j.landCheck === 'no' ? 'false' : 'true')
-    .replace('--registration-wait 60', '--registration-wait 0');
-  const script = `${j.override ? `CI_OVERRIDE=(${j.override})\n` : ''}${block}`;
-  const result = spawnSync('bash', ['-c', script], {
-    encoding: 'utf8', timeout: 30_000,
-    env: {
-      PATH: `${join(dir, 'bin')}:${process.env.PATH}`, HOME: dir, FAKE_GH_DIR: dir,
-      REPO: 'owner/project', PR_NUMBER: '42', PR_HEAD: HEAD, MERGE_FLAG: '--squash',
-      NO_CI_APPROVED_HEAD: j.noCiApprovedHead ?? '',
-    },
-  });
+  tool('gstack-land-check', j.landCheck === 'no' ? 'echo "LAND_CHECK: no"; exit 1' : 'exit 0');
+  writeFileSync(join(dir, 'state'), j.before ?? 'OPEN \n');
+  writeFileSync(join(dir, 'state.after'), j.after ?? `MERGED ${MERGE_COMMIT}\n`);
+  writeFileSync(join(dir, 'merge.code'), String(j.mergeCode ?? 0));
+  const result = spawnSync(join(dir, 'gstack', 'gstack-merge-pr'), [
+    '42', HEAD, '--squash', '--repo', 'owner/project',
+    ...(j.noCiApprovedHead ? ['--no-ci-head', j.noCiApprovedHead] : []), ...(j.override ?? []),
+  ], { encoding: 'utf8', timeout: 30_000, env: { PATH: `${join(dir, 'bin')}:${process.env.PATH}`, HOME: dir, FAKE_GH_DIR: dir } });
   const log = join(dir, 'merges.log');
   const merges = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) : [];
   for (const name of readdirSync(dir).filter(name => name.startsWith('count.'))) rmSync(join(dir, name));
@@ -117,8 +112,8 @@ describe('merge blocks never merge without a PASS for the pinned head', () => {
     ['head already moved', { heads: [head(OTHER)], required: NONE_REQUIRED, all: checks(['build', 'pass']) }],
     ['required green, non-required pending', { required: checks(['ci', 'pass']), all: checks(['ci', 'pass'], ['preview', 'pending']) }],
     ['required green, non-required red', { required: checks(['ci', 'pass']), all: checks(['ci', 'pass'], ['lint', 'fail']) }],
-    ['override approved for another head', { required: checks(['ci', 'pass']), all: checks(['ci', 'pass'], ['lint', 'fail']), override: `--override-head ${OTHER} --exclude lint` }],
-    ['override naming a required check', { required: checks(['ci', 'fail']), all: checks(['ci', 'fail']), override: `--override-head ${HEAD} --exclude ci` }],
+    ['override approved for another head', { required: checks(['ci', 'pass']), all: checks(['ci', 'pass'], ['lint', 'fail']), override: ['--override-head', OTHER, '--exclude', 'lint'] }],
+    ['override naming a required check', { required: checks(['ci', 'fail']), all: checks(['ci', 'fail']), override: ['--override-head', HEAD, '--exclude', 'ci'] }],
   ];
   for (const mode of ['direct'] as const) {
     for (const [name, journey] of blocked) {
@@ -152,7 +147,7 @@ describe('positive controls: the same blocks do merge when the gate passes', () 
     test(`${mode}: explicit per-head override of named non-required checks → one merge`, () => {
       const result = runJourney({
         mode, required: checks(['ci', 'pass']), all: checks(['ci', 'pass'], ['lint check', 'fail']),
-        override: `--override-head "$PR_HEAD" --exclude "lint check"`,
+        override: ['--override-head', HEAD, '--exclude', 'lint check'],
       });
       expect(result.stdout).toContain('\texcluded');
       expect(result.merges).toHaveLength(1);
@@ -166,6 +161,51 @@ describe('positive controls: the same blocks do merge when the gate passes', () 
       expect(skipped.merges).toHaveLength(1);
     });
   }
+});
+
+describe('what it says when it merges nothing, and what counts as merged', () => {
+  const green = { mode: 'direct', required: checks(['ci', 'pass']), all: checks(['ci', 'pass']) } as const;
+
+  test('only a red check nobody requires asks for a yes, and prints the flags for it', () => {
+    const optional = runJourney({ mode: 'direct', required: checks(['ci', 'pass']), all: checks(['ci', 'pass'], ['lint $(touch x)', 'fail']) });
+    expect(optional.stdout).toContain('land-and-deploy-ci-override');
+    expect(optional.stdout).toContain(`--override-head ${HEAD} --exclude lint\\ \\$\\(touch\\ x\\)`);
+    const mixed = runJourney({ mode: 'direct', required: checks(['ci', 'fail']), all: checks(['ci', 'fail'], ['lint', 'fail']) });
+    expect(mixed.stdout).not.toContain('land-and-deploy-ci-override');
+  });
+
+  test('an error after which the pull request is merged all the same counts as merged', () => {
+    const result = runJourney({ ...green, mergeCode: 1 });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain(`MERGED: #42 as ${MERGE_COMMIT}`);
+  });
+
+  test('an error that left it open is not merged', () => {
+    const result = runJourney({ ...green, mergeCode: 1, after: 'OPEN \n' });
+    expect(result.status).toBe(1);
+    expect(result.stdout).not.toContain('MERGED:');
+  });
+
+  test('a pull request that is merged already is never merged twice', () => {
+    const result = runJourney({ ...green, before: `MERGED ${MERGE_COMMIT}\n` });
+    expect(result.status).toBe(0);
+    expect(result.merges).toEqual([]);
+  });
+
+  test('a merge queue is not a merge', () => {
+    const result = runJourney({ ...green, after: 'OPEN \n' });
+    expect(result.status).toBe(3);
+    expect(result.stdout).toContain('QUEUED: #42');
+    expect(result.merges).toHaveLength(1);
+  });
+
+  test('flags that go around the checks are refused', () => {
+    for (const flag of ['--admin', '--auto', '--delete-branch']) {
+      const result = runJourney({ ...green, override: [flag] });
+      expect(result.status).toBe(2);
+      expect(result.merges).toEqual([]);
+    }
+  });
 });
 
 describe('CI override questions are one-way doors', () => {

@@ -80,9 +80,7 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
 
   // Git refs. Branch names from remote data travel as data (ENG-8), never through this list.
   '<base>': { grammar: REF, what: 'base branch detected by the skill' },
-  '<tested-sha>': { grammar: /^[0-9a-f]{40}$/, what: 'the full commit the tests ran on' },
   '<head-sha>': { grammar: /^[0-9a-f]{40}$/, what: 'the full commit that was read and will be merged' },
-  '<owner/name>': { grammar: /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+$/, what: 'GitHub repository' },
   '<merge-flag>': { grammar: oneOf('--squash', '--merge', '--rebase'), what: "the project's way of merging" },
 
   // Paths printed by earlier gstack blocks or chosen by the skill.
