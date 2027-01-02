@@ -25,7 +25,7 @@ import {
 
 const PROTECTED_BRANCHES = new Set(['main', 'master']);
 
-function gitIn(cwd: string, args: string[], timeout = 30_000): { ok: boolean; stdout: string; stderr: string; status: number } {
+export function gitIn(cwd: string, args: string[], timeout = 30_000): { ok: boolean; stdout: string; stderr: string; status: number } {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout });
   return {
     ok: r.status === 0,
@@ -208,7 +208,7 @@ export function plannedPatternsOverlap(a: string, b: string): boolean {
 }
 
 /** Whether a planned pattern covers this file, which a worker has already changed. */
-function plannedCovers(planned: string, file: string): boolean {
+export function plannedCovers(planned: string, file: string): boolean {
   const literal: PathPattern = file.normalize('NFC').toLowerCase().split('/').map((n) => Array.from(n, (c) => [[c.codePointAt(0)!, c.codePointAt(0)!]]));
   return readings(planned)?.some((r) => readingsMeet(r, { path: literal, mayBeFolder: false, bare: false })) ?? true;
 }

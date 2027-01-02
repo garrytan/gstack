@@ -22,6 +22,7 @@ import {
   stopLanes,
 } from '../lib/crew-local-runner';
 import { captainGuide, captainSelf, claimCaptain, dayLine, readDay, saveDailyLimit, waitForOwnAnswer, waitForWorkers, workersGuide } from '../lib/crew-local-day';
+import { backlogCommand } from '../lib/backlog';
 import { runScriptSync } from '../../lib/script-invocation';
 import { mutateCrewState, readCrewState } from '../lib/crew-local-state';
 import { executePreparedLane } from '../lib/crew-local-supervise';
@@ -60,6 +61,10 @@ Usage:
                                            --workers: how to lead workers
   gstack-crew limit [--day <usd>]          what the owner allows this project's crew in a day (own clock)
   gstack-crew wait [--first]               return when every running worker is done (--first: when one is), or one needs you
+
+  gstack-crew backlog                      how to work off many tickets on one or more machines
+  gstack-crew backlog --board <board.json> [--take <id> | --done <id> --cost <usd> | --give-back <id> |
+                      --check <id> --merged <commit>] [--repo <path>] [--json]
 
   gstack-crew status [--lane <id>] [--repo <path>] [--state-dir <path>] [--json]
 
@@ -177,6 +182,12 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
     process.stdout.write(USAGE);
     return 0;
   }
+  if (command === 'backlog' && !flags['--board']) {
+    if (Object.keys(flags).length) throw new CrewValidationError('USAGE', 'backlog needs --board <board.json>');
+    process.stdout.write(fs.readFileSync(path.resolve(import.meta.dir, '../lib/backlog.md'), 'utf8'));
+    return 0;
+  }
+
   const repoRoot = resolveRepoRoot(flags['--repo'] ? path.resolve(flags['--repo']) : process.cwd());
   const stateDir = resolveCrewStateDir(repoRoot, process.env, flags['--state-dir']);
   const asJson = bools.has('--json');
@@ -256,6 +267,13 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
       const out = buildStatusViews(stateDir, repoRoot, detectBaseBranch(repoRoot));
       process.stdout.write(`${captainGuide({ bin: import.meta.path, stateDir, self: captainSelf(), workers: out.views.length > 0, status: `${formatStatusTable(out.views, out.recovered)}\n${dayLine(readDay(stateDir, out.state))}` })}\n`);
       return 0;
+    }
+
+    case 'backlog': {
+      const base = detectBaseBranch(repoRoot);
+      const out = backlogCommand({ board: path.resolve(flags['--board']!), repoRoot, base, lanes: () => buildStatusViews(stateDir, repoRoot, base).state.lanes }, flags);
+      printOut(asJson, out.data, out.said);
+      return out.code;
     }
 
     case 'wait':

@@ -354,6 +354,7 @@ const CLI_ALLOWED_BY_CMD: Record<string, Set<string>> = {
   captain: new Set([...CLI_COMMON_FLAGS, '--take-over', '--asked', '--workers']),
   limit: new Set([...CLI_COMMON_FLAGS, '--day', '--take-over']),
   wait: new Set([...CLI_COMMON_FLAGS, '--first']),
+  backlog: new Set([...CLI_COMMON_FLAGS, '--board', '--take', '--done', '--cost', '--give-back', '--check', '--merged']),
   run: new Set([...CLI_COMMON_FLAGS, '--manifest', '--concurrency', '--base', '--take-over', '--grace-ms']),
   status: new Set([...CLI_COMMON_FLAGS, '--lane']),
   resume: new Set([
