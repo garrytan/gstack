@@ -6,36 +6,39 @@
 # It reads the whole payload and exits 3, with nothing printed, on anything it
 # isn't sure to read as JSON.parse does: text that is not one JSON object, a
 # name given twice, bytes that are not UTF-8, a \u escape outside ASCII, no
-# command. The caller then starts Bun, as it did before this file existed.
+# command, and far more brackets, numbers or lines than a host sends. The caller
+# then starts Bun, as it did before this file existed.
+#
+# The time it takes has to grow with the payload's length, not its square, in
+# each awk: no pattern tied to the end of a long text, no long text that grows
+# or shrinks bit by bit. Inside strings \002 stands for \\ and \003 for \", so
+# every quote that is left is the end of a string.
 # Run it with LC_ALL=C. split() gets its separator as /x/: with "x", macOS awk
 # also cuts at newlines.
 function no() { BAD = 1; exit 3 }
-# text RAW — what stands between two quotes, with its escapes read.
-function text(raw,    p, n, i, c, h, out) {
-  if (raw ~ /[\001-\037]/) no()
-  n = split(raw, p, /\\/)
-  if (n < 2) return raw
-  out = p[1]
-  for (i = 2; i <= n; i++) {
-    if (p[i] == "") {
-      if (++i > n) no()
-      out = out "\\" p[i]
-      continue
+# text S — what stands between two quotes, with its escapes read.
+function text(s,    p, n, i, c, h, out, part) {
+  if (s ~ /[\001\004-\037]/) no()
+  if (s ~ /\\/) {
+    gsub(/\\n/, "\n", s); gsub(/\\t/, "\t", s); gsub(/\\r/, "\r", s)
+    gsub(/\\b/, "\b", s); gsub(/\\f/, "\f", s); gsub(/\\\//, "/", s)
+    n = split(s, p, /\\/)
+    if (n > 1) {
+      part = p[1]; out = ""
+      for (i = 2; i <= n; i++) {
+        h = index(HEX, tolower(substr(p[i], 5, 1)))
+        c = substr(p[i], 1, 4)
+        if (c !~ /^u00[0-7]$/ || h == 0 || length(p[i]) < 5) no()
+        h = substr(c, 4, 1) * 16 + h - 1
+        if (h == 0 || h == 2 || h == 3) no()
+        part = part sprintf("%c", h) substr(p[i], 6)
+        if (length(part) > 2000) { out = out part; part = "" }
+      }
+      s = out part
     }
-    c = substr(p[i], 1, 1)
-    if (c == "u") {
-      h = index(HEX, tolower(substr(p[i], 5, 1)))
-      c = substr(p[i], 2, 3)
-      if (c !~ /^00[0-7]$/ || h == 0 || length(p[i]) < 5) no()
-      h = substr(c, 3, 1) * 16 + h - 1
-      if (h == 0) no()
-      out = out sprintf("%c", h) substr(p[i], 6)
-      continue
-    }
-    if (!(c in ESC)) no()
-    out = out ESC[c] substr(p[i], 2)
   }
-  return out
+  gsub(/\003/, "\"", s); gsub(/\002/, "\\", s)
+  return s
 }
 # word S — a number, true, false or null.
 function word(s) { return s ~ /^(true|false|null|-?(0|[1-9][0-9]*)([.][0-9]+)?([eE][-+]?[0-9]+)?)$/ }
@@ -93,34 +96,31 @@ function between(s,    n, c, w) {
 }
 BEGIN {
   HEX = "0123456789abcdef"; WANT = "value"; ID = ""
-  ESC["\""] = "\""; ESC["/"] = "/"; ESC["n"] = "\n"; ESC["t"] = "\t"; ESC["r"] = "\r"; ESC["b"] = "\b"; ESC["f"] = "\f"
 }
+NR > 500 { no() }
 { ALL = NR == 1 ? $0 : ALL "\n" $0 }
 END {
   if (BAD) exit 3
   if (ALL ~ /[\200-\377]/) {
-    U = ALL
-    gsub(/[\302-\337][\200-\277]|\340[\240-\277][\200-\277]|[\341-\354\356\357][\200-\277][\200-\277]|\355[\200-\237][\200-\277]|\360[\220-\277][\200-\277][\200-\277]|[\361-\363][\200-\277][\200-\277][\200-\277]|\364[\200-\217][\200-\277][\200-\277]/, "", U)
-    if (U ~ /[\200-\377]/) no()
+    if (ALL !~ /^([\001-\177]|[\302-\337][\200-\277]|\340[\240-\277][\200-\277]|[\341-\354\356\357][\200-\277][\200-\277]|\355[\200-\237][\200-\277]|\360[\220-\277][\200-\277][\200-\277]|[\361-\363][\200-\277][\200-\277][\200-\277]|\364[\200-\217][\200-\277][\200-\277])*$/) no()
   }
+  if (ALL ~ /[\002\003]/) no()
+  gsub(/\\\\/, "\002", ALL); gsub(/\\"/, "\003", ALL)
   N = split(ALL, PART, /"/)
-  for (I = 1; I <= N; I++) {
+  if (N % 2 == 0) no()
+  for (I = 1; I <= N; I += 2) {
+    OUTSIDE += length(PART[I])
+    if (OUTSIDE > 8192) no()
     between(PART[I])
     if (I == N) break
-    RAW = PART[++I]
-    # A quote behind an odd number of backslashes belongs to the text.
-    while (match(RAW, /\\+$/) && RLENGTH % 2 == 1) {
-      if (++I > N) no()
-      RAW = RAW "\"" PART[I]
-    }
-    if (I == N) no()
-    V = text(RAW)
+    V = text(PART[I + 1])
     if (WANT == "name" || WANT == "first}") { name(V); continue }
     if (WANT == "first]") WANT = "value"
     value(1)
   }
   if (!DONE || TOOL == "") no()
-  sub(/\n+$/, "", CMD)
+  for (I = N = split(CMD, PART, /\n/); I > 0 && PART[I] == ""; I--) ;
+  CMD = substr(CMD, 1, length(CMD) - N + I)
   if (CMD == "") no()
   gsub(/\n/, " ", TOOL); gsub(/\n/, " ", CWD)
   if (ID !~ /^[A-Za-z0-9_-]+$/) ID = ""

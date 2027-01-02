@@ -19,14 +19,21 @@ gstack_guard_fast() {
   _gstack_guard_out=""
   case "${OSTYPE:-}" in msys*|cygwin*|win32*) return 1 ;; esac
   [ -x "$_gq_check" ] && [ -f "$_gq_awk" ] && [ -r "$_gq_awk" ] || return 1
-  command -v gstack_state_root_select >/dev/null 2>&1 || . "$1/bin/gstack-state-root.sh" 2>/dev/null || return 1
-  gstack_state_root_select
+  command -v gstack_config_select >/dev/null 2>&1 || . "$1/bin/gstack-state-root.sh" 2>/dev/null
+  command -v gstack_config_select >/dev/null 2>&1 || return 1
+  # Any other value is Bun's to read: it trims more kinds of space than Bash.
+  gstack_config_select destructive_guard 2>/dev/null
+  case "${GSTACK_DESTRUCTIVE_GUARD:-$_gstack_cfg_value}" in ""|wipes) ;; *) return 1 ;; esac
+  # Bun works out a/../b from the text, the shell from the folders.
+  case "$_gstack_sr_root" in */..|*/../*) return 1 ;; /*) ;; *) return 1 ;; esac
   for _gq_id in "${CLAUDE_CODE_SESSION_ID:-}" "${CODEX_SESSION_ID:-}"; do
     ! _gstack_guard_every_check "$_gq_id" || return 1
   done
   # Bash would leave a NUL out, so tr turns it into another byte JSON doesn't
   # allow. Not read -t: in Bash 3.2 it loses what it has read so far.
-  _gq_in="$(LC_ALL=C tr '\000' '\001')"
+  _gq_in="$(LC_ALL=C tr '\000' '\001' 2>/dev/null)"
+  # Nothing read, by a tr that isn't there for one: stdin is as it was.
+  [ -n "$_gq_in" ] || return 1
   if _gstack_guard_fast_check "$2"; then return 0; fi
   _gstack_guard_out=""
   exec 0< <(printf '%s' "$_gq_in" 2>/dev/null)
@@ -42,15 +49,19 @@ _gstack_guard_every_check() {
 _gstack_guard_short_enough() { local LC_ALL=C; [ "${#1}" -le 100000 ]; }
 
 _gstack_guard_fast_check() {
-  local _gq_frame _gq_nl=$'\n'
+  local _gq_frame _gq_id _gq_nl=$'\n'
   # The fields travel in one variable, and Linux gives one 128 KB.
   _gstack_guard_short_enough "$_gq_in" || return 1
   _gq_frame="$(printf '%s' "$_gq_in" | LC_ALL=C awk -f "$_gq_awk" 2>/dev/null)" || return 1
+  _gq_id="${_gq_frame%%"$_gq_nl"*}"
+  _gq_frame="${_gq_frame#*"$_gq_nl"}"
+  # Not a whole frame: a reader that is cut off, as in a half-finished upgrade.
+  case "$_gq_frame" in "gstack-hook-fields-v1 command$_gq_nl"*.) ;; *) return 1 ;; esac
   # /careful's own command marks its session, which the Bun hook does for it.
   case "$_gq_frame" in *careful-session*) return 1 ;; esac
-  ! _gstack_guard_every_check "${_gq_frame%%"$_gq_nl"*}" || return 1
+  ! _gstack_guard_every_check "$_gq_id" || return 1
   [ "$1" != codex ] || local -x GSTACK_HOOK_HOST=codex
-  _gstack_guard_out="$(printf '%s' "$_gq_in" 2>/dev/null | GSTACK_HOOK_FIELDS_V1="${_gq_frame#*"$_gq_nl"}" "$_gq_check" --hook-fields-v1 --wipes-only 2>/dev/null)" || return 1
+  _gstack_guard_out="$(printf '%s' "$_gq_in" 2>/dev/null | GSTACK_HOOK_FIELDS_V1="$_gq_frame" "$_gq_check" --hook-fields-v1 --wipes-only 2>/dev/null)" || return 1
   case "$_gstack_guard_out" in
     *"$_gq_nl"*) return 1 ;;
     '{}') return 0 ;;

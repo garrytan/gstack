@@ -144,6 +144,15 @@ describe.skipIf(process.platform === 'win32')('hook-fields.awk', () => {
     }
   });
 
+  test('reads a long payload quickly', () => {
+    const long = (fill: string, times: number) => payload('rm -rf ~', { tool_input: { command: `rm -rf ~ # ${fill.repeat(times)}x${'\n'.repeat(times / 2)}`, description: `${fill.repeat(times / 2)}x` } });
+    for (const raw of [long('\\', 16_000), long('"', 16_000), long('\u0001', 6_000), long('\u00e9\n', 14_000), long('/\t', 12_000)]) {
+      const started = Date.now();
+      expect(read(raw) === wanted(raw)).toBe(true);
+      expect(Date.now() - started).toBeLessThan(1500);
+    }
+  });
+
   test('leaves alone whatever it could read differently', () => {
     const ok = '{"tool_name":"Bash","tool_input":{"command":"ls"}}';
     expect(read(ok)).toBe(wanted(ok));
@@ -188,13 +197,39 @@ describe.skipIf(process.platform === 'win32')('what goes on to the Bun hook', ()
       }
     });
 
+    test(`${host}: a setting, a folder or a tool that Bash and Bun read differently`, () => {
+      const mark = (root: string) => { fs.mkdirSync(path.join(root, 'careful-sessions'), { recursive: true }); fs.writeFileSync(path.join(root, 'careful-sessions', SESSION), ''); };
+      expect(answer(hook(rel, payload('git reset --hard'), { ...env, GSTACK_DESTRUCTIVE_GUARD: 'on\u00a0' }))).toBe(blocked);
+      fs.writeFileSync(path.join(state, 'config.yaml'), 'destructive_guard: \u00a0on\n');
+      expect(answer(hook(rel, payload('git reset --hard'), env))).toBe(blocked);
+      fs.rmSync(path.join(state, 'config.yaml'));
+      const other = path.join(path.dirname(state), 'other');
+      mark(other);
+      expect(answer(hook(rel, payload('git reset --hard'), { ...env, GSTACK_STATE_ROOT: `${other}/missing/..` }))).toBe(blocked);
+      mark(path.join(proj, 'here'));
+      expect(answer(hook(rel, payload('git reset --hard'), { ...env, GSTACK_STATE_ROOT: 'here' }))).toBe(blocked);
+      const tools = path.join(path.dirname(state), 'tools');
+      fs.mkdirSync(tools);
+      fs.writeFileSync(path.join(tools, 'tr'), '#!/bin/sh\nexit 127\n', { mode: 0o755 });
+      expect(answer(hook(rel, payload('rm -rf ~'), { ...env, PATH: `${tools}${path.delimiter}${COUNTED}` }))).toBe('deny');
+    });
+
     test(`${host}: a step that is missing or broken, as in a half-finished upgrade`, () => {
-      const parts = { 'bin/gstack-guard-fast.sh': ['', 'if', 'return 1'], 'careful/bin/hook-fields.awk': ['', 'BEGIN { exit 3 }', 'BEGIN { print "x" }'] };
+      const old = fs.readFileSync(path.join(ROOT, 'bin/gstack-state-root.sh'), 'utf8').replaceAll('gstack_config_select', 'gstack_config_select_later');
+      const parts = { 'bin/gstack-guard-fast.sh': ['', 'if\n', 'return 1\n'], 'careful/bin/hook-fields.awk': ['', '\n', 'BEGIN { exit 3 }\n', 'BEGIN { print "x" }\n'], 'bin/gstack-state-root.sh': [old] };
       let i = 0;
       for (const [file, bodies] of Object.entries(parts)) for (const body of [null, ...bodies]) {
         const root = checkout(`broken-${host}-${i++}`, ROOT, [path.basename(file)]);
-        if (body !== null) fs.writeFileSync(path.join(root, file), `${body}\n`);
-        expect([file, body, ...['rm -rf ~', 'rm -rf build'].map((c) => answer(hook(rel, payload(c), env, root)))]).toEqual([file, body, 'deny', 'runs']);
+        if (body !== null) fs.writeFileSync(path.join(root, file), body);
+        const answers = ['rm -rf ~', 'rm -rf build'].map((c) => answer(hook(rel, payload(c), env, root)));
+        fs.mkdirSync(path.join(state, 'careful-sessions'));
+        fs.writeFileSync(path.join(state, 'careful-sessions', SESSION), '');
+        answers.push(answer(hook(rel, payload('git reset --hard'), env, root)));
+        fs.rmSync(path.join(state, 'careful-sessions'), { recursive: true });
+        fs.writeFileSync(path.join(state, 'config.yaml'), 'destructive_guard: on\n');
+        answers.push(answer(hook(rel, payload('git reset --hard'), env, root)));
+        fs.rmSync(path.join(state, 'config.yaml'));
+        expect([file, body, ...answers]).toEqual([file, body, 'deny', 'runs', blocked, blocked]);
       }
     });
   }
