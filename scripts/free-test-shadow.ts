@@ -2,9 +2,9 @@
 /**
  * free-test-shadow — RECORD-ONLY prediction of which free test files a pull
  * request needs. Nothing here runs, skips or orders a test: the free suite runs
- * every file exactly as before, and the required `free-tests` check reads none
- * of it. The free-test-shadow job writes one artifact and one job-summary line
- * so the prediction can be scored against what actually failed. Only the
+ * every file exactly as before, and the required `free-tests` check never turns
+ * on it. That job's last steps (or, when the suite failed, the free-test-shadow
+ * job) write one artifact and one job-summary line so the prediction can be scored against what actually failed. Only the
  * free-suite shards are scored; the typecheck, macOS and default-Bun jobs are not.
  *
  * Selection (a test is "picked" when any rule holds):

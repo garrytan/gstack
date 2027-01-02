@@ -974,16 +974,17 @@ jobs:
 
   # RECORD ONLY: predicts which free test files this pull request needed and
   # writes down whether a file that failed was left out
-  # (scripts/free-test-shadow.ts). A job of its own, which nothing needs and
-  # whose artifact nothing downloads, so it cannot change the required
-  # `free-tests` check, the plan or the matrix, and it runs beside that check
-  # instead of adding to its time. Every step may fail or time out, and the
+  # (scripts/free-test-shadow.ts). When the suite passed, `free-tests` records it
+  # in its last steps: land waits for every check on the commit, and a job that
+  # starts after the suite kept a green pull request waiting for half a minute.
+  # A red suite is recorded here, in a job of its own, which nothing needs and
+  # whose artifact nothing downloads. Every step may fail or time out, and the
   # job's limit is longer than all of theirs together, so it ends green: land
   # reads every check on the commit. It gets no secrets and writes nothing to
   # the repository, so a fork's pull request runs it the same way.
   free-test-shadow:
     needs: free-suite
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.free-suite.result != 'skipped' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.free-suite.result != 'skipped' && needs.free-suite.result != 'success' }}
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     timeout-minutes: 15
     continue-on-error: true
@@ -1076,10 +1077,13 @@ jobs:
           test "$REUSE_RUN_URL" = "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$REUSE_RUN_ID"
           echo "Reused $REUSE_RUN_URL, which passed on tree $REUSE_TREE; this push ran no suite of its own." >> "$GITHUB_STEP_SUMMARY"
           echo 'reused=true' >> "$GITHUB_OUTPUT"
+      # Two commits deep: the prediction below compares the merge commit with the
+      # main it was tested on.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: steps.route.outputs.reused != 'true'
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         if: steps.route.outputs.reused != 'true'
         with:
@@ -1095,7 +1099,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bun run scripts/free-tests-watch.ts --plan "$RUNNER_TEMP/free-plan.json"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - id: results
+        background: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: steps.watch.outputs.route == 'tested'
         with:
           pattern: free-result-*
@@ -1104,11 +1110,14 @@ jobs:
       # Per-shard ledgers land in their own subdirectories (all are named
       # flake-ledger.jsonl). A green run is where a retried flake hides, so the
       # summary runs before strict verification.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - id: flake_ledgers
+        background: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: steps.watch.outputs.route == 'tested'
         with:
           pattern: flake-ledger-*
           path: ${{ runner.temp }}/flake-ledgers
+      - wait: [results, flake_ledgers]
       - name: Summarize flaky passes absorbed by the serial retry
         if: steps.watch.outputs.route == 'tested'
         run: bun run scripts/test-health-report.ts flake-summary "$RUNNER_TEMP/flake-ledgers" >> "$GITHUB_STEP_SUMMARY"
@@ -1134,3 +1143,24 @@ jobs:
           name: tested-tree
           path: ${{ runner.temp }}/tested-tree/tree.json
           if-no-files-found: error
+      # Record only (see free-test-shadow): it may fail or time out, and no later
+      # step reads what it writes.
+      - name: Record which free test files this pull request needed
+        id: prediction
+        if: steps.watch.outputs.route == 'tested' && github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          bun run scripts/free-test-shadow.ts --merge "$GITHUB_SHA" \
+            --plan "$RUNNER_TEMP/free-plan.json" --results "$RUNNER_TEMP/free-results" \
+            --out "$RUNNER_TEMP/free-test-prediction/prediction.json"
+      - name: Keep the prediction
+        if: steps.prediction.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: free-test-prediction
+          path: ${{ runner.temp }}/free-test-prediction/prediction.json
+          if-no-files-found: ignore
+          retention-days: 30

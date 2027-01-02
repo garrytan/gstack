@@ -8,7 +8,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { testFileOf, testFilesOf } from '../lib/free-test-part';
-import { BUILDS_ON_EARLIER_TESTS, partsOf, planCoverageProblem, planNames, plannedNamesRunner, readFreeTestTimes, type FreeTestTimes } from '../scripts/lib/free-parts';
+import { BUILDS_ON_EARLIER_TESTS, mergeFileTimes, partsOf, planCoverageProblem, planNames, plannedNamesRunner, readFreeTestTimes, slowFileWarnings, type FreeTestTimes } from '../scripts/lib/free-parts';
+import { junitFileTimes } from '../scripts/lib/shard-jobs';
 import { collectFreeTestFiles, createFreeCiPlan, loadFreeTestDurations, runFreeShard, validateFreeCiPlan, verifyFreeCiResults, type FreeCiPlan, type FreeCiResult, type FreeShardOutcome } from '../scripts/test-free-shards';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -55,6 +56,35 @@ async function runPlan(body: string): Promise<{ plan: FreeCiPlan; results: FreeC
 }
 const testsRan = (results: FreeCiResult[]) => results.reduce((sum, { outcome }) => sum + outcome.summary!.testsRan!, 0);
 const longCounts = (outcome: FreeShardOutcome) => Object.entries(outcome.counts!.files).filter(([name]) => testFileOf(name) === LONG);
+
+describe('a slow file CI cannot divide yet', () => {
+  test('bun\'s own report gives each file\'s time, and only an unrecorded or far slower whole file is named, with the command', async () => {
+    fs.writeFileSync(path.join(directory, 'test/a.test.ts'), `import { describe, test } from 'bun:test'; describe('g', () => { test('waits', () => Bun.sleep(300)); });`);
+    let xml = '';
+    await runFreeShard(['test/a.test.ts', SHORT], 1, 1, { rootDir: directory, quiet: true, log: () => {}, wallTimeoutMs: 60_000, onJunit: report => { xml = report; } });
+    const took = junitFileTimes(xml);
+    expect(Object.keys(took).sort()).toEqual(['test/a.test.ts', SHORT]);
+    expect(took['test/a.test.ts']).toBeGreaterThanOrEqual(300);
+    expect(took[SHORT]).toBeLessThan(300);
+
+    const slow = { new: 31_000, grown: 40_000, known: 40_000, short: 29_000, other: 90_000 };
+    const warnings = slowFileWarnings(['new', 'grown', 'known', 'short'], slow, { grown: 10_000, known: 20_000 }, true);
+    expect(warnings.map(line => line.split('::')[1])).toEqual(['warning file=new,title=Slow test file', 'warning file=grown,title=Slow test file']);
+    expect(warnings[0]).toContain('bun run scripts/test-free-shards.ts --record-file new');
+  });
+
+  test('--record-file changes that file\'s recorded time and no other', () => {
+    const seed = path.join(directory, 'seed.json');
+    fs.writeFileSync(seed, JSON.stringify({ version: 1, recordedAt: 'the whole recording', durations: { 'test/other.test.ts': 123, 'test/strict-output.test.ts': 999_999 } }));
+    const run = Bun.spawnSync([process.execPath, 'scripts/test-free-shards.ts', '--record-file', 'test/strict-output.test.ts'], { cwd: ROOT, env: { ...process.env, GSTACK_FREE_TEST_DURATIONS: seed }, timeout: 60_000 });
+    expect(run.exitCode, run.stderr.toString()).toBe(0);
+    const { durations, recordedAt } = JSON.parse(fs.readFileSync(seed, 'utf8'));
+    expect(recordedAt).toBe('the whole recording');
+    expect(durations['test/other.test.ts']).toBe(123);
+    expect(durations['test/strict-output.test.ts']).toBeLessThan(999_999);
+    expect(mergeFileTimes({ a: { one: 1 }, b: { two: 2 }, c: { three: 3 } }, ['a', 'b'], { a: { new: 4 } })).toEqual({ a: { new: 4 }, c: { three: 3 } });
+  }, 60_000);
+});
 
 describe('a long test file in parts', () => {
   test('every test runs exactly once across the parts, skipped, todo and same-named ones included', async () => {

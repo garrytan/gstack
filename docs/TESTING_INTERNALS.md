@@ -1769,6 +1769,14 @@ runs, `test:quick` and Windows never divide a file.
   alone, or list its describe block in `BUILDS_ON_EARLIER_TESTS`, which keeps the
   block in one part.
 
+- A new file has no recorded time, and nobody knows yet that it is long. When a
+  whole file takes more than 30 seconds in CI with no recorded time, or more than
+  three times the recorded one, the pull request shows a warning on that file
+  with the command to run once: `bun run scripts/test-free-shards.ts
+  --record-file <file>`. It times that file alone and changes only its entries in
+  the two files. A time from a laptop is good enough to divide a file; the weekly
+  recording replaces it.
+
 ### Sub-shards inside one CI job
 
 `--ci-run <plan> --shard i --result <file> --jobs k` runs one planned CI shard as

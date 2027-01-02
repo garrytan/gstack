@@ -71,7 +71,7 @@ describe('free-tests', () => {
   test('a docs-only run never records or uploads a tested tree, so a push to main cannot reuse it', () => {
     const all = free['free-tests'].steps;
     const steps = all.slice(all.findIndex((s: any) => s.id === 'watch') + 1);
-    for (const s of steps) expect([s.name ?? s.uses, s.if]).toEqual([s.name ?? s.uses, "steps.watch.outputs.route == 'tested'"]);
+    for (const s of steps.filter((s: any) => !s.wait && s.name !== 'Keep the prediction')) expect([s.name ?? s.uses, s.if?.replace(" && github.event_name == 'pull_request'", '')]).toEqual([s.name ?? s.uses, "steps.watch.outputs.route == 'tested'"]);
     expect(steps.some((s: any) => String(s.run ?? '').includes('ci-tree-reuse.ts record'))).toBe(true);
   });
 });

@@ -1,1 +1,1 @@
-{"blob":"77f0039e555cf695bdda02e123b4d6af6d378682","since":11}
+{"blob":"28febe1166788f844365c37d1d6c5818881fa3ea","since":11,"nonBehavioral":"writeDurationSeed takes an optional recording date; paid runs pass none and write the same seed as before"}
