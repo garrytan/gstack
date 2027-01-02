@@ -907,3 +907,12 @@ jobs:
           name: tested-tree
           path: ${{ runner.temp }}/tested-tree/tree.json
           if-no-files-found: error
+      # Warnings only (docs/TESTING_INTERNALS.md#two-minutes-from-push-to-green): over the time limit,
+      # a raised limit, deleted or newly skipped tests. It never fails the check.
+      - name: Say what was slower or tests less than before
+        if: steps.watch.outputs.route == 'tested' && github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun run scripts/ci-check-limit.ts

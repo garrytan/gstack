@@ -101,6 +101,9 @@ for (const [file, spec] of Object.entries(FILES)) {
       const watch = steps.findIndex(s => s.id === 'watch');
       expect(watch > 0).toBe(spec.watches);
       const notReused = "steps.route.outputs.reused != 'true'";
+      // The warnings come last and may fail.
+      const warnings = spec.watches ? steps.splice(-1) : [];
+      expect(warnings.map(s => s['continue-on-error'])).toEqual(spec.watches ? [true] : []);
       // The job that watches the run downloads nothing until every required job has passed.
       for (const [at, step] of steps.entries()) if (at > 0 && !step.wait) expect([step.name ?? step.uses, step.if]).toEqual([step.name ?? step.uses, spec.watches && at > watch ? "steps.watch.outputs.route == 'tested'" : notReused]);
       const verify = steps.findIndex(s => s.run?.includes('--ci-verify'));

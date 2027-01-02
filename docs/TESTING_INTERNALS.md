@@ -1787,6 +1787,22 @@ refresh to a maintainer.
   refresh commit, later runs leave it alone. Only runs on
   `main` push the branch; a dispatch from another ref reports only.
 
+### Two minutes from push to green
+
+Every required check of a pull request should be done within 120 seconds of the
+push, the wait for a machine included. The number is in
+`.github/check-limit.json`. After a green suite, `free-tests` compares
+(`scripts/ci-check-limit.ts`) and puts a warning on the pull request when
+
+- the tests took longer, with the three jobs that ended last, how long each
+  waited for a machine and how long it ran;
+- the pull request raises the number;
+- it deletes a test file, or skips more tests in a file than before.
+
+These are warnings. They fail nothing and need nobody's approval: a slow machine
+isn't the author's fault, and a test can have a good reason to go. Whoever reads
+the pull request sees it said out loud.
+
 ### Long files in parts
 
 A test file recorded above 30 seconds (`LONG_FILE_MS` in
