@@ -3,10 +3,8 @@
  *
  *   1. windows-smoke.yml stays the unfiltered Windows check on every pull
  *      request.
- *   2. windows-setup-e2e.yml starts only on install paths, and its
- *      windows-scope job keeps the two Windows jobs off a pull request whose
- *      only install change is package.json's version line (the merge-train
- *      stamp).
+ *   2. windows-setup-e2e.yml starts only on install paths, all its jobs at
+ *      once.
  *   3. windows-scoped-tests.yml runs the changed Windows-safe test files when
  *      a pull request touches path, file-name or process code. Its filter must
  *      catch #3758 (/freeze's check-freeze.sh, a hook path) and #3829 (a test
@@ -105,7 +103,6 @@ function runStep(script: string, cwd: string, env: Record<string, string> = {}, 
 const step = (job: any, id: string) => job.steps.find((s: any) => s.id === id);
 const filterScript: string = step(scoped.jobs['windows-scope'], 'filter').run;
 const selectScript: string = step(scoped.jobs['windows-scope'], 'select').run;
-const setupScopeScript: string = step(setupE2e.jobs['windows-scope'], 'scope').run;
 
 // #3758 (v1.92.9.0, /freeze checks where an edit really lands): its changed files. Its Windows failure was in
 // test/hook-scripts.test.ts, from check-freeze.sh's path handling (run 41243040943).
@@ -150,52 +147,20 @@ describe('windows-smoke stays on every pull request', () => {
 describe('Windows Setup E2E runs by install path', () => {
   const paths: string[] = setupE2e.on.pull_request.paths;
 
-  test('pull requests on install paths and dispatch only; every Windows job waits on windows-scope', () => {
+  test('pull requests on install paths and dispatch only; no job waits for another', () => {
     expect(Object.keys(setupE2e.on).sort()).toEqual(['pull_request', 'workflow_dispatch']);
     expect(setupE2e.on.pull_request.branches).toEqual(['main']);
     for (const p of ['setup', 'setup.ps1', 'package.json', 'bun.lock', 'gstack-upgrade/**', 'bin/gstack-config', 'bin/gstack-patch-names',
       'bin/gstack-state-root.sh', 'bin/gstack-migrate-claude-code', 'hosts/claude/hooks/**', 'docs/troubleshooting.md', `.github/workflows/${SETUP_FILE}`]) expect(paths).toContain(p);
     expect(new Set(paths).size).toBe(paths.length);
     for (const p of paths.filter(p => !p.includes('*'))) expect([p, fs.existsSync(path.join(ROOT, p))]).toEqual([p, true]);
-    const scope = setupE2e.jobs['windows-scope'];
-    expect(scope.name).toBe('windows-setup-scope');
-    expect(scope['runs-on']).toBe(trustedRunner());
-    expect(scope.steps[0].with).toEqual({ 'fetch-depth': 2, 'persist-credentials': false });
-    const windowsJobs = Object.keys(setupE2e.jobs).filter(name => name !== 'windows-scope');
-    expect(windowsJobs).toEqual(['windows-setup', 'windows-setup-recovery', 'held-install-journey', 'held-install-trial', 'held-install-later-release']);
-    for (const name of windowsJobs) {
-      expect([name, setupE2e.jobs[name]['runs-on'], setupE2e.jobs[name].needs, setupE2e.jobs[name].if])
-        .toEqual([name, 'windows-latest', 'windows-scope', "needs.windows-scope.outputs.install == 'true'"]);
-    }
-  });
-
-  test("windows-scope's install list is the paths list", () => {
-    const list = setupScopeScript.slice(setupScopeScript.indexOf("<<'PATHS'\n") + 10, setupScopeScript.indexOf('\nPATHS\n')).split('\n');
-    expect(list).toEqual(paths);
+    expect(Object.keys(setupE2e.jobs)).toEqual(['windows-setup', 'windows-setup-ps1', 'windows-setup-recovery', 'held-install-journey', 'held-install-trial', 'held-install-later-release']);
+    for (const [name, job] of Object.entries<any>(setupE2e.jobs)) expect([name, job['runs-on'], job.needs, job.if]).toEqual([name, 'windows-latest', undefined, undefined]);
   });
 
   test('pregate still reads windows-setup as a Windows lane obligation (no condition keys on a dispatch input)', () => {
     const lanes = parseWorkflow(SETUP_FILE, setupText, 'linux').filter(l => l.runsTests);
     expect(lanes.map(l => [l.job, l.manual, l.tier])).toContainEqual(['windows-setup', false, 'platform']);
-  });
-
-  test.skipIf(!CAN_RUN)('a version-only package.json change starts no Windows job; any other install change does', () => {
-    const scope = (base: Record<string, string>, change: Record<string, string>) => {
-      const dir = repo(base, change);
-      try {
-        const r = runStep(setupScopeScript, dir);
-        expect(r.status, r.stderr).toBe(0);
-        return r.outputs.install;
-      } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-    };
-    const base = { 'package.json': PKG('1.0.0'), setup: '#!/bin/bash\n', 'lib/x.ts': 'export const x = 1;\n', 'hosts/claude/hooks/a/b.ts': 'a\n' };
-    expect(scope(base, { 'package.json': PKG('1.0.1'), 'lib/x.ts': 'export const x = 2;\n' })).toBe('false');
-    expect(scope(base, { 'package.json': PKG('1.0.1', '"a": "1.0.1"') })).toBe('true');
-    expect(scope(base, { 'package.json': PKG('1.0.1'), setup: '#!/bin/bash\necho changed\n' })).toBe('true');
-    expect(scope(base, { 'hosts/claude/hooks/a/b.ts': 'b\n' })).toBe('true');
-    expect(scope({ 'package.json': PKG('1.0.0', '"version": "1.0.0"') }, { 'package.json': PKG('1.0.0', '"version": "1.0.1"') })).toBe('true');
-    const dispatched = runStep(setupScopeScript, ROOT, { GITHUB_EVENT_NAME: 'workflow_dispatch' });
-    expect([dispatched.status, dispatched.outputs.install]).toEqual([0, 'true']);
   });
 });
 

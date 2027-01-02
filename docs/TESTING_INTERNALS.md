@@ -1857,8 +1857,8 @@ filter is described at the top of the workflow), one `windows-latest` job runs
 the PR's changed test files that are in the curated subset below, serially
 (`GSTACK_FREE_JOBS=1`, `--wall-timeout 1500`, 55-minute job). Its
 `windows-scoped-tests` check passes when nothing is in scope, and a red run
-blocks its PR. `windows-setup-e2e.yml` skips its Windows jobs when the only
-install change is `package.json`'s version line. Both filters are pinned by
+blocks its PR. `windows-setup-e2e.yml` runs on install paths, all its jobs at
+once. Both filters are pinned by
 `test/windows-path-scope-workflow.test.ts`. To rerun chosen Windows-safe files on
 a branch, dispatch `windows-scoped-tests.yml` with `-f files='<file> <file>'`.
 

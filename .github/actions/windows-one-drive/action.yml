@@ -1,0 +1,33 @@
+name: windows-one-drive
+description: >-
+  Keeps Bun's cache, temporary files and the downloaded browser on the
+  checkout's drive. The runner's home is on the slower system drive, where
+  unpacking them took 10 to 20 seconds longer.
+inputs:
+  home:
+    description: "'true' moves the home folder there too, for jobs that install into it."
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        MOVE_HOME: ${{ inputs.home }}
+      run: |
+        set -euo pipefail
+        root="$(cygpath -u "$RUNNER_TEMP")/one-drive"
+        mkdir -p "$root/tmp" "$root/home/AppData/Local"
+        home="$(cygpath -w "$root/home")"
+        {
+          echo "TEMP=$(cygpath -w "$root/tmp")"
+          echo "TMP=$(cygpath -w "$root/tmp")"
+          echo "BUN_INSTALL_CACHE_DIR=$(cygpath -w "$root/bun-cache")"
+          echo "LOCALAPPDATA=$home\\AppData\\Local"
+          if [ "$MOVE_HOME" = true ]; then
+            echo "HOME=$home"
+            echo "USERPROFILE=$home"
+            # Windows PowerShell 5.1 builds its $HOME from these two.
+            echo "HOMEDRIVE=${home%%:*}:"
+            echo "HOMEPATH=${home#*:}"
+          fi
+        } >> "$GITHUB_ENV"
