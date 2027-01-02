@@ -219,6 +219,8 @@ export const FREE_ONLY_PR_FILES = [
   'scripts/free-test-durations.json',
   'scripts/free-test-times.json',
   'scripts/lib/free-parts.ts', // Imported only by the free shard runner.
+  'scripts/lib/free-ci-plan.ts', // The free shard runner's plan, moved out of it.
+  'scripts/free-reads.ts', 'scripts/lib/free-reads.ts', 'scripts/lib/strace-reads.ts', '.github/workflows/free-reads.yml', // Which free tests a change can't affect.
   'scripts/free-test-durations-windows.json', // Read only by the free Windows plan (scripts/test-free-shards.ts --windows-only --ci-plan).
   'scripts/free-test-seed-allowlist.json', // Read only by the free seed ratchet (test/free-seed-ratchet.test.ts).
   'scripts/paid-test-durations.json',
