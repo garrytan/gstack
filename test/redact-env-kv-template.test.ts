@@ -213,6 +213,32 @@ describe("a key written in or beside a template still reports", () => {
     ], true);
   });
 
+  test("a key in groups behind words, a chain after the closing bracket, and a diff's own signs", () => {
+    const url = "https://accounts.example.com/service/client/tokens/";
+    const groups = ["JBSW", "YPDF", "HPKP", "KXPQ"].join("-");
+    const body = t("${prefix}${suffix}");
+    expectEach([
+      `  apiKey: ${t(url + '${cfg.apiKey ?? "' + groups + '"}')},`,
+      `  apiKey: ${t(url + "${env}-" + groups)},`,
+      `  apiKey: ${t('production-service-authentication-client:${process.env.API_KEY ?? "' + ["QxVm", "LpRt", "KwYn", "BhJd"].join("-") + '"}')},`,
+      `  apiKey: ${t("production-service-client-${env}-" + j("EnTeRaSt", "InOrAlEn"))},`,
+      `  apiKey: ${t("${env}-" + ["JATE", "RINO", "NSTL", "EORE"].join("-"))},`,
+      `const auth = [\n  token = ${body},\n].concat("${S}");`,
+      `const auth = ({\n  token: ${body},\n}).token + "${S}";`,
+      `const auth = [\n  token = ${body}, ]\n  .concat("${S}");`,
+      `const auth = {\n  token: ${body}, }\n  .token || "${S}";`,
+      `const auth = [\n  token = ${body},\n].concat(\n  "${S}",\n);`,
+      `-  token: ${body}\n  + "${S}",\n  other: 1,`,
+      `-  token: ${body}\n- + "${S}",\n-  other: 1,`,
+      `+  token = ${body}\n + Buffer.from("${S}").toString("utf8")`,
+      `+token = ${body}\n++ String("${S}")`,
+      `  authToken: ${t('${Buffer.from(' + t("${userId}:correct-horse-battery-staple") + ').toString("base64")}')},`,
+      `  authToken: ${t("${encodeURIComponent(user)}:" + j("Otter", "Quartz", "Maple"))},`,
+      `  auth_token: ${t("${account}:" + j("Otter=", "Quartz#", "Maple"))},`,
+      `  authKey: ${t("${clientId}:" + j("Otter", "Quartz", "Maple"))},`,
+    ], true);
+  });
+
   test("redacting the text takes the key out", () => {
     for (const line of [`  apiKey: ${t('${cfg || "' + S + '"}')},`, `  apiKey: ${t('Bearer ${"' + S + '"}')},`, `  token: ${t("Bearer ${prefix}" + S)},`])
       expect(redactFindingSpans(line, { repoVisibility: "private", processEnv: {} })).not.toContain(S);
@@ -226,10 +252,13 @@ describe("a template that only builds its value gives no finding (gstack#6046)",
       `  apiKey: ${t("${process.env.API_KEY}")},`,
       `  apiKey: ${t("${process.env.API_KEY}")}`,
       `  apiKey: ${t("${process.env['API_KEY']}")},`,
+      `  apiToken: ${t("${process.env.QASE_API_TOKEN}")},`,
       `  secret: ${t("${config.auth?.clientSecret ?? fallbackSecret}")},`,
       `  token: ${t("${user.id}:${createToken(user, 32)}")};`,
       `  session_key: ${t("${ids[0]}-${Date.now()}")} });`,
       `+  token: ${t("${prefix}${suffix}")},`,
+      `+  token: ${t("${prefix}${suffix}")}\n+}\n+\n+export default client;`,
+      `await send({\n  token: ${t("${prefix}${suffix}")},\n}).expect(200);`,
       `        key={${t("${item.id}-${index}")}}`,
       `        key={${t("${item.id}-${index}")}}>`,
       `        key={${t("${item.id}-${index}")}}\n        className="row"`,

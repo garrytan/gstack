@@ -2250,8 +2250,8 @@ those, each with its scope and its reason:
   Its slots may hold names, reads, calls and numbers. What is written out in
   it, default values and digits included, must be under 8 characters in all or
   read as words (`Bearer`, `user-profile-`), judged by common letter pairs. On
-  a line that names a password, secret, credential, `auth` or DSN, words don't
-  count. Anything else reports as before: a fixed key beside a slot or split
+  a line that names a password, secret, credential, `auth` or DSN, or writes
+  text after a user's name (`${user}:…`), words don't count. Anything else reports as before: a fixed key beside a slot or split
   into pieces, a literal key or a default inside the braces, random letters, a
   shell or dotenv line (``API_KEY=`…` ``), a comment or an escape in the
   template, and a value that code on its line or the next one joins to
