@@ -420,6 +420,7 @@ export function recommendGate(state: RunState, gateRev: number, itemId: string, 
   if (gateRev !== list.gate_rev) throw new RunError('GATE_REV_STALE', `--gate-rev ${gateRev}, current gate_rev=${list.gate_rev}`, 3);
   const item = list.items.find(i => i.id === itemId);
   if (!item || item.id === 'p1' || !item.options.some(o => o.key === option)) throw new RunError('GATE_REPLY_UNPARSED', `${itemId}${option} names no item option a recommendation can take (p1 follows the items)`);
+  if (item.owner_picks) throw new RunError('GATE_REPLY_UNPARSED', `${itemId} is a serious point the plan's author kept: it gets no recommendation, only the owner's own pick`);
   Object.assign(item, { recommended: option, recommended_basis: basis, recommended_by: by });
   const p1 = planApproval(state, list.items);
   list.items = list.items.map(i => (i.id === 'p1' ? p1 : i));

@@ -115,7 +115,7 @@ export function pointLines(state: RunState): string[] {
     `ANSWER: before you ask the owner, fix what you agree with in ${file} and write one line per point under ## Review record: "- ${open[0]!.id}: fixed: <what changed>" or "- ${open[0]!.id}: kept: <why>". Then gstack-autoplan revise --out ${state.out} --plan ${file}`];
 }
 
-/** The owner's choices about serious points: one the author kept shows both views, one it never answered recommends the change. */
+/** The owner's choices about serious points: one the author kept shows both views and takes only the owner's own pick, one it never answered recommends the change. */
 export function pointItems(state: RunState, nextId: () => string): GateItem[] {
   const model = state.phases.plan?.outside?.model ?? 'the other model';
   return readerPoints(state).filter(p => serious(p) && p.answer !== 'fixed').map(({ row, words }) => {
@@ -123,8 +123,8 @@ export function pointItems(state: RunState, nextId: () => string): GateItem[] {
     const options = words
       ? [{ key: 'a', text: `keep the plan as it is. Its author says: ${words}`, changes_plan: false }, { key: 'b', text: `change it, as ${model} says: ${change}`, changes_plan: true }]
       : [{ key: 'a', text: `change it, as ${model} says: ${change}`, changes_plan: true }, { key: 'b', text: 'keep the plan as it is', changes_plan: false }];
-    return { id: nextId(), title: words ? `${model} and the plan's author disagree: ${row.title}` : `${model} found a serious problem: ${row.title}`, kind: 'approval', recommended: 'a',
-      recommended_basis: words ? 'the author read this point and gave a reason' : 'the author has not answered this point', phase: 'plan', item_class: 'finding', options,
+    return { id: nextId(), title: words ? `${model} and the plan's author disagree: ${row.title}` : `${model} found a serious problem: ${row.title}`, kind: 'approval', recommended: 'a', ...(words ? { owner_picks: true } : {}),
+      recommended_basis: words ? 'a serious point is open and the two disagree' : 'the author has not answered this point', phase: 'plan', item_class: 'finding', options,
       why: `${model} rates it ${row.severity}`, cost: 'no model reads the change', origin: ['plan', row.id, createHash('sha256').update(JSON.stringify(options)).digest('hex').slice(0, 16)].join('|') };
   });
 }

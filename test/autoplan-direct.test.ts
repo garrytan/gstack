@@ -336,7 +336,15 @@ describe('one model from another family reads the whole plan once', () => {
     for (const [view, text] of Object.entries(renders(out))) {
       for (const said of ['Another model, openai/gpt-6.3-astra, read this whole plan once and raised 3 points.', 'changed: the result is saved before the count', 'kept as it was: the shared queue drops the order you asked for (your call)', 'No model has read the edits', 'the shared queue drops the order', 'use the shared queue']) expect(text, `${view}: ${said}`).toContain(said);
     }
-    expect(run(['answer', '--out', out, '--gate-rev', '2', '--reply', 'rec', '--by', 'human'], ROOT).status).toBe(0);
+    expect(renders(out).captain).toMatch(/Reply \*\*(\S+): do it A1\*\* or \*\*\1: do it A2\*\*, with your own pick, 1 or 2, for A: /);
+    for (const generic of ['do it', 'all', 'as-is', 'p1a']) {
+      const open = run(['answer', '--out', out, '--gate-rev', '2', '--reply', generic, '--by', 'human'], ROOT);
+      expect([open.stdout.includes('GATE_PENDING: d1, p1 unanswered (the owner picks: reply with rec except d1a|d1b)'), readRun(out).status], generic).toEqual([true, 'gate_pending']);
+      expect(renders(out).captain, generic).toContain('**Decision needed:**');
+    }
+    expect(run(['recommend', '--out', out, '--gate-rev', '2', '--item', 'd1', '--option', 'a', '--basis', 'x'], ROOT).stderr).toContain('GATE_REPLY_UNPARSED');
+    const pick = /Reply \*\*(\S+: do it A1)\*\*/.exec(renders(out).captain)![1]!;
+    expect(run(['answer', '--out', out, '--gate-rev', '2', '--reply', pick, '--by', 'human'], ROOT).status).toBe(0);
     expect(readRun(out).status).toBe('complete');
     const rows = fs.readFileSync(path.join(out, 'findings.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l).disposition);
     expect(rows).toEqual(['fixed', 'rejected', 'fixed']);
