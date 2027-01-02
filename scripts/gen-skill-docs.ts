@@ -537,13 +537,13 @@ export function extractCodexDefaultPrompt(tmplContent: string): string | undefin
   return value.length > 0 ? value : undefined;
 }
 
-export function generateOpenAIYaml(displayName: string, shortDescription: string, defaultPrompt?: string): string {
+export function generateOpenAIYaml(displayName: string, shortDescription: string, defaultPrompt?: string, typedOnly = false): string {
   return `interface:
   display_name: ${JSON.stringify(displayName)}
   short_description: ${JSON.stringify(shortDescription)}
   default_prompt: ${JSON.stringify(defaultPrompt ?? `Use ${displayName} for this task.`)}
 policy:
-  allow_implicit_invocation: true
+  allow_implicit_invocation: ${!typedOnly}
 `;
 }
 
@@ -989,7 +989,7 @@ function processExternalHost(
   // default_prompt comes from the template's codex_default_prompt: key when set.
   const metadata = hostConfig.generation.generateMetadata && !symlinkLoop ? {
     outputPath: path.join(outputDir, 'agents', 'openai.yaml'),
-    content: generateOpenAIYaml(name, condenseOpenAIShortDescription(extractedDescription), extractCodexDefaultPrompt(tmplContent)),
+    content: generateOpenAIYaml(name, condenseOpenAIShortDescription(extractedDescription), extractCodexDefaultPrompt(tmplContent), /^manual_only: true$/m.test(tmplContent)),
   } : undefined;
 
   return { content: result, outputPath, symlinkLoop, metadata };

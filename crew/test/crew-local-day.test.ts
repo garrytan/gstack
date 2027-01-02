@@ -500,4 +500,5 @@ test('first waits for a new completion after a normal wait; a slow sibling stays
     expect(await next.out).toMatch(/fast .*completed/);
     expect(lanes()).toContain('slow:running');
   } finally { letGo(); }
+  await until('slow:completed');
 }, 60_000);

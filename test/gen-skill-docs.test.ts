@@ -1335,7 +1335,8 @@ describe('Codex generation (--host codex)', () => {
       const content = fs.readFileSync(metadata, 'utf-8');
       expect(content).toContain(`display_name: "${skill.codexName}"`);
       expect(content).toContain('short_description:');
-      expect(content).toContain('allow_implicit_invocation: true');
+      const typedOnly = ['gstack-land-and-deploy', 'gstack-modernize'].includes(skill.codexName);
+      expect(content).toContain(`allow_implicit_invocation: ${!typedOnly}`);
     }
   });
 

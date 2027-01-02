@@ -40,7 +40,7 @@ beforeEach(() => {
   file = path.join(top, 'plan', 'board.json');
   fs.mkdirSync(repo);
   fs.mkdirSync(path.dirname(file));
-  env = { PATH: process.env.PATH!, HOME: top, GSTACK_HOME: path.join(top, 'gstack'), GIT_CONFIG_GLOBAL: path.join(top, 'gitconfig') };
+  env = { ...(process.env as Record<string, string>), HOME: top, GSTACK_HOME: path.join(top, 'gstack'), GIT_CONFIG_GLOBAL: path.join(top, 'gitconfig') };
   fs.writeFileSync(env.GIT_CONFIG_GLOBAL!, '[user]\n\tname = Sam\n\temail = sam@example.com\n[init]\n\tdefaultBranch = main\n');
   git('init', '-q');
   commit('README.md');
