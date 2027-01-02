@@ -628,6 +628,15 @@
    "each new rule, with negative controls a redirect into a disk is still found behind many other redirects": 2830,
    "each new rule, with negative controls a 200 KB command is still checked well inside the guard hook's 8 s timeout": 1607
   },
+  "test/checks-offline-fallback.test.ts": {
+   "gstack-checks offline and no-remote local-fallback CLI detect exits 0 with local-fallback across package.json, pyproject.toml, go.mod, Makefile, Cargo.toml, and empty repo": 4030,
+   "gstack-checks offline and no-remote local-fallback CLI trust, run, quick, and status enforce consent, reject READY_FOR_SHIP parity, and ignore working-tree pregate.json": 5200,
+   "gstack-checks offline and no-remote local-fallback CLI Makefile consent covers Makefile contents and GNUmakefile precedence so shadow files require re-trusting": 4150,
+   "gstack-checks offline and no-remote local-fallback CLI strict base policy is unchanged with origin/main and gstack-pregate stays fail-closed without remote base": 2480,
+   "gstack-checks offline and no-remote local-fallback CLI executes Makefile and Go checks end to end and handles ZERO_RUN and missing pytest cleanly": 12560,
+   "gstack-checks offline and no-remote local-fallback CLI hardening: base-branch no-runner, detached HEAD, --base typo, unreadable base policy, and cross-ecosystem unclaimed tests": 3850,
+   "gstack-checks offline and no-remote local-fallback CLI polyglot routing, grant binding, FIFO safety, multi Health Stack tests, README-on-main guard, and make no-op": 11780
+  },
   "test/claude-overlay-setup-default.test.ts": {
    "./setup --claude-model (default install) no claude_overlay_model: committed render, no render dir, no record": 6070,
    "./setup --claude-model (default install) pinned overlay renders and persists; the banner shows only on change; claude returns to committed files": 19132,

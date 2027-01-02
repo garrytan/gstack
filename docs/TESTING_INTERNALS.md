@@ -176,7 +176,7 @@ one duration-packed `--ci-plan`, 32 ordinary `--ci-run` shards plus a separate
 exclusive-fixture shard, and a `--ci-verify` aggregate. CI shards still run on
 independent machines without ordering unrelated jobs. Three workflow-level
 constants in `free-tests.yml` set that size for trusted runs: `FREE_SUITE_RUNNER`
-(`ubicloud-standard-8`), `FREE_SUITE_SHARDS` (`'32'`) and `FREE_SUITE_JOBS`
+(`ubicloud-standard-4`), `FREE_SUITE_SHARDS` (`'32'`) and `FREE_SUITE_JOBS`
 (`'8'`, the [sub-shards](#sub-shards-inside-one-ci-job) each shard runs side by
 side). `scripts/ci-free-plan.sh` turns them into the plan on every machine that
 needs it, at `FREE_SUITE_FORK_SHARDS` and `FREE_SUITE_FORK_JOBS` (20 at k = 4)
@@ -205,7 +205,11 @@ they no longer wait for GitHub's shared machines. In January 2027 the suite went
 to 32 shards at k = 8 and `quick-bun-default` to 8 vCPUs, because pull requests
 waited a median of 400 seconds for their required checks and the longest single
 file alone took over two minutes; `ci-caches.yml` keeps the browser and system
-packages in `main`'s cache, where every pull request can read them. Every
+packages in `main`'s cache, where every pull request can read them. The shards
+then moved to `ubicloud-standard-4`: on 8 processors they were about half idle,
+and one push asked for 290 of the processors all our repositories share. On 4
+they are 73 to 98% busy, a push asks for about 165, and the slowest shard's tests
+take about a quarter longer. Every
 `runs-on` expression forces unmodified untrusted or fork pull requests
 (where `head.repo.full_name != github.repository`, empty/deleted fork, or
 unknown event) onto free `ubuntu-24.04` (adversarial workflow edits remain
@@ -1725,7 +1729,7 @@ refresh to a maintainer.
   under the load and the recording outran its old 30-minute job. The Linux
   recorder stays on free GitHub-hosted `ubuntu-24.04` (with a
   75-minute timeout on 4 vCPUs), while trusted `free-suite` shards default to
-  `FREE_SUITE_RUNNER` (`ubicloud-standard-8`). When either recording adds
+  `FREE_SUITE_RUNNER` (`ubicloud-standard-4`). When either recording adds
   or drops a test file, it force-updates the `bot/free-duration-seeds` branch,
   opens or refreshes one seed PR whose body states the ratchet result, and
   dispatches Free Tests, Windows Smoke and Quality gate on it. Those
