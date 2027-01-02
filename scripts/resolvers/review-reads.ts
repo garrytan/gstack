@@ -18,7 +18,7 @@ const START: Partial<Record<TemplateContext['host'], string>> = {
 
 export function generateReviewReads(ctx: TemplateContext): string {
   const start = START[ctx.host] ?? `use your host's subagents and give each ${FRESH}`;
-  return `Start 4 readers in one message, or 2 when fewer than about 50 lines of code changed: ${start}. The prompt, word for word:
+  return `Start 2 readers in one message, or 4 when more than about 200 lines of code changed: ${start}. The prompt, word for word:
 
 ${PROMPT}
 
