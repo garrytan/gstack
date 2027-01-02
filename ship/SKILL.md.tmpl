@@ -3,8 +3,8 @@ name: gstack-ship
 preamble-tier: 2
 version: 2.0.0
 description: |
-  Ship it: open or update the pull request and, when you asked for that, merge it, get
-  it live and look at the live site again ten minutes later. Use when asked to "ship",
+  Ship it: open the pull request; if you ask, merge, release and use it live, twice.
+  Use when asked to "ship",
   "ship it", "push to main", "create a PR" or "open a pull request". Landing a pull
   request that's already open is /land-and-deploy. Proactively invoke this skill (do NOT
   push/PR directly) when the user says code is ready, wants to push code up, or asks to
@@ -30,49 +30,9 @@ triggers:
 
 # Ship
 
-**Right before you merge, read any new comments on the pull request and check that it still works together with what has landed on main since. After the release, wait ten minutes, look at the live site and its logs once more, put right whatever is broken, and tell me how it stands only after that.**
-
-Do the rest as you would anyway, the way this project does it. A request to ship, release or go live is the yes to merging and releasing. Don't ask for it again, and don't ask about anything you can find out or undo. This command by itself asks only for the pull request: stop once it's open. If the change is already live, only that second look is left to do.
+This command by itself asks only for the pull request: stop once it's open.
 
 An App Store or TestFlight release doesn't use the rest of this page:
-{{SECTION:apple-release}}
+> **STOP.** For those, Read `~/.claude/skills/gstack/ship/sections/apple-release.md`.
 
-`gstack-*` commands are in `~/.claude/skills/gstack/bin/`.
-
-## Get ready
-
-- On the base branch, start a new branch for this change first.
-- If `.gstack/ship-policy.json` exists, follow the `ship:` lines of `gstack-ship-policy show-effective --base <base>`.
-- Correct the docs this change makes wrong.
-- If the project keeps a version or a changelog, run `gstack-ship-release version --base <base> --bump <micro|patch> --why '<what changes for users>'` and do what it prints. Take a minor or major step only if the person named it. Where it says to ask, take what it recommends. Where it wants the owner's words, give it their request: `--answer '<their words>'`.
-- Commit.
-
-## Test
-
-Run the project's own tests on that commit, and the evals it requires for a changed prompt.
-
-If they can't run here and CI doesn't run them either, stop before the push and say what's missing.
-
-Never delete, skip or loosen a test or a check to get a pass.
-
-## Push
-
-```bash
-~/.claude/skills/gstack/bin/gstack-ship-release push --branch "$(git branch --show-current)" --base <base> --sha <tested-sha>
-```
-
-Push only with this. It scans every commit for keys, because one that a later commit deleted is still in the history. On `STOP:`, repair what it names and test again. Never go around it or force-push.
-
-## Pull request
-
-Write the title and the body to files, then `gstack-post pr-create --base <base> --title-file <file> --body-file <file>`. For one that's open: `gstack-post pr-title <n> --title-file <file>` and `gstack-post pr-body <n> --body-file <file>`. If it prints `HOST_PUBLISH:`, publish the files it names with your host's own tool.
-
-The body says `This can be undone by <how>.` If harm is still there after a revert, it says `Can't be undone: <the harm, in one line>` instead, and two readers look at it before the merge: `~/.claude/skills/gstack/review/second-look.md`. Only these count: {{SHORT_REVIEW:harm}}. Being unsure isn't a harm: find out.
-
-In a public repository, don't describe a security hole that's still open. Tell the person.
-
-## Merge
-
-If the owner, the project or a comment says to wait, don't merge, and say who and why.
-
-On GitHub, `gstack-land-check --pr <n> --sha <sha>` must say yes. If the project has no CI, add `--tests-checked`: your own test run on that commit counts. Then `gh pr merge <n> --match-head-commit <sha>`, or the way the project's policy names.
+{{SHIP_AND_LAND}}

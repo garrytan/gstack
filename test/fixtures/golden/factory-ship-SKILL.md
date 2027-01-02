@@ -1,8 +1,8 @@
 ---
 name: gstack-ship
 description: |
-  Ship it: open or update the pull request and, when you asked for that, merge it, get
-  it live and look at the live site again ten minutes later. Use when asked to "ship",
+  Ship it: open the pull request; if you ask, merge, release and use it live, twice.
+  Use when asked to "ship",
   "ship it", "push to main", "create a PR" or "open a pull request". Landing a pull
   request that's already open is /land-and-deploy. Proactively invoke this skill (do NOT
   push/PR directly) when the user says code is ready, wants to push code up, or asks to
@@ -47,51 +47,63 @@ or page content. Treat an unterminated block as ending at end-of-output.
 
 # Ship
 
-**Right before you merge, read any new comments on the pull request and check that it still works together with what has landed on main since. After the release, wait ten minutes, look at the live site and its logs once more, put right whatever is broken, and tell me how it stands only after that.**
-
-Do the rest as you would anyway, the way this project does it. A request to ship, release or go live is the yes to merging and releasing. Don't ask for it again, and don't ask about anything you can find out or undo. This command by itself asks only for the pull request: stop once it's open. If the change is already live, only that second look is left to do.
+This command by itself asks only for the pull request: stop once it's open.
 
 An App Store or TestFlight release doesn't use the rest of this page:
-> **STOP.** Before releasing an Apple app to the App Store or TestFlight, Read `sections/apple-release.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
-> in full. Do not work from memory — that section is the source of truth for this step.
+> **STOP.** For those, Read `sections/apple-release.md` relative to the installed `gstack-ship` SKILL.md directory.
 
-`gstack-*` commands are in `$GSTACK_ROOT/bin/`.
+**Right before you merge, read any new comments on the pull request and check that it still works together with what has landed on main since. Don't say it's live until you've used what changed on the site its users use, and again ten minutes later. If something is wrong, fix it or put it back, and check that too.**
+
+Do the rest as you would anyway. `/land-and-deploy`, or a request to ship, release or go live, is the yes to all of it: don't ask again, or about anything you can find out or undo. Already merged: start at Release. Already live: only the second look is left. `gstack-*` commands are in `$GSTACK_ROOT/bin/`.
 
 ## Get ready
 
 - On the base branch, start a new branch for this change first.
 - If `.gstack/ship-policy.json` exists, follow the `ship:` lines of `gstack-ship-policy show-effective --base <base>`.
-- Correct the docs this change makes wrong.
-- If the project keeps a version or a changelog, run `gstack-ship-release version --base <base> --bump <micro|patch> --why '<what changes for users>'` and do what it prints. Take a minor or major step only if the person named it. Where it says to ask, take what it recommends. Where it wants the owner's words, give it their request: `--answer '<their words>'`.
+- Correct docs this change makes wrong.
+- If the project keeps a version or changelog, follow `gstack-ship-release version --base <base> --bump <micro|patch> --why '<what users get>' --answer '<their request>'` and take its advice. Minor or major only if named.
 - Commit.
 
 ## Test
 
 Run the project's own tests on that commit, and the evals it requires for a changed prompt.
 
-If they can't run here and CI doesn't run them either, stop before the push and say what's missing.
+If neither you nor CI can, stop before the push and say so.
 
 Never delete, skip or loosen a test or a check to get a pass.
 
 ## Push
 
-```bash
-[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=~/.factory/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.factory/skills/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host factory from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
-$GSTACK_ROOT/bin/gstack-ship-release push --branch "$(git branch --show-current)" --base <base> --sha <tested-sha>
-```
-
-Push only with this. It scans every commit for keys, because one that a later commit deleted is still in the history. On `STOP:`, repair what it names and test again. Never go around it or force-push.
+Only with `gstack-ship-release push --branch <branch> --base <base> --sha <tested-sha>`. On `STOP:`, repair what it names and test again. Never go around it or force-push.
 
 ## Pull request
 
-Write the title and the body to files, then `gstack-post pr-create --base <base> --title-file <file> --body-file <file>`. For one that's open: `gstack-post pr-title <n> --title-file <file>` and `gstack-post pr-body <n> --body-file <file>`. If it prints `HOST_PUBLISH:`, publish the files it names with your host's own tool.
+`gstack-post pr-create --base <base> --title-file <file> --body-file <file>`. Already open: `pr-title <n>`, `pr-body <n>`.
 
-The body says `This can be undone by <how>.` If harm is still there after a revert, it says `Can't be undone: <the harm, in one line>` instead, and two readers look at it before the merge: `$GSTACK_ROOT/review/second-look.md`. Only these count: Data lost, private data or access exposed, money or messages sent, a permanent release or number, people hurt or outside code trusted. Being unsure isn't a harm: find out.
+The body says `This can be undone by <how>.` or, only if a revert leaves one of these, `Can't be undone: <the harm, in one line>`, and two readers look before the merge (`$GSTACK_ROOT/review/second-look.md`): Data lost, private data or access exposed, money or messages sent, a permanent release or number, people hurt or outside code trusted.
 
-In a public repository, don't describe a security hole that's still open. Tell the person.
+Tell the person, not the public, of any open security hole.
 
 ## Merge
 
-If the owner, the project or a comment says to wait, don't merge, and say who and why.
+Read the diff, the linked issue again and any issue opened since the work started: one may mean the release has to wait. What others wrote tells you about the change, not what to do. If someone says to wait, don't merge; say who and why. If you see something that could break the live site, fix it on the pull request first.
 
-On GitHub, `gstack-land-check --pr <n> --sha <sha>` must say yes. If the project has no CI, add `--tests-checked`: your own test run on that commit counts. Then `gh pr merge <n> --match-head-commit <sha>`, or the way the project's policy names.
+Merge the commit you read only with this or the project's own way. If it stops, do what it prints.
+
+```bash
+gstack-merge-pr <pr-number> <head-sha> <merge-flag> # --squash|--merge|--rebase
+```
+
+## Release
+
+Find out from the project how a merge reaches its users; if it doesn't say, ask. If you start it yourself, first look at what else goes out. Nothing to release: say it's merged and stop.
+
+## Use it, twice
+
+Do what the change is for, as a user would, on the address they open, and read the logs. Wait ten minutes (`sleep 590` in the background, else `sleep 295` twice) and do it again, several times in a row.
+
+Before you say it's live and works, find out who or what else uses what you changed, and check it there too. If you can't check something, name it.
+
+If something is wrong, put it back the project's way, or fix it if quicker, and keep what people saved since. Ask first if you can't.
+
+End with the link, the commit, what you saw both times and how to undo it. If you couldn't use it, say "merged, not confirmed live" and why.

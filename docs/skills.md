@@ -43,13 +43,13 @@ The README introduces the Core tier and names a few of the others. Removed skill
 
 ## All skills
 
-The Evidence column says what gstack's own tests found for each skill: helps, no difference, hurts, safety (a guard we keep without a test) or untested. It comes from [the inventory](inventory.md), which names each result or the plan to measure it, and `bin/gstack-inventory` keeps it current. Skills that lost to a plain prompt are deleted and listed in [Skills we deleted because a plain prompt beat them](cut-skills.md).
+The Evidence column says what gstack's own tests found for each skill: helps, mixed (better in one way, worse in another), no difference, hurts, safety (a guard we keep without a test) or untested. It comes from [the inventory](inventory.md), which names each result or the plan to measure it, and `bin/gstack-inventory` keeps it current. Skills that lost to a plain prompt are deleted and listed in [Skills we deleted because a plain prompt beat them](cut-skills.md).
 
 | Skill | Evidence | Your specialist | What they do |
 |-------|----------|----------------|--------------|
 | [`/office-hours`](#office-hours) | untested | **YC Office Hours** | Start here. Finds what your idea stands or falls on: will the same person want it again, does the sum work, who else has to go along, can it be built. Then it says go, not like this, or find this out first. Its design doc feeds the plan reviews. |
 | [`/spec`](../spec/SKILL.md) | untested | **Spec Author** | Writes an issue that's right to build exactly as written: it checks what the request takes for granted against the code and the live system, and changes the request where building it would hurt someone. Files it on GitHub, starts an agent on it if you want, and lets `/gstack-ship` close it on merge. |
-| [`/plan-ceo-review`](#plan-ceo-review) | no difference | **CEO / Founder** | Asks whether the plan is the right thing to build, and fixes it: the cause behind the request, what already does it, who would lose something that works. Say "think bigger" for the 10-star version. |
+| [`/plan-ceo-review`](#plan-ceo-review) | mixed | **CEO / Founder** | Asks whether the plan is the right thing to build, and fixes it: the cause behind the request, what already does it, who would lose something that works. Say "think bigger" for the 10-star version. |
 | [`/plan-eng-review`](#plan-eng-review) | untested | **Eng Manager** | Checks the plan against the code, finds what it forgot (existing data, parallel runs, other callers, a step that fails halfway) and fixes the plan. |
 | [`/plan-design-review`](#plan-design-review) | untested | **Senior Designer** | Interactive plan-mode design review. Rates each dimension 0-10, explains what a 10 looks like, fixes the plan. Works in plan mode. |
 | [`/design-consultation`](#design-consultation) | untested | **Design Partner** | Build a complete design system from scratch. Knows the landscape, proposes creative risks, generates realistic product mockups. Design at the heart of all other phases. |
@@ -62,7 +62,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/scrape`](#browse) | untested | **Browser Data Extractor** | Pull structured data off a web page — tables, lists, prices — in your Aside browser with the page's real logged-in state. Same driver contract as `/browse`. On the fallback browser, a codified browser-skill answers a repeat intent in ~200ms. |
 | [`/skillify`](#browse) | untested | **Skill Codifier** | Fallback-browser skill: walks back through your conversation, finds the last `/scrape` prototype, synthesizes script + test + fixture, runs the test, asks before committing. On Aside, durable per-site automation belongs to Aside's own skills. |
 | [`/gstack-ship`](#gstack-ship) | untested | **Release Engineer** | Run the tests, scan for keys, open or update the PR. When you ask it to ship or release: merge, go live and look at the live site again ten minutes later. |
-| [`/land-and-deploy`](#land-and-deploy) | untested | **Release Engineer** | Merges an open pull request once its checks pass, gets it live the way your project does it, then uses what changed on the live site, and again ten minutes later. |
+| [`/land-and-deploy`](#land-and-deploy) | helps | **Release Engineer** | Merges an open pull request once its checks pass, gets it live the way your project does it, then uses what changed on the live site, and again ten minutes later. |
 | [`/modernize`](#modernize) | untested | **Stale-PR Maintainer** | Says whether an old pull request is still worth landing: update it, do it again another way, or close it. Checks what its parts mean on today's base, and pushes nothing until you say yes. |
 | [`/canary`](#canary) | untested | **SRE** | Post-deploy monitoring loop. Watches for console errors, performance regressions, and page failures in your Aside browser. |
 | [`/benchmark`](#benchmark) | untested | **Performance Engineer** | Baseline page load times, Core Web Vitals, and resource sizes. Compare before/after on every PR. Track trends over time. |
@@ -643,17 +643,17 @@ Once I have decided what to build, nailed the technical plan, and run a serious 
 
 `/gstack-ship` is for the final mile. It is for a ready branch, not for deciding what to build.
 
-This is where the model should stop behaving like a brainstorm partner and start behaving like a disciplined release engineer. The heart of the page is two sentences:
+This is where the model should stop behaving like a brainstorm partner and start behaving like a disciplined release engineer. The heart of the page:
 
-> Right before you merge, read any new comments on the pull request and check that it still works together with what has landed on main since. After the release, wait ten minutes, look at the live site and its logs once more, put right whatever is broken, and tell me how it stands only after that.
+> Right before you merge, read any new comments on the pull request and check that it still works together with what has landed on main since. Don't say it's live until you've used what changed on the site its users use, and again ten minutes later. If something is wrong, fix it or put it back, and check that too.
 
-If you ask it to ship, release or go live, that's your yes to merging and releasing, and it doesn't ask again. Typed on its own, `/gstack-ship` stops once the pull request is open. The rest of the page is what gstack adds:
+If you ask it to ship, release or go live, that's your yes to merging and releasing, and it doesn't ask again. Typed on its own, `/gstack-ship` stops once the pull request is open. From the merge on it does what [`/land-and-deploy`](#land-and-deploy) does: both share one page and differ only in where they start. The rest of the page is what gstack adds:
 
 - **Get ready.** It never works on the base branch itself, corrects the docs the change makes wrong, and writes the version and changelog entry if the project keeps them.
 - **Test.** It runs the project's own tests on the commit it pushes.
 - **Push.** Every commit about to leave your machine is scanned for keys first, and it never force-pushes.
 - **Pull request.** It says how the change can be undone, and no reviewer starts. Data lost, private data or access exposed, money or messages sent, a permanent release, people hurt or outside code trusted can't be undone, and gets [a second look](../review/second-look.md) by two readers before the merge. [writing-prs.md](writing-prs.md) has the full shape.
-- **Merge.** Only the exact commit it tested, and not while someone asks to wait or a serious finding is open.
+- **Merge.** It reads the linked issue again and looks for new ones that mean the release has to wait. Then it merges only the exact commit it tested, and not while someone asks to wait or a serious finding is open.
 
 It runs no coverage audit, plan audit or docs audit of its own, sets no limits on tokens or time, and doesn't set up a test framework.
 
@@ -687,15 +687,15 @@ The consent rules are strict and pin-tested: one explicit question per task nami
 
 This gets a finished pull request to the people it's for, and doesn't call it live until it has used it there.
 
-`/gstack-ship` opens the pull request. `/land-and-deploy` takes it from there, in three steps:
+`/gstack-ship` opens the pull request. `/land-and-deploy` takes it from there, in three steps. If there's no pull request yet, it opens one first, the way `/gstack-ship` does.
 
-1. **Merge.** It reads the change, and if it sees something that could break the live site, it fixes that on the pull request first. Then it waits for the checks and merges exactly the commit it read. Every check has to have passed, and nobody may have put it on hold. It asks you before merging over a red check your repository doesn't require, or when no CI ran at all. It never uses `--admin` or auto-merge, and it leaves the branch where it is.
+1. **Merge.** It reads the change, and if it sees something that could break the live site, it fixes that on the pull request first. Then it waits for the checks and merges exactly the commit it read. Every check has to have passed, and nobody may have put it on hold. It asks you before merging over a red check your repository doesn't require. When no CI ran at all, it runs your project's tests on that commit itself, and asks you only if it can't. It never uses `--admin` or auto-merge, and it leaves the branch where it is.
 2. **Release.** It finds out how a merge reaches your users and starts the release if that doesn't happen by itself. If your project doesn't say how, it asks. Typing `/land-and-deploy` is your yes to both the merge and the release.
-3. **Use it, twice.** It does what the change is for on the address your users open, and again ten minutes later, because some releases break only after a few minutes. If something is wrong, it puts the old version back or fixes it, and checks that too.
+3. **Use it, twice.** It does what the change is for on the address your users open, and again ten minutes later, because some releases break only after a few minutes. If something is wrong, it puts the old version back or fixes it, and checks that too. It also finds out what else uses the thing you changed, checks it there, and names what it couldn't check.
 
 If it couldn't use the change on the live site, it says "merged, not confirmed live" and why. If there's nothing to release, like in a library, it says it's merged and stops.
 
-It works with GitHub.
+The merge command, `gstack-merge-pr`, works with GitHub. On another host it merges the way your project does.
 
 ### Setup
 

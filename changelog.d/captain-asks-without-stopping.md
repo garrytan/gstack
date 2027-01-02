@@ -1,1 +1,0 @@
-When something needs your decision, `/captain` now asks in its message and lands everything your answer doesn't touch. Before, it could open a question box while its workers were still busy, and their finished work then lay there until you came back and answered.

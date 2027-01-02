@@ -72,12 +72,16 @@ describe('core Wave 2b body budget (autoplan & ship <=2,000 core tokens)', () =>
       name: 'ship',
       codexRelPath: '.agents/skills/gstack-ship/SKILL.md',
       mustContainSkeleton: [
-        '# Ship\n', '## Test', '## Push', 'gstack-ship-release push', '## Merge', 'gstack-land-check',
+        '# Ship\n', '## Test', '## Push', 'gstack-ship-release push', '## Merge', 'gstack-merge-pr',
         'sections/apple-release.md',
       ],
       mustContainSections: ['sections/apple-release.md'],
     },
   ] as const;
+
+  test('the command ship merges with asks gstack-land-check', () => {
+    expect(fs.readFileSync(path.join(ROOT, 'bin', 'gstack-merge-pr'), 'utf8')).toContain('"$BIN/gstack-land-check" --pr "$PR" --sha "$SHA"');
+  });
 
   for (const spec of SPECS) {
     test(`${spec.name}/SKILL.md stays <= ${CORE_EST_TOKEN_BUDGET} est. core tokens (<=${CORE_EXCL_PREAMBLE_BYTE_BUDGET} B excl. preamble) on Claude and <${CODEX_TOTAL_BYTE_BUDGET} B on Codex`, () => {
@@ -103,11 +107,10 @@ describe('core Wave 2b body budget (autoplan & ship <=2,000 core tokens)', () =>
     });
   }
 
-  test('docs/inventory/evidence.json records plan-ceo-review #273 as no-effect with FIX-METHOD', () => {
+  test('docs/inventory/evidence.json records plan-ceo-review as mixed, on its second test', () => {
     const ledger = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs/inventory/evidence.json'), 'utf8'));
     const row = ledger.parts['plan-ceo-review'];
-    expect(row.status).toBe('no-effect');
-    expect(row.sources.some((s: string) => s.includes('gstack-evals #273'))).toBe(true);
-    expect(row.r48?.verdict).toBe('FIX-METHOD');
+    expect(row.status).toBe('mixed');
+    expect(row.sources.some((s: string) => s.includes('2026-12-30-geva-1035-plan-ceo-review-second-proof-result'))).toBe(true);
   });
 });

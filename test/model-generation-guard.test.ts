@@ -47,7 +47,7 @@ const ALLOWED: Record<string, { ids: readonly string[] | '*'; why: string }> = {
   'docs/loadouts.md': { ids: ['gpt-6-astra', 'claude-opus-5-60'], why: 'the Astra overlay name and an id the model map must not match' },
   'modules/loadouts.json': { ids: ['claude-fable-5', 'gpt-6.2-astra', 'gpt-6-astra', 'claude-opus-5', 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-5.6-sol'], why: 'rung globs that recognize the model a user runs, older ones included' },
   'lib/inventory.ts': { ids: ['gpt-6.1-sol', 'claude-opus-5-5'], why: 'ledger rows measured on 6.1 Sol and Opus 5.5 keep them (R116: frozen plans keep their models)' },
-  'docs/inventory/evidence.json': { ids: ['gpt-6.1-sol', 'claude-opus-5-5'], why: 'public measured ledger rows record the frozen model each run used (R116)' },
+  'docs/inventory/evidence.json': { ids: ['claude-opus-5-5'], why: 'public measured ledger rows record the frozen model each run used (R116)' },
   'docs/context-bill-measured.json': { ids: ['claude-opus-5-5'], why: 'historical measured context-bill snapshot recorded on Opus 5.5' },
   'docs/context-bill.md': { ids: ['claude-opus-5-5'], why: 'historical measured eval notes citing Opus 5.5 baselines' },
   'docs/OVERLAY_BENCHMARK_CONTRACT.md': { ids: ['claude-opus-5-5'], why: 'names the prior overlay series to distinguish historical results from the new reader' },

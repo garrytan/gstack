@@ -12,7 +12,7 @@ It uses the tool below, which holds three lines for you:
 - **One Captain per project.** A second open session that starts, resumes or stops workers is refused before anything happens, and it tells you since when the other one leads, what it has running and when it was last active. It recommends leaving the job to a Captain that is still at work, and taking over from one that has been quiet for ten minutes with no worker running. `--take-over` moves the lead. A closed session is replaced without a question, and commands you type in a terminal are never stopped.
 - **Workers don't start workers.**
 
-It works in Codex too, where the skill is `$gstack-captain`. The Captain's spending is counted from Codex's own session files at list price, and it keeps its turn open while the workers work, because Codex doesn't wake a session when a command ends. On Windows its process can't be found, so a second Captain isn't noticed there; it says so before anything starts.
+It works in Codex too, where the skill is `$captain`. The Captain's spending is counted from Codex's own session files at list price, and it keeps its turn open while the workers work, because Codex doesn't wake a session when a command ends. On Windows its process can't be found, so a second Captain isn't noticed there; it says so before anything starts.
 
 ## The tool
 `crew/bin/gstack-crew` lets one local controller run multiple coding-agent workers in parallel on a single machine using plain **Claude Code** (`claude -p`) or **Codex CLI** (`codex exec`) inside isolated git worktrees. You do not need Capy, cloud threads, or external orchestration services.

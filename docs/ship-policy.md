@@ -306,8 +306,8 @@ run was then skipped still counts (`passed-before-skip=<n>`), as long as none fa
   when `changelog_fragments.required_checks` or `docs_only.tests` names one for it. A land that stamps the version waits
   until its own stamp commit has been up for 5 minutes, since its checks may still be registering; nothing but that stamp
   and the merged base is untested there.
-- Anything else, such as a project with no tests in CI: `/land-and-deploy`, which asks a person once per commit whether
-  to merge without them.
+- Anything else, such as a project with no tests in CI: `/land-and-deploy`, which runs the project's tests on the commit
+  itself, or asks a person once per commit whether to merge without them.
 
 It refuses (`QUEUE_NOT_READY`) when the working tree has tracked edits, HEAD
 is not the PR's pushed head, CI at that exact head is not green, or the pregate

@@ -5,7 +5,8 @@ gstack before was switched on. Three kinds of network traffic exist, and each
 has its own switch.
 
 **Usage counts (telemetry).** `gstack-config set telemetry off` turns them off
-at any time, and off stays off through updates and reinstalls. What you get when
+at any time, and off stays off through updates and reinstalls. Turning them off
+with the command also deletes counts that weren't sent yet. What you get when
 nothing is saved yet:
 
 - **A new install on your own computer:** `./setup` shows what is sent and how

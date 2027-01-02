@@ -75,6 +75,7 @@ describe('the per-status schema', () => {
     expect(codes('a', { status: 'helps', ...VERDICT })).toEqual([]);
     expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-6', 'particle-1'] })).toEqual([]);
     expect(codes('a', { status: 'no-effect', ...VERDICT, r48: { verdict: 'CUT-CANDIDATE', ref: 'why-null.md' } })).toEqual([]);
+    expect(codes('a', { status: 'mixed', ...VERDICT, caveats: ['few cases'] })).toEqual([]);
     expect(codes('a', { status: 'safety', reason: 'blocks rm -rf' })).toEqual([]);
     expect(codes('a', { status: 'untested', grandfathered: true, plan: 'none', prior: [{ ref: 'run 7', why: ['stub', 'unmasked'] }] })).toEqual([]);
   });
@@ -135,6 +136,7 @@ describe('the per-status schema', () => {
     expect(codes('a', { status: 'helps', ...VERDICT, prompt: 'sdk-stub' })).toEqual(['LEDGER_PROMPT_NOT_PRESET']);
     expect(codes('a', { status: 'hurts', ...VERDICT, scope: '', r48: { verdict: 'KEEP', ref: 'x' } })).toEqual(['LEDGER_SCOPE_MISSING']);
     expect(codes('a', { status: 'helps', ...VERDICT, masked: false })).toEqual(['LEDGER_UNMASKED']);
+    expect(codes('a', { status: 'mixed', ...VERDICT, masked: false })).toEqual(['LEDGER_UNMASKED']);
   });
 
   test('no-effect and hurts without an R48 verdict and its reference are refused', () => {
@@ -274,6 +276,7 @@ describe('docs/inventory.md and docs/skills.md follow the ledger', () => {
     expect(out).toContain('## `/alpha`\n| not | the | table |');
     expect(renderSkillsEvidence(out, parts)).toBe(out);
     expect(renderSkillsEvidence(out, { ...parts, alpha: { status: 'helps' } })).toContain('| [`/alpha`](#alpha) | helps | **A** |');
+    expect(renderSkillsEvidence(out, { ...parts, alpha: { status: 'mixed' } })).toContain('| [`/alpha`](#alpha) | mixed | **A** |');
     expect(renderSkillsEvidence('no table here\n', parts)).toBe('no table here\n');
     const added = out.replace('| [`/gstack-beta`](#beta) | safety | **B** | Guards. |', '| [`/gstack-beta`](#beta) | **B** | Guards. |');
     expect(renderSkillsEvidence(added, parts)).toBe(out);
