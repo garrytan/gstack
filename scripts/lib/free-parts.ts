@@ -34,7 +34,10 @@ export const RECORDED_TEST_MS = 200;
  * describe block's (or a shared start of test names') full name; everything
  * that starts with it stays in one part. `'file'` keeps the whole file together.
  */
-export const BUILDS_ON_EARLIER_TESTS: Record<string, 'file' | string[]> = {};
+export const BUILDS_ON_EARLIER_TESTS: Record<string, 'file' | string[]> = {
+  'browse/test/commands.test.ts': 'file',
+  'test/autoplan-shadow-driver.test.ts': 'file',
+};
 
 /** file -> full test name (describe names and test name joined by a space, as bun's -t reads it) -> ms */
 export type FreeTestTimes = Record<string, Record<string, number>>;
