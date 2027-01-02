@@ -190,7 +190,10 @@ describe('free-tests workflow wiring', () => {
       const cache = steps.findIndex((step: any) => step.with?.path === '~/.cache/ms-playwright');
       const install = steps.findIndex((step: any) => step.id === 'playwright_install');
       const retry = steps.findIndex((step: any) => step.if === "steps.playwright_install.outcome == 'failure'");
-      expect(steps[version].run, name).toContain('require("playwright-core/package.json").version');
+      // Read from the lockfile, before anything is installed: bun installs exactly that version.
+      const command = steps[version].run.replace(' >> "$GITHUB_OUTPUT"', '');
+      const read = spawnSync('bash', ['-e', '-c', command], { cwd: path.resolve(import.meta.dir, '..'), encoding: 'utf8', timeout: 5000 });
+      expect(read.stdout, name).toBe(`version=${require('playwright-core/package.json').version}\n`);
       expect(steps[cache].with.key, name).toBe('linux-playwright-chromium-${{ steps.playwright.outputs.version }}');
       expect(steps[cache].with['restore-keys'], name).toBeUndefined();
       expect(version, name).toBeLessThan(cache);
@@ -258,6 +261,28 @@ describe('free-tests workflow wiring', () => {
     }
   });
 
+  // behavior=a download that runs beside the other steps is finished before the first step that uses it; bug=a step read a cache
+  //   that was still being unpacked; why_new=the setup steps ran one after the other before; seam=free-tests.yml's step order
+  test('every setup step that runs beside the others is waited for before its result is used', () => {
+    const jobs = (Bun.YAML.parse(source) as any).jobs;
+    for (const name of ['free-suite', 'quick-bun-default']) {
+      const steps = jobs[name].steps as any[];
+      const waitFor = (id: string) => steps.findIndex(step => [step.wait].flat().includes(id));
+      for (const [at, step] of steps.entries()) {
+        if (!step.background || step.id === 'read_ahead') continue;
+        const waited = waitFor(step.id);
+        expect([name, step.id, waited > at]).toEqual([name, step.id, true]);
+        for (const [use, other] of steps.entries()) {
+          if (JSON.stringify(other).includes(`steps.${step.id}.`)) expect([name, step.id, other.name ?? other.uses, use > waited]).toEqual([name, step.id, other.name ?? other.uses, true]);
+        }
+      }
+      const at = (key: string) => steps.findIndex(step => step.id === key || step.name === key);
+      expect(waitFor('browser_cache'), name).toBeLessThan(at('playwright_install'));
+      expect(waitFor('apt_offline'), name).toBeLessThan(at('playwright_install'));
+      expect(at('Configure git identity (tests init temp repos)'), name).toBeLessThan(at(name === 'free-suite' ? 'Run free suite' : 'Run the quick free tier on the install-default Bun'));
+    }
+  });
+
   test('free-suite restores linux-bun read-only on PRs and saves only on main push shard 1 to prevent cache eviction', () => {
     const steps = (Bun.YAML.parse(source) as any).jobs['free-suite'].steps;
     const restore = steps.findIndex((s: any) => s.id === 'bun_cache');
@@ -267,7 +292,8 @@ describe('free-tests workflow wiring', () => {
     expect(steps[restore].uses).toStartWith('actions/cache/restore@');
     expect(steps[restore].with.path).toBe('~/.bun/install/cache');
     expect(steps[restore].with.key).toBe("linux-bun-${{ hashFiles('bun.lock') }}");
-    expect(install).toBe(restore + 1);
+    expect(steps[restore].background).toBe(true);
+    expect(steps[install - 1]).toEqual({ wait: 'bun_cache' });
     expect(save).toBe(install + 1);
     expect(steps[save].if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun_cache.outputs.cache-hit != 'true' && matrix.shard == 1");
     expect(steps[save].with.key).toBe('${{ steps.bun_cache.outputs.cache-primary-key }}');
@@ -353,7 +379,8 @@ describe('free-tests workflow wiring', () => {
       const steps = jobs[name].steps;
       const offline = steps.findIndex((step: any) => step.id === 'apt_offline');
       const install = steps.findIndex((step: any) => step.id === 'playwright_install');
-      expect(install, name).toBe(offline + 1);
+      expect(steps[install - 1], name).toEqual({ wait: ['browser_cache', 'apt_offline'] });
+      expect(install, name).toBeGreaterThan(offline);
       for (const step of [steps[install], steps[install + 1]]) {
         const lines = step.run.trim().split('\n');
         expect(lines.findIndex((line: string) => line.includes('sudo apt-get install -f -y')), name).toBeLessThan(lines.indexOf('npx playwright install --with-deps chromium'));
@@ -565,7 +592,7 @@ describe('free-tests workflow wiring', () => {
   test('test jobs give PR and dispatch runs the local main that push runs get from checkout (#3237)', () => {
     const jobs = (Bun.YAML.parse(source) as any).jobs;
     for (const name of ['free-suite', 'quick-bun-default']) {
-      const [checkout, guard] = jobs[name].steps;
+      const [, checkout, guard] = jobs[name].steps;
       expect(checkout.uses, name).toStartWith('actions/checkout@');
       expect(guard.if, name).toBe("github.ref != 'refs/heads/main'");
       expect(guard.run, name).toBe('git checkout -q -B main');

@@ -381,9 +381,19 @@ jobs:
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-8' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
+      # On the machines Ubicloud rents from AWS when its own are full, the first
+      # read of every file comes over the network, and dpkg spent 26 seconds
+      # reading its package list one file after the other. This reads it with 64
+      # at once while the checkout runs.
+      - name: Read the package list ahead
+        id: read_ahead
+        background: true
+        run: find /var/lib/dpkg -type f -print0 | xargs -0 -P 64 -n 32 cat > /dev/null || true
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
       # Push runs check out main with `checkout -B main`, so the clone holds a
       # local main; PR runs are a detached merge ref and train dispatches sit on
       # train/<nonce>. A fixture that made its own main passed its PR and then
@@ -392,21 +402,15 @@ jobs:
       - name: Match main's local branch layout on PR and dispatch runs
         if: github.ref != 'refs/heads/main'
         run: git checkout -q -B main
+
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
+
       - name: Read the Playwright version for the browser cache key
         id: playwright
-        run: echo "version=$(node -p 'require("playwright-core/package.json").version')" >> "$GITHUB_OUTPUT"
-      # Keyed on the Playwright version, which fixes the Chromium revision: a
-      # lockfile bump that keeps Playwright reuses the browser, and a Playwright
-      # bump never restores a stale revision.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.cache/ms-playwright
-          key: linux-playwright-chromium-${{ steps.playwright.outputs.version }}
+        run: echo "version=$(sed -n 's/.*"playwright-core@\([0-9][^"]*\)".*/\1/p' bun.lock | sort -u)" >> "$GITHUB_OUTPUT"
+
       # --with-deps fetches about 38 MB of system packages from archive.ubuntu.com
       # on every run. On 2026-11-19 that mirror served some runners at 85 to
       # 280 kB/s: 17 of 456 first attempts hit the 5-minute limit, and each
@@ -417,17 +421,33 @@ jobs:
       # run on the same image installs them with dpkg and never touches the mirror.
       - name: Make apt wait for its lock and keep the packages it downloads
         run: printf 'DPkg::Lock::Timeout "240";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\nAcquire::Retries "2";\nAPT::Keep-Downloaded-Packages "true";\nBinary::apt::APT::Keep-Downloaded-Packages "true";\n' | sudo tee /etc/apt/apt.conf.d/90gstack-ci > /dev/null
+
       - name: Fingerprint the runner's installed system packages
         id: apt_base
         env:
           PLAYWRIGHT_VERSION: ${{ steps.playwright.outputs.version }}
         run: echo "cache_key=linux-apt-debs-$(dpkg-query -W -f='${binary:Package}=${Version}\n' | sha256sum | cut -c1-16)-playwright-$PLAYWRIGHT_VERSION" >> "$GITHUB_OUTPUT"
+
       - name: Restore the system packages an earlier run downloaded
         id: apt_cache
+        background: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/gstack-apt-debs
           key: ${{ steps.apt_base.outputs.cache_key }}
+
+      # Keyed on the Playwright version, which fixes the Chromium revision: a
+      # lockfile bump that keeps Playwright reuses the browser, and a Playwright
+      # bump never restores a stale revision.
+      - id: browser_cache
+        background: true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: linux-playwright-chromium-${{ steps.playwright.outputs.version }}
+
+      - wait: apt_cache
+
       # The cache can hold a newer version of a package the image already has.
       # dpkg installs the files in name order, so on run 46017056376
       # libasound2-data 0.5 came before libasound2t64 and was refused because it
@@ -435,11 +455,38 @@ jobs:
       # libasound2t64 aside until its own upgrade in the same call lands.
       - name: Install the cached system packages without the network
         id: apt_offline
+        background: true
         if: steps.apt_cache.outputs.cache-hit == 'true'
         continue-on-error: true
         run: |
           GSTACK_APT_LOCK_FILES=/var/lib/dpkg/lock-frontend:/var/lib/dpkg/lock bash scripts/ci-apt-lock.sh wait
           sudo dpkg -i --auto-deconfigure --force-unsafe-io "$HOME"/.cache/gstack-apt-debs/*.deb
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Configure git identity (tests init temp repos)
+        run: |
+          git config --global user.email "free-tests-ci@gstack.test"
+          git config --global user.name "Free Tests CI"
+          git config --global init.defaultBranch main
+          git config --global --add safe.directory '*'
+
+      - name: Generate host SKILL.md outputs (.agents, .factory)
+        run: bun run gen:skill-docs --host all
+
+      - name: Vendor xterm assets into the extension
+        run: bun run vendor:xterm
+
+      - name: Build server-node bundle (loaded by browse cli imports)
+        run: bash browse/scripts/build-node-server.sh
+
+      - name: Build gate binaries (make-pdf e2e gates)
+        run: bun run build:gates
+
+      # The browser and the system packages from above.
+      - wait: [browser_cache, apt_offline]
+
       # The cache restores the browser; --with-deps still runs apt for system
       # libraries. On 2026-10-21 apt stalled on an archive.ubuntu.com fetch and
       # held free-suite (12) for the whole 20-minute job timeout (run
@@ -460,6 +507,7 @@ jobs:
           bash scripts/ci-apt-lock.sh wait
           if [ "$SYSTEM_PACKAGES" = failure ]; then sudo dpkg --configure -a || true; sudo apt-get update; sudo apt-get install -f -y; fi
           npx playwright install --with-deps chromium
+
       - name: Retry the Playwright Chromium install once
         if: steps.playwright_install.outcome == 'failure'
         timeout-minutes: 5
@@ -471,6 +519,7 @@ jobs:
           bash scripts/ci-apt-lock.sh reclaim-retry
           if [ "$SYSTEM_PACKAGES" = failure ]; then sudo dpkg --configure -a || true; sudo apt-get update; sudo apt-get install -f -y; fi
           npx playwright install --with-deps chromium
+
       - name: Configure the bundled Chromium sandbox helper
         run: |
           set -euo pipefail
@@ -483,6 +532,7 @@ jobs:
           installed="${chrome%/*}/chrome-sandbox"
           test -f "$helper" && test ! -L "$helper"
           sudo install -T -o root -g root -m 4755 "$helper" "$installed"
+
       # Runner image 20261026.1.0 keeps kernel.apparmor_restrict_unprivileged_userns=1
       # but loads no AppArmor profiles, so Chromium's namespace sandbox aborts with
       # "credentials.cc: Permission denied". Grant user namespaces to this one
@@ -498,6 +548,7 @@ jobs:
           profile=/etc/apparmor.d/gstack-playwright-chromium
           printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile gstack-playwright-chromium %s flags=(unconfined) {\n  userns,\n}\n' "$chrome" | sudo tee "$profile" > /dev/null
           sudo apparmor_parser -r "$profile"
+
       - name: Install Xvfb + X11 utilities + gate tools
         env:
           SYSTEM_PACKAGES: ${{ steps.apt_offline.outcome }}
@@ -526,6 +577,7 @@ jobs:
             sudo apt-get update
           fi
           sudo apt-get install -y $reinstall --no-install-recommends xvfb x11-utils poppler-utils fonts-noto-color-emoji zsh
+
       - name: Keep the system packages this run downloaded
         id: apt_keep
         if: steps.apt_cache.outputs.cache-hit != 'true'
@@ -535,26 +587,14 @@ jobs:
             cp /var/cache/apt/archives/*.deb ~/.cache/gstack-apt-debs/
             echo "save=true" >> "$GITHUB_OUTPUT"
           fi
+
       - name: Save the system packages for the next run on this image
         if: steps.apt_keep.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/gstack-apt-debs
           key: ${{ steps.apt_cache.outputs.cache-primary-key }}
-      - name: Configure git identity (tests init temp repos)
-        run: |
-          git config --global user.email "free-tests-ci@gstack.test"
-          git config --global user.name "Free Tests CI"
-          git config --global init.defaultBranch main
-          git config --global --add safe.directory '*'
-      - name: Generate host SKILL.md outputs (.agents, .factory)
-        run: bun run gen:skill-docs --host all
-      - name: Vendor xterm assets into the extension
-        run: bun run vendor:xterm
-      - name: Build server-node bundle (loaded by browse cli imports)
-        run: bash browse/scripts/build-node-server.sh
-      - name: Build gate binaries (make-pdf e2e gates)
-        run: bun run build:gates
+
       - name: Run the quick free tier on the install-default Bun
         env:
           GSTACK_FREE_RETRY_FLAKY: "1"
@@ -572,9 +612,11 @@ jobs:
           path: ${{ runner.temp }}/flake-ledger.jsonl
           if-no-files-found: ignore
           retention-days: 90
+
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.2
+
       - name: Run the launch and hook tests on the minimum Bun
         run: |
           printf '%s\n' test/bun-isolation-launch.test.ts test/hook-fast-paths.test.ts > "$RUNNER_TEMP/minimum-bun-files.txt"
@@ -595,6 +637,15 @@ jobs:
         # FREE_SUITE_FORK_SHARDS and that one.
         shard: ${{ fromJSON(needs.sizing.outputs.shards || (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33]' || '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21]') }}
     steps:
+      # On the machines Ubicloud rents from AWS when its own are full, the first
+      # read of every file comes over the network, and dpkg spent 26 seconds
+      # reading its package list one file after the other. This reads it with 64
+      # at once while the checkout runs.
+      - name: Read the package list ahead
+        id: read_ahead
+        background: true
+        run: find /var/lib/dpkg -type f -print0 | xargs -0 -P 64 -n 32 cat > /dev/null || true
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -612,38 +663,9 @@ jobs:
         with:
           bun-version: 1.4.4
 
-      - name: Work out the plan, the same one on every machine
-        run: GITHUB_STEP_SUMMARY='' bash scripts/ci-free-plan.sh "$RUNNER_TEMP/free-plan.json"
-
-      - id: bun_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.bun/install/cache
-          key: linux-bun-${{ hashFiles('bun.lock') }}
-          # A lockfile bump starts from the previous cache instead of cold.
-          restore-keys: |
-            linux-bun-
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun_cache.outputs.cache-hit != 'true' && matrix.shard == 1
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ steps.bun_cache.outputs.cache-primary-key }}
-
       - name: Read the Playwright version for the browser cache key
         id: playwright
-        run: echo "version=$(node -p 'require("playwright-core/package.json").version')" >> "$GITHUB_OUTPUT"
-
-      # Keyed on the Playwright version, which fixes the Chromium revision: a
-      # lockfile bump that keeps Playwright reuses the browser, and a Playwright
-      # bump never restores a stale revision.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.cache/ms-playwright
-          key: linux-playwright-chromium-${{ steps.playwright.outputs.version }}
+        run: echo "version=$(sed -n 's/.*"playwright-core@\([0-9][^"]*\)".*/\1/p' bun.lock | sort -u)" >> "$GITHUB_OUTPUT"
 
       # --with-deps fetches about 38 MB of system packages from archive.ubuntu.com
       # on every run. On 2026-11-19 that mirror served some runners at 85 to
@@ -655,17 +677,43 @@ jobs:
       # run on the same image installs them with dpkg and never touches the mirror.
       - name: Make apt wait for its lock and keep the packages it downloads
         run: printf 'DPkg::Lock::Timeout "240";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\nAcquire::Retries "2";\nAPT::Keep-Downloaded-Packages "true";\nBinary::apt::APT::Keep-Downloaded-Packages "true";\n' | sudo tee /etc/apt/apt.conf.d/90gstack-ci > /dev/null
+
       - name: Fingerprint the runner's installed system packages
         id: apt_base
         env:
           PLAYWRIGHT_VERSION: ${{ steps.playwright.outputs.version }}
         run: echo "cache_key=linux-apt-debs-$(dpkg-query -W -f='${binary:Package}=${Version}\n' | sha256sum | cut -c1-16)-playwright-$PLAYWRIGHT_VERSION" >> "$GITHUB_OUTPUT"
+
       - name: Restore the system packages an earlier run downloaded
         id: apt_cache
+        background: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/gstack-apt-debs
           key: ${{ steps.apt_base.outputs.cache_key }}
+
+      - id: bun_cache
+        background: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.bun/install/cache
+          key: linux-bun-${{ hashFiles('bun.lock') }}
+          # A lockfile bump starts from the previous cache instead of cold.
+          restore-keys: |
+            linux-bun-
+
+      # Keyed on the Playwright version, which fixes the Chromium revision: a
+      # lockfile bump that keeps Playwright reuses the browser, and a Playwright
+      # bump never restores a stale revision.
+      - id: browser_cache
+        background: true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: linux-playwright-chromium-${{ steps.playwright.outputs.version }}
+
+      - wait: apt_cache
+
       # The cache can hold a newer version of a package the image already has.
       # dpkg installs the files in name order, so on run 46017056376
       # libasound2-data 0.5 came before libasound2t64 and was refused because it
@@ -673,11 +721,61 @@ jobs:
       # libasound2t64 aside until its own upgrade in the same call lands.
       - name: Install the cached system packages without the network
         id: apt_offline
+        background: true
         if: steps.apt_cache.outputs.cache-hit == 'true'
         continue-on-error: true
         run: |
           GSTACK_APT_LOCK_FILES=/var/lib/dpkg/lock-frontend:/var/lib/dpkg/lock bash scripts/ci-apt-lock.sh wait
           sudo dpkg -i --auto-deconfigure --force-unsafe-io "$HOME"/.cache/gstack-apt-debs/*.deb
+
+      - name: Work out the plan, the same one on every machine
+        run: GITHUB_STEP_SUMMARY='' bash scripts/ci-free-plan.sh "$RUNNER_TEMP/free-plan.json"
+
+      - wait: bun_cache
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun_cache.outputs.cache-hit != 'true' && matrix.shard == 1
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ steps.bun_cache.outputs.cache-primary-key }}
+
+      - name: Configure git identity (tests init temp repos)
+        run: |
+          git config --global user.email "free-tests-ci@gstack.test"
+          git config --global user.name "Free Tests CI"
+          git config --global init.defaultBranch main
+          # Some tests run git against the checkout itself; CI checkouts can be
+          # owned by a different uid than the runner user.
+          git config --global --add safe.directory '*'
+
+      - name: Generate host SKILL.md outputs (.agents, .factory)
+        # Golden-file tests read generated host outputs that are gitignored.
+        run: bun run gen:skill-docs --host all
+
+      - name: Vendor xterm assets into the extension
+        # extension/lib/xterm* are gitignored (vendored from npm at build
+        # time). Without them the sidepanel's terminal script bails and the
+        # sidepanel DOM tests time out waiting on init that never happens.
+        run: bun run vendor:xterm
+
+      - name: Build server-node bundle (loaded by browse cli imports)
+        run: bash browse/scripts/build-node-server.sh
+
+      # Narrowed gate build: the make-pdf e2e gates probe make-pdf/dist/pdf,
+      # browse/dist/browse, and the diagram-render bundle, then self-skip when
+      # absent — which made them silently skip on Linux for their whole life
+      # (this lane never built binaries). Full `bun run build` compiles five
+      # binaries and would add ~60-90s to the ONLY required check; the gates
+      # need exactly these three artifacts.
+      - name: Build gate binaries (make-pdf e2e gates)
+        run: bun run build:gates
+
+      # The browser and the system packages from above.
+      - wait: [browser_cache, apt_offline]
+
       # The cache restores the browser; --with-deps still runs apt for system
       # libraries. On 2026-10-21 apt stalled on an archive.ubuntu.com fetch and
       # held free-suite (12) for the whole 20-minute job timeout (run
@@ -725,6 +823,7 @@ jobs:
           sudo install -T -o root -g root -m 4755 "$helper" "$installed"
           test "$(stat -c '%u:%a' "$installed")" = '0:4755'
           cmp -s "$helper" "$installed"
+
       # Runner image 20261026.1.0 keeps kernel.apparmor_restrict_unprivileged_userns=1
       # but loads no AppArmor profiles, so Chromium's namespace sandbox aborts with
       # "credentials.cc: Permission denied". Grant user namespaces to this one
@@ -780,6 +879,7 @@ jobs:
             sudo apt-get update
           fi
           sudo apt-get install -y $reinstall --no-install-recommends xvfb x11-utils poppler-utils fonts-noto-color-emoji zsh
+
       - name: Keep the system packages this run downloaded
         id: apt_keep
         if: steps.apt_cache.outputs.cache-hit != 'true'
@@ -789,43 +889,13 @@ jobs:
             cp /var/cache/apt/archives/*.deb ~/.cache/gstack-apt-debs/
             echo "save=true" >> "$GITHUB_OUTPUT"
           fi
+
       - name: Save the system packages for the next run on this image
         if: steps.apt_keep.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/gstack-apt-debs
           key: ${{ steps.apt_cache.outputs.cache-primary-key }}
-
-      - name: Configure git identity (tests init temp repos)
-        run: |
-          git config --global user.email "free-tests-ci@gstack.test"
-          git config --global user.name "Free Tests CI"
-          git config --global init.defaultBranch main
-          # Some tests run git against the checkout itself; CI checkouts can be
-          # owned by a different uid than the runner user.
-          git config --global --add safe.directory '*'
-
-      - name: Generate host SKILL.md outputs (.agents, .factory)
-        # Golden-file tests read generated host outputs that are gitignored.
-        run: bun run gen:skill-docs --host all
-
-      - name: Vendor xterm assets into the extension
-        # extension/lib/xterm* are gitignored (vendored from npm at build
-        # time). Without them the sidepanel's terminal script bails and the
-        # sidepanel DOM tests time out waiting on init that never happens.
-        run: bun run vendor:xterm
-
-      - name: Build server-node bundle (loaded by browse cli imports)
-        run: bash browse/scripts/build-node-server.sh
-
-      # Narrowed gate build: the make-pdf e2e gates probe make-pdf/dist/pdf,
-      # browse/dist/browse, and the diagram-render bundle, then self-skip when
-      # absent — which made them silently skip on Linux for their whole life
-      # (this lane never built binaries). Full `bun run build` compiles five
-      # binaries and would add ~60-90s to the ONLY required check; the gates
-      # need exactly these three artifacts.
-      - name: Build gate binaries (make-pdf e2e gates)
-        run: bun run build:gates
 
       # Runner sizing: the suite runs one test at a time, so a shard needs RAM
       # and disk more than cores. Sample both while it runs and report the peak.
