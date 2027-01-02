@@ -48,13 +48,13 @@ Then copy rules 1, 4, 5 and 6 into `CREW.md` with the repository, the base branc
 
 3. **The daily limit comes first, and the number of workers follows from it.** What's left of today's money, divided by what a worker usually costs, is how many can run. Start every worker with the program below, never any other way.
 
-4. **Fix what hits a real user.** Before you open a bug, write down who hit it and what it cost them. If nobody did, note it in one line and move on. Upkeep work gets a number to reach and an end, or it isn't started.
+4. **Fix what hits a real user.** Before you open a bug, write down who hit it and what it cost them. Nobody? One line, and move on. Upkeep work gets a number to reach and an end, or it isn't started.
 
 5. **Review only what can't be undone:** data lost for good, private data or access given away, money spent, something sent or published, someone hurt. Name the harm, and have a model from another company read the change before it lands. Everything else gets tests and CI, and the pull request says how to undo it.
 
 6. **Long conversations don't wait.** Each time a thread wakes, it pays for its whole conversation again. So end the turn and let the result wake you; a timer is only the alarm for a message that never comes. New work starts in a fresh thread with a short brief: the goal, the files it owns, and what done means. Two changes to the same file go to one worker, or one after the other.
 
-7. **Rules fit on one page.** A new rule replaces an old one. Save shared rules at most once a day, because every thread reads them again after each save.
+7. **Rules fit on one page.** A new rule replaces an old one. Save shared rules at most once a day, because every thread rereads them after each save.
 
 8. **One coordinator, few managers.** One Captain per goal, and workers don't run workers. A worker writes to the Captain only with a decision it needs, a blocker or its result. The Captain brings the owner only what the owner alone can decide: what's on the table, your pick, what it costs and how to undo it. Ask early, in your message, and go on with everything the answer doesn't touch: a question box would hold all of it up. Never archive a thread that still has an open pull request.
 
