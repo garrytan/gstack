@@ -196,6 +196,44 @@ describe('import graph (static imports ∪ repo-path literals ∪ bin convention
     expect(testsFor(g, 'pkg.patched.Thing.run').tests).toEqual(['tests/test_patch.py']);
     expect(testsFor(g, 'pkg/__init__.py').tests).toEqual(['tests/test_adversarial.py', 'tests/test_escaped.py', 'tests/test_inline.py', 'tests/test_patch.py', 'tests/test_semicolon.py']);
   });
+
+  // Value: protects=a changed module in a src-layout Python project selects the tests that import or patch it; fails_when=it stops with
+  //   "has no test lane" (#6034), or a test of one service selects for another service's same-named package; why_new=dotted names resolved from
+  //   the repository root only; seam=fixture repo; no_claim=import roots configured under any other name (pythonpath, package_dir)
+  test('python: an import or a mock.patch target maps to a package under src/, at the root or in a subproject (#6034)', () => {
+    const repo = fixture();
+    commit(repo, {
+      'src/mypkg/__init__.py': '',
+      'src/mypkg/calc.py': 'from .ops import plus\n',
+      'src/mypkg/ops.py': 'def plus(a, b):\n    return a + b\n',
+      'src/mypkg/patched.py': 'def run():\n    return 1\n',
+      'src/mypkg/unused.py': 'U = 1\n',
+      'src/single.py': 'S = 1\n',
+      'tests/test_calc.py': 'from mypkg.calc import plus\nimport single\n',
+      'tests/test_patch.py': "from unittest.mock import patch\n\ndef test_run():\n    with patch('mypkg.patched.run'):\n        pass\n",
+      'backend/src/app/__init__.py': '',
+      'backend/src/app/main.py': 'B = 1\n',
+      'backend/tests/test_main.py': 'from app.main import B\n',
+      'worker/src/app/main.py': 'W = 1\n',
+      'worker/tests/test_main.py': 'from app.main import W\n',
+      'e2e/test_both.py': 'import app.main\n',
+      'app/main.py': 'ROOT = 1\n',
+      'worker/src/jobs/run.py': 'J = 1\n',
+      'e2e/test_jobs.py': 'from jobs import run\n',
+    });
+    const g = buildGraph(repo.work);
+    expect(testsFor(g, 'src/mypkg/calc.py').tests).toEqual(['tests/test_calc.py']);
+    expect(testsFor(g, 'src/mypkg/ops.py').tests).toEqual(['tests/test_calc.py']);
+    expect(testsFor(g, 'src/single.py').tests).toEqual(['tests/test_calc.py']);
+    expect(testsFor(g, 'src/mypkg/patched.py').tests).toEqual(['tests/test_patch.py']);
+    expect(testsFor(g, 'src/mypkg/__init__.py').tests).toEqual(['tests/test_calc.py', 'tests/test_patch.py']);
+    expect(testsFor(g, 'src/mypkg/unused.py').tests).toEqual([]);
+    expect(testsFor(g, 'backend/src/app/main.py').tests).toEqual(['backend/tests/test_main.py']);
+    expect(testsFor(g, 'backend/src/app/__init__.py').tests).toEqual(['backend/tests/test_main.py']);
+    expect(testsFor(g, 'worker/src/app/main.py').tests).toEqual(['worker/tests/test_main.py']);
+    expect(testsFor(g, 'app/main.py').tests).toContain('e2e/test_both.py');
+    expect(testsFor(g, 'worker/src/jobs/run.py').tests).toEqual(['e2e/test_jobs.py']);
+  });
 });
 
 describe('literals (pure)', () => {

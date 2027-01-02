@@ -498,6 +498,35 @@ describe('gstack-update-check', () => {
     expect(existsSync(join(stateDir, 'last-update-check'))).toBe(false);
   });
 
+  // Value: protects=someone who chose "Never ask again" still gets the newest version from /gstack-upgrade, and no reminder afterwards;
+  //   fails_when=--force prints nothing (#6026), or leaves a cache that a later session repeats; why_new=update_check: false ended the script
+  //   before it looked at --force; seam=the real script against VERSION files; no_claim=the upgrade itself
+  test('update_check: false: --force finds the new version, says when there is none, and skill starts stay silent', () => {
+    writeFileSync(join(gstackDir, 'VERSION'), '0.3.3\n');
+    writeFileSync(join(gstackDir, 'REMOTE_VERSION'), '0.4.0\n');
+    writeConfig('update_check: false\n');
+
+    expect(run({}, ['--force']).stdout).toBe('UPGRADE_AVAILABLE 0.3.3 0.4.0');
+    expect(existsSync(join(stateDir, 'last-update-check'))).toBe(false);
+    expect(run().stdout).toBe('');
+    expect(readFileSync(join(stateDir, 'config.yaml'), 'utf-8')).toBe('update_check: false\n');
+
+    writeFileSync(join(gstackDir, 'VERSION'), '0.4.0\n');
+    expect(run({}, ['--force']).stdout).toBe('UP_TO_DATE 0.4.0');
+
+    rmSync(join(gstackDir, 'REMOTE_VERSION'));
+    expect(run({}, ['--force']).stdout).toStartWith('CHECK_FAILED could not read the remote gstack version from ');
+    expect(existsSync(join(stateDir, 'last-update-check'))).toBe(false);
+  });
+
+  test('--force never ends in silence: a missing VERSION and lab mode say that nothing was checked', () => {
+    writeFileSync(join(gstackDir, 'REMOTE_VERSION'), '0.4.0\n');
+    expect(run({}, ['--force']).stdout).toStartWith('CHECK_FAILED could not read the installed version from ');
+    writeFileSync(join(gstackDir, 'VERSION'), '0.3.3\n');
+    expect(run({ GSTACK_LAB_ACTIVE: '1' }, ['--force']).stdout).toStartWith('CHECK_FAILED lab mode is on');
+    expect(run({ GSTACK_LAB_ACTIVE: '1' }).stdout).toBe('');
+  });
+
   test('missing config.yaml does not crash', () => {
     writeFileSync(join(gstackDir, 'VERSION'), '0.3.3\n');
     writeFileSync(join(gstackDir, 'REMOTE_VERSION'), '0.4.0\n');
@@ -537,7 +566,7 @@ describe('gstack-update-check', () => {
     // With --force: cache busted, re-fetches, now up to date
     const forced = run({}, ['--force']);
     expect(forced.exitCode).toBe(0);
-    expect(forced.stdout).toBe('');
+    expect(forced.stdout).toBe('UP_TO_DATE 0.3.3');
     const cache = readFileSync(join(stateDir, 'last-update-check'), 'utf-8');
     expect(cache).toContain('UP_TO_DATE');
   });

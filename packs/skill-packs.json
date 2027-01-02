@@ -35,6 +35,7 @@
       "description": "iOS QA, fixes, Apple HIG design audits, and DebugBridge maintenance.",
       "skills": [
         "ios-clean",
+        "ios-design-guidelines",
         "ios-design-review",
         "ios-fix",
         "ios-qa",

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "note": "R56 evidence ledger (ETHOS.md: 9. Earn Its Place). One row per inventory key (docs/inventory.md lists them); bin/gstack-inventory --check validates it and test/inventory.test.ts runs that check. Statuses and their required fields: helps, no-effect, hurts need sources, models (frontier per R54), prompt: preset, scope and masked: true, and no-effect and hurts also r48 {verdict, ref}; caveats lists a verdict's limits, shown beside its status; untested needs plan (a reference, or none only when grandfathered), and a new part also reason, owner and measure_by; safety needs reason. prior lists earlier results that do not count yet, with why. Seeded 2026-11-02 from GEVA-2's table (org-gstack-gbrain/research/gstack-part-evidence.json, gstack dac71371a); every row present at that base is grandfathered.",
+  "note": "R56 evidence ledger (ETHOS.md: 9. Earn Its Place). One row per inventory key (docs/inventory.md lists them); bin/gstack-inventory --check validates it and test/inventory.test.ts runs that check. Statuses and their required fields: helps, mixed (better on one measure, worse on another), no-effect, hurts need sources, models (frontier per R54), prompt: preset, scope and masked: true, and no-effect and hurts also r48 {verdict, ref}; caveats lists a verdict's limits, shown beside its status; untested needs plan (a reference, or none only when grandfathered), and a new part also reason, owner and measure_by; safety needs reason. prior lists earlier results that do not count yet, with why. Seeded 2026-11-02 from GEVA-2's table (org-gstack-gbrain/research/gstack-part-evidence.json, gstack dac71371a); every row present at that base is grandfathered.",
   "seed_source": "org-gstack-gbrain/research/gstack-part-evidence.json (GEVA-156 for GST-915, 2026-11-02, gstack-evals main 409ff47)",
   "parts": {
     "autoplan": {
@@ -209,6 +209,13 @@
       "plan": "none",
       "seed": "GEVA-2, 2026-11-02: ios-clean: untested (never measured)"
     },
+    "ios-design-guidelines": {
+      "status": "untested",
+      "plan": "docs/evals/ios-design-guidelines-prereg.md",
+      "reason": "new opt-in ios pack skill for designing iOS screens before and while building, from Apple guidance and observed app patterns; complements ios-design-review, which audits a finished app on a device",
+      "owner": "garrytan/gstack maintainers",
+      "measure_by": "2027-01-31"
+    },
     "ios-design-review": {
       "status": "untested",
       "grandfathered": true,
@@ -234,9 +241,24 @@
       "seed": "GEVA-2, 2026-11-02: ios-sync: untested (never measured)"
     },
     "land-and-deploy": {
-      "status": "untested",
+      "status": "helps",
       "grandfathered": true,
-      "plan": "GEVA-2 registry row R56-8 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
+      "sources": [
+        "wiki/board/2026-12-31-geva-1040-land-and-deploy-result (gstack-evals)"
+      ],
+      "models": [
+        "claude-opus-5-6"
+      ],
+      "prompt": "preset",
+      "scope": "Nine small made-up releases built to go wrong, three tries each, page against plain Opus 5.6 in Claude Code: 23 of 27 good endings against 9. The page averaged $0.75 and 25 minutes a session, plain $0.35 and 10 minutes.",
+      "masked": true,
+      "caveats": [
+        "Only for releases that go wrong; nothing is known about releases where nothing does.",
+        "Only for the page at gstack 9b779b2b.",
+        "It can't be told from two plain sentences, which got 21 of 27.",
+        "The plain sessions are saved ones from two days earlier, from a round that had stopped halfway."
+      ],
+      "note": "masked: each plain session ran in its own container from an image without gstack, with no folder of the host mounted and no internet.",
       "seed": "GEVA-2, 2026-11-02: land-and-deploy: untested (never measured)"
     },
     "complexity-killer": {
@@ -333,27 +355,22 @@
       "seed": "GEVA-2, 2026-11-02: pair-agent: untested (never measured)"
     },
     "plan-ceo-review": {
-      "status": "no-effect",
+      "status": "mixed",
       "grandfathered": true,
       "sources": [
-        "gstack-evals #273 (b64c5709) wiki/board/2026-11-08-geva-402-ceo-stage-2-results"
+        "wiki/board/2026-12-30-geva-1035-plan-ceo-review-second-proof-result (gstack-evals)"
       ],
       "models": [
-        "claude-opus-5-5",
-        "gpt-6.1-sol",
-        "particle-1"
+        "claude-opus-5-6"
       ],
       "prompt": "preset",
-      "scope": "CEO plan review counted head-to-head (stage 2, 84 real plans): Opus 5.5 standalone +0.0pp [-7.3, +7.2] (34.3% vs 34.3%), enforced +0.0pp [-6.0, +6.0] (34.1% vs 34.1%, MDD 9pp); GPT-6.1 Sol standalone +0.0pp [-6.0, +6.0] (15.5% vs 15.5%), enforced +3.6pp [-1.2, +8.3] (19.0% vs 15.5%, MDD 13pp); no gain distinguished under Holm",
+      "scope": "Plans for real changes, page against plain Opus 5.6, one try each: right on 17 of 40 changes that were later taken back, plain on 6; right on 4 of 8 healthy changes, plain on 6. By the rule fixed beforehand that is no win. A plan costs about $0.34 more.",
       "masked": true,
-      "r48": {
-        "verdict": "FIX-METHOD",
-        "ref": "gstack-evals #273, wiki/board/2026-11-08-geva-402-ceo-stage-2-results (registry narrowed to FIX-METHOD on task fit)"
-      },
       "caveats": [
-        "Checked against model labels only (not human labels).",
-        "Upper confidence bounds allow up to +7.2pp (Opus) and +6.0pp (Sol); particle-1 standalone unadjusted 95% CI [-17.9, -1.2] (Holm p=0.114, not distinguished under preregistered Holm test)."
+        "Eight healthy changes are few.",
+        "By a second judge from another company the page is right on 7 of 8 healthy changes, plain on 8."
       ],
+      "note": "An older version made no clear difference on Opus 5.5 and GPT-6.1 Sol (gstack-evals #273, wiki/board/2026-11-08-geva-402-ceo-stage-2-results, 84 real plans).",
       "prior": [
         {
           "ref": "CEO panel v2 admission (GEVA-142), wiki/board/2026-11-02-geva-142-ceo-panel-v2-admission-results (open PR #131)",
