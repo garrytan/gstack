@@ -1,11 +1,13 @@
 /**
  * E2E harness audit — every skill with `interactive: true` in its frontmatter
  * must have at least one test file that drives a real interactive session.
- * Two valid coverage paths:
+ * Three valid coverage paths:
  *   1. `canUseTool` via the agent-sdk-runner (legacy SDK-based path)
  *   2. `runPlanSkillObservation` via the claude-pty-runner (real-PTY path
  *      added when the SDK harness was found unable to observe plan mode's
  *      native confirmation UI — see test/helpers/claude-pty-runner.ts)
+ *   3. `auq-sdk-capture`, which records the skill's real AskUserQuestion call;
+ *      such a file covers every skill it names, so its file name need not
  *
  * Runs as a free unit test (no API calls). Pure filesystem scan.
  */
@@ -76,6 +78,7 @@ function hasCanUseToolCoverage(testFile: string): boolean {
   if (content.includes('runPlanModeSkillTest')) return true;
   if (content.includes('runPlanSkillObservation')) return true;
   if (content.includes('runPlanSkillCounting')) return true;
+  if (content.includes("from './helpers/auq-sdk-capture'")) return true;
   return false;
 }
 
@@ -97,6 +100,8 @@ describe('E2E harness audit — interactive skills must have canUseTool coverage
       // name (plan-ceo-review) or a subset token.
       const hasDedicatedTest = filesWithCoverage.some((f) => {
         const base = path.basename(f, '.test.ts');
+        const source = fs.readFileSync(f, 'utf-8');
+        if (source.includes("from './helpers/auq-sdk-capture'") && source.includes(`'${skill}'`)) return true;
         return base.includes(skill) || base.includes(skill.replace(/-review$/, ''));
       });
       expect(hasDedicatedTest, `skill "${skill}" has interactive:true but no canUseTool-based E2E test`).toBe(true);

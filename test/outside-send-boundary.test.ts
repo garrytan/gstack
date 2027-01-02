@@ -59,7 +59,7 @@ describe('generated skills start outside CLIs only through the consent-enforcing
       expect(files.length).toBeGreaterThan(20);
       const bad = files.flatMap(f => directLaunches(fs.readFileSync(f, 'utf8')).map(l => `${path.relative(TMP, f)}: ${l}`));
       expect(bad).toEqual([]);
-      const wrapped = files.filter(f => /run-with-timeout (?:--user-invoked )?(?:--effort \w+ (?:--request-effort '[^']*' )?)?\d+ codex|gstack-claude-code/.test(fs.readFileSync(f, 'utf8')));
+      const wrapped = files.filter(f => /run-with-timeout (?:--user-invoked )?(?:--effort \w+ (?:--request-effort '[^']*' )?)?\d+ codex|gstack-claude-code|gstack-outside-voice run/.test(fs.readFileSync(f, 'utf8')));
       expect(wrapped.length).toBeGreaterThan(4);
     });
   }

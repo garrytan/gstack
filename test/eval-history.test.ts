@@ -213,7 +213,7 @@ describe('eval:pass-rates CLI contract', () => {
     withFakeGh((env, called, dir) => {
       const drift = (id: string) => Array.from({ length: 12 }, (_, i) => rec({ case: id, kind: 'behavior', tier: 'periodic', panel: { n: 3, k: 2 },
         trial: (i % 3) + 1, run_id: String(Math.floor(i / 3)), outcome: i < 11 ? 'passed' : 'failed', ...(i < 11 ? {} : { failure_class: 'assertion' as const }) }));
-      const slow = [1, 2, 3].map(run => rec({ case: 'plan-mode-no-op', run_id: String(run), sessions: [session(run === 1 ? 88_000 : 50_000)] }));
+      const slow = [1, 2, 3].map(run => rec({ case: 'office-hours-auto-mode', run_id: String(run), sessions: [session(run === 1 ? 88_000 : 50_000)] }));
       fs.writeFileSync(path.join(dir, 'trial-outcomes.jsonl'), formatTrialOutcomes([...drift('plan-ceo-review-format-mode'), ...drift('plan-review-prosons-neutral-neg'), ...slow]));
       const json = cli(['--dir', dir, '--json', '--case', 'plan-review-prosons-neutral-neg'], env);
       expect(json.status, json.stderr).toBe(0);
@@ -221,12 +221,12 @@ describe('eval:pass-rates CLI contract', () => {
       expect(parsed.scope).toBe(`local dirs ${dir}`);
       expect(parsed.cases.map((c: any) => c.case)).toEqual(['plan-review-prosons-neutral-neg']);
       expect(parsed.alarms.map((a: any) => a.case)).toEqual(['plan-review-prosons-neutral-neg']);
-      const gate = cli(['--dir', dir, '--gate', '--case', 'plan-mode-no-op'], env);
+      const gate = cli(['--dir', dir, '--gate', '--case', 'office-hours-auto-mode'], env);
       expect(gate.status).toBe(1);
       expect(gate.stdout).toContain(`scope: local dirs ${dir}`);
-      expect(gate.stdout).toContain('[headroom] plan-mode-no-op session pty:x#1: max 88s of 100s (88%)');
+      expect(gate.stdout).toContain('[headroom] office-hours-auto-mode session pty:x#1: max 88s of 100s (88%)');
       expect(gate.stdout).not.toContain('[drift]');
-      const plain = cli(['--dir', dir, '--case', 'plan-mode-no-op'], env);
+      const plain = cli(['--dir', dir, '--case', 'office-hours-auto-mode'], env);
       expect(plain.status).toBe(0);
       expect(plain.stdout).not.toContain('[headroom]');
       expect(cli(['--dir', dir, '--headroom'], env).stdout).toContain('over          88% 88s/100s');

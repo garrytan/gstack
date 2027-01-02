@@ -2,7 +2,7 @@
 name: plan-design-review
 preamble-tier: 2
 version: 3.0.0
-description: "Makes the screens in a plan work for the people who use them: what they see first, real content, little room, things that change while they look. (gstack)"
+description: "Fixes a plan's screens for the people who'll use them. Use for: design plan review, review ux plan. (gstack)"
 allowed-tools:
   - Read
   - Write

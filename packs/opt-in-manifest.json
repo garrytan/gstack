@@ -425,7 +425,7 @@
       "name": "plan-design-review",
       "dir": "plan-design-review",
       "pack": "design",
-      "description": "Makes the screens in a plan work for the people who use them: what they see first, real content, little room, things that change while they look. (gstack)",
+      "description": "Fixes a plan's screens for the people who'll use them. Use for: design plan review, review ux plan. (gstack)",
       "path": "plan-design-review/SKILL.md",
       "template_path": "plan-design-review/SKILL.md.tmpl"
     },
