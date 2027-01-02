@@ -35,7 +35,7 @@ export const SETUP_STEPS: Record<string, string[]> = {
   'build-node-server': ['bash', 'browse/scripts/build-node-server.sh'],
   'build:gates': ['bun', 'run', 'build:gates'],
 };
-const SIDE_BY_SIDE = 6;
+const SIDE_BY_SIDE = 4;
 /** Tracing makes a test two to four times as slow. */
 const SLOWER = 4;
 const FILE_LIMIT_MS = 20 * 60_000;
@@ -97,12 +97,14 @@ async function trace(part: number, parts: number, out: string): Promise<void> {
   const setup = new Set(Object.values(traces.steps).flatMap(step => step.made));
   const ignored = new Set([...ignoredFiles()].filter(file => !setup.has(file)));
   const queue = [...mine].sort((a, b) => (durations[b] ?? Infinity) - (durations[a] ?? Infinity) || (a < b ? -1 : 1));
-  const next = async (): Promise<void> => {
+  const again: string[] = [];
+  const next = async (retry: string[] | null): Promise<void> => {
     for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
+      const said: string[] = [];
       const at = path.join(dir, `${file.replaceAll('/', '__')}.json`);
       const startedAt = Date.now();
       const outcome = await runFreeShard([file], 1, 1, {
-        quiet: true, log: () => {}, wallTimeoutMs: FILE_LIMIT_MS, rootDir: ROOT,
+        quiet: true, log: line => said.push(line), wallTimeoutMs: FILE_LIMIT_MS, rootDir: ROOT,
         commandFor: one => traceCommand(at, [process.execPath, ...buildShardArgs(one, { rootDir: ROOT }).map(arg => (arg === `--timeout=${FREE_TEST_TIMEOUT_MS}` ? `--timeout=${SLOWER * FREE_TEST_TIMEOUT_MS}` : arg))]),
       });
       const touched = outcome.status === 'timed-out' ? null : await touchedIn(at);
@@ -112,10 +114,14 @@ async function trace(part: number, parts: number, out: string): Promise<void> {
         ...(passed ? {} : { always: touched ? `it ${outcome.status === 'passed' ? 'left no trace' : 'failed while traced'}` : 'its trace did not finish' }),
       };
       fs.rmSync(at, { force: true });
-      console.log(`${passed ? 'traced' : 'FAILED'} ${Math.round((Date.now() - startedAt) / 1000)} s ${file}${passed ? '' : `: ${traces.tests[file]!.always}`}`);
+      console.log(`${passed ? 'traced' : 'FAILED'} ${Math.round((Date.now() - startedAt) / 1000)} s ${file}${passed ? '' : `: ${traces.tests[file]!.always}\n${said.slice(-30).join('\n')}`}`);
+      if (!passed) retry?.push(file);
     }
   };
-  await Promise.all(Array.from({ length: SIDE_BY_SIDE }, next));
+  await Promise.all(Array.from({ length: SIDE_BY_SIDE }, () => next(again)));
+  // A test with its own time limit may only have been too slow beside others.
+  queue.push(...again);
+  await next(null);
   fs.writeFileSync(out, JSON.stringify(traces));
   fs.rmSync(dir, { recursive: true, force: true });
 }
