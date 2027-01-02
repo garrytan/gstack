@@ -217,6 +217,7 @@ describe('free-tests.yml wiring', () => {
     const go = (over: { event?: string; scope?: string; said?: string[]; macos?: string; typecheck?: string } = {}) => watchVerdict([
       { name: 'docs-scope', status: 'completed', conclusion: over.scope ?? 'success', steps: steps(over.said ?? [NO_MACOS_STEP]) },
       { name: 'free-plan', status: 'completed', conclusion: 'success', steps: steps(LAST_STEPS['free-plan']) },
+      { name: 'later-shards', status: 'completed', conclusion: 'success', steps: steps(LAST_STEPS['later-shards']) },
       { name: 'free-suite (1)', status: 'completed', conclusion: 'success', steps: steps(LAST_STEPS['free-suite']) },
       { name: 'typecheck', status: 'completed', conclusion: over.typecheck ?? 'success', steps: steps(LAST_STEPS.typecheck) },
       { name: 'minimum-bun', status: 'completed', conclusion: 'success', steps: steps(LAST_STEPS['minimum-bun']) },

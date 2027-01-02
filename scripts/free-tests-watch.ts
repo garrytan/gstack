@@ -25,6 +25,7 @@ export type WatchVerdict =
 /** The steps after which a required job has nothing left that can fail it. */
 export const LAST_STEPS = {
   'free-plan': ['Seed growth ratchet (60 s ceiling, shrink-only allowlist)', 'Upload the plan'],
+  'later-shards': ['List the shards that start later'],
   'free-suite': ['Run free suite', 'Upload strict shard result'],
   typecheck: ['Typecheck product code (zero errors)', 'Test-code type-debt ratchet'],
   'minimum-bun': ['Run the launch and hook tests on the minimum Bun'],
@@ -36,7 +37,7 @@ const MACOS_JOBS = ['macos-named-regressions (1)', 'macos-named-regressions (2)'
 export const DOCS_ONLY_STEP = 'Only human docs changed';
 export const NO_MACOS_STEP = 'No changed path reaches the macOS regressions';
 /** Jobs whose end says nothing about whether a missing job can still appear. */
-const BESIDE = ['free-tests', 'free-test-shadow'];
+const BESIDE = ['free-tests'];
 
 type JobState = 'passed' | 'waiting' | 'missing' | 'skipped' | { failed: string };
 
@@ -65,6 +66,7 @@ export function watchVerdict(jobs: WatchJob[], o: { shards: number[]; pullReques
     ? [['docs-lane', LAST_STEPS['docs-lane']]]
     : [
       ['free-plan', LAST_STEPS['free-plan']],
+      ['later-shards', LAST_STEPS['later-shards']],
       ...o.shards.map(n => [`free-suite (${n})`, LAST_STEPS['free-suite']] as [string, readonly string[]]),
       ['typecheck', LAST_STEPS.typecheck],
       ['minimum-bun', LAST_STEPS['minimum-bun']],

@@ -6,7 +6,9 @@
  * untracked-but-not-ignored files, so uncommitted changes are under test) plus
  * a clean HOME. node_modules is never source, including a worktree's
  * node_modules symlink to its main checkout, which git lists as untracked
- * because .gitignore's `node_modules/` matches only directories. Binaries are stubbed and `bun run build` is refused, so setup
+ * because .gitignore's `node_modules/` matches only directories. Tests and pages
+ * that only people read stay out (NOT_INSTALLED), so a change to one of them
+ * can't reach an install test. Binaries are stubbed and `bun run build` is refused, so setup
  * runs its real registration path without compiling (GSTACK_SKIP_PLAYWRIGHT,
  * GSTACK_SKIP_FONTS). Every write the test makes
  * goes through `put` or the `fixture*Sync` wrappers, which refuse paths
@@ -25,9 +27,11 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export const ROOT = resolve(import.meta.dir, '../..');
-const listed = spawnSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { cwd: ROOT, encoding: 'utf8', timeout: 10_000 });
+const NOT_INSTALLED = ['.github', 'browse/test', 'changelog.d', 'crew/test', 'design/test', 'docs', 'ios-qa/daemon/test', 'make-pdf/test', 'scripts/harness-pins', 'test',
+  'ARCHITECTURE.md', 'CONTRIBUTING.md', 'README.md', 'TODOS.md'];
+const listed = spawnSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...NOT_INSTALLED.map(rel => `:(exclude)${rel}`)], { cwd: ROOT, encoding: 'utf8', timeout: 10_000 });
 if (listed.status !== 0) throw new Error(listed.stderr);
-const SOURCE_FILES = listed.stdout.split('\0').filter(rel => rel && !/^(?:test|docs|browse\/test|\.github|node_modules)(?:\/|$)/.test(rel) && existsSync(join(ROOT, rel)));
+const SOURCE_FILES = listed.stdout.split('\0').filter(rel => rel && !/^node_modules(?:\/|$)/.test(rel) && existsSync(join(ROOT, rel)));
 const STUB_BINARIES = ['browse/dist/browse', 'design/dist/design', 'make-pdf/dist/pdf', 'browse/dist/.build-complete'];
 const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 const POSIX = process.platform !== 'win32';

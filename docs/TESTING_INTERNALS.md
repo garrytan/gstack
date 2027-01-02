@@ -172,11 +172,13 @@ fallback; unknown files get 99th-percentile pessimism, and both full-suite and
 the long pole. Packed
 shards get duration-aware walls (`max(base, predicted × 3, files × 5s)`). The
 legacy `--shards N --shard i` path keeps stable hash indices. Required CI uses
-one duration-packed `--ci-plan`, 32 ordinary `--ci-run` shards plus a separate
-exclusive-fixture shard, and a `--ci-verify` aggregate. CI shards still run on
-independent machines without ordering unrelated jobs. Three workflow-level
-constants in `free-tests.yml` set that size for trusted runs: `FREE_SUITE_RUNNER`
-(`ubicloud-standard-4`), `FREE_SUITE_SHARDS` (`'32'`) and `FREE_SUITE_JOBS`
+one duration-packed `--ci-plan`, 26 `--ci-run` shards that start with the run, up
+to 36 more when the plan needs them, and a `--ci-verify` aggregate. A pull request
+runs the files [its change can affect](#free-reads). CI shards still run on
+independent machines without ordering unrelated jobs, and a file that must not
+run beside others goes last in its shard. Four workflow-level constants in `free-tests.yml` set that size for trusted runs: `FREE_SUITE_RUNNER`
+(`ubicloud-standard-4`), `FREE_SUITE_SHARDS` (`'26'`), `FREE_SUITE_LATER_SHARDS`
+(`'36'`, the most that `later-shards` may add) and `FREE_SUITE_JOBS`
 (`'8'`, the [sub-shards](#sub-shards-inside-one-ci-job) each shard runs side by
 side). `scripts/ci-free-plan.sh` turns them into the plan on every machine that
 needs it, at `FREE_SUITE_FORK_SHARDS` and `FREE_SUITE_FORK_JOBS` (20 at k = 4)
@@ -198,8 +200,8 @@ staying inside the 20-job public concurrency cap at zero per-PR runner spend.
 When burst PR concurrency saturated that 20-job GitHub cap, only the heavy Linux
 `free-suite` shards returned to `ubicloud-standard-8` at 10 shards and k = 4
 for trusted same-repository pull requests and `main` pushes. The lightweight jobs
-(`reuse`, `docs-scope`, `docs-lane`, `sizing`, `free-plan`, `typecheck`, `minimum-bun`,
-`free-test-shadow`, `free-tests`) and the other Ubuntu checks on a pull request followed onto small
+(`reuse`, `docs-scope`, `docs-lane`, `sizing`, `free-plan`, `later-shards`, `typecheck`, `minimum-bun`,
+`free-tests`) and the other Ubuntu checks on a pull request followed onto small
 Ubicloud runners under the same condition (`test/pr-check-runners.test.ts`), so
 they no longer wait for GitHub's shared machines. In January 2027 the suite went
 to 32 shards at k = 8, because pull requests
@@ -209,7 +211,8 @@ packages in `main`'s cache, where every pull request can read them. The shards
 then moved to `ubicloud-standard-4`: on 8 processors they were about half idle,
 and one push asked for 290 of the processors all our repositories share. On 4
 they are 73 to 98% busy, a push asks for about 160, and the slowest shard's tests
-take about a quarter longer. Every
+take about a quarter longer. Since pull requests leave out what they can't affect,
+26 shards start with the run. Every
 `runs-on` expression forces unmodified untrusted or fork pull requests
 (where `head.repo.full_name != github.repository`, empty/deleted fork, or
 unknown event) onto free `ubuntu-24.04` (adversarial workflow edits remain
@@ -227,7 +230,9 @@ another job ended costs 15 to 25 seconds of queue and start, and Free Tests had
 two such rounds before the shards' result and one after it. So the shard list is
 fixed in `free-suite`'s matrix (a test compares it with the plan), each shard
 works out the same plan from the same commit, and `--ci-verify` refuses a result
-made under another plan. The required `free-tests` job starts with the others and
+made under another plan. Only when the plan holds more than those shards can do in
+about 50 seconds, `free-suite-later` starts the rest once `later-shards` has read
+it; they begin later and get half as much. The required `free-tests` job starts with the others and
 reads GitHub's list of the run's jobs every 3 seconds
 (`scripts/free-tests-watch.ts`). A job counts as passed once its last test step
 has, the first failure turns the check red, and a planned shard or required job
@@ -1695,6 +1700,34 @@ before-fix failure rate p, a fix needs at least 3/p clean completed reruns of
 the same command, so zero failures would have under a 5% chance if nothing had
 changed. Cut or unstarted reruns are incomplete, not passes.
 
+### Free reads
+
+**A pull request runs the free tests its change can affect.** A test file is left
+out only when it passed on an earlier commit of `main` and nothing it read there
+is different in the pull request.
+
+- **What a test read** is recorded, not guessed. After each push to `main`,
+  `.github/workflows/free-reads.yml` runs the test files over 2 seconds that this
+  push could have changed once more under `strace`
+  (`scripts/free-reads.ts`, `scripts/lib/strace-reads.ts`). The record holds every
+  path of the checkout a test or any of its child processes named, found or not,
+  every folder it listed, and the sources of each generated file it read. Each
+  record is a ref, `refs/gstack/free-reads/<unix seconds>-<commit>`, kept 7 days.
+- **What runs anyway** (`scripts/lib/free-reads.ts`): a file without a record, one
+  that reads git's history, one that failed while traced, and every file under 2
+  seconds. The whole suite runs when a package, the preloaded test setup or the
+  way tests are run changed, on `main`, on a `release/` branch, for a fork and on
+  a manual start.
+- **The same on every machine:** each one takes the newest record that was a minute
+  old when the pull request was pushed. If GitHub can't be read, the plan fails.
+- **Where to look:** the summary of the `free-plan` job says for each file that ran
+  which change made it run, and lists the ones left out. `tree.json` names them
+  under `passed_before`.
+- **The check on it:** the whole suite runs on `main` once a day. When a complete
+  run on `main` fails, every pull request runs everything until one passes again
+  (`verdict`; a ref `…-paused-<run id>`, then `…-resumed-<run id>`). To switch the
+  selection off, set `FREE_SUITE_LEAVE_OUT` to `false` in `free-tests.yml`.
+
 ### Free suite duration seed
 
 `scripts/free-test-durations.json` drives shard packing; files missing from it
@@ -1797,8 +1830,8 @@ per-shard k (below); a shard with no planned k runs one child (`k = 1`).
 
 - Workflows set k in the plan, per shard: `--ci-plan <plan> --shards N
   --shard-jobs k` stores `jobs = min(k, the shard's files that may run in
-  parallel)` on each shard, and only when that is above 1. The exclusive
-  host-state shard holds only `TREE_MUTATING` files, so it stays one child, and
+  parallel)` on each shard, and only when that is above 1. A `TREE_MUTATING`
+  file then goes last in an ordinary shard, after its sub-shards have ended, and
   a plan made at k = 1 is byte-identical to one made without `--shard-jobs`.
   `--ci-run` runs the shard at the plan's k, and `--ci-verify` rejects any
   shard result that ran at a different k. `free-tests.yml` reads k from

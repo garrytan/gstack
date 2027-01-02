@@ -64,6 +64,10 @@
     { "file": "scripts/eval-bg.ts", "movedFrom": "(new: eval:bg dispatch/local backend, W5d)" },
     { "file": "test/helpers/module-size.ts", "movedFrom": "(new: ratchet (c) counter)" },
     { "file": "scripts/lib/free-home-guard.ts", "movedFrom": "(new: free-lane home-write tripwire, kept out of scripts/test-free-shards.ts)" },
+    { "file": "scripts/lib/free-ci-plan.ts", "movedFrom": "scripts/test-free-shards.ts" },
+    { "file": "scripts/lib/free-reads.ts", "movedFrom": "(new: which test files a change can't affect)" },
+    { "file": "scripts/lib/strace-reads.ts", "movedFrom": "(new: the paths a traced test touched)" },
+    { "file": "scripts/free-reads.ts", "movedFrom": "(new: records what each test file reads)" },
     { "file": "scripts/lib/shard-jobs.ts", "movedFrom": "(new: --ci-run --jobs sub-shards and per-file JUnit counts, kept out of scripts/test-free-shards.ts and scripts/lib/shard-engine.ts, GSTA-203)" },
     { "file": "browse/src/routes/activity.ts", "movedFrom": "browse/src/server.ts" },
     { "file": "browse/src/routes/commands.ts", "movedFrom": "browse/src/server.ts" },
@@ -327,7 +331,7 @@
     { "file": "scripts/lib/free-parts.ts", "movedFrom": "(new: long test files divided into parts for the CI free suite)" }
   ],
   "residualFiles": [
-    { "file": "scripts/test-free-shards.ts", "maxLines": 2361, "reason": "free lane policy after the shard engine took spawn, sandbox, logs, seeds and flags" },
+    { "file": "scripts/test-free-shards.ts", "maxLines": 2288, "reason": "free lane policy after the shard engine took spawn, sandbox, logs, seeds and flags" },
     { "file": "scripts/test-paid-shards.ts", "maxLines": 1921, "reason": "paid lane policy after the shard engine took sandbox, logs, seeds, verdicts and flags" },
     { "file": "browse/src/server.ts", "maxLines": 2224, "reason": "server lifecycle, tunnel filter and fetch entry after the route table took dispatch, auth and handlers" },
     { "file": "test/helpers/claude-pty-runner.ts", "maxLines": 30, "reason": "re-export barrel for the 117 importers after the split into test/helpers/pty/*" }

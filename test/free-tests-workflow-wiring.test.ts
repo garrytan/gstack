@@ -71,7 +71,7 @@ describe('free-tests workflow wiring', () => {
     const workflow = Bun.YAML.parse(source) as any;
     const suite = workflow.jobs['free-suite'];
     const aggregate = workflow.jobs['free-tests'];
-    for (const name of ['free-plan', 'free-suite', 'free-tests']) {
+    for (const name of ['free-plan', 'later-shards', 'free-suite', 'free-tests']) {
       expect([name, workflow.jobs[name].steps.filter((step: any) => step.run?.includes('bash scripts/ci-free-plan.sh "$RUNNER_TEMP/free-plan.json"')).length]).toEqual([name, 1]);
     }
     expect(suite.strategy['fail-fast']).toBe(false);
@@ -95,8 +95,13 @@ describe('free-tests workflow wiring', () => {
     const { env, jobs } = Bun.YAML.parse(source) as any;
     const expression = jobs['free-suite'].strategy.matrix.shard as string;
     const lists = [...expression.matchAll(/'(\[[\d,]+\])'/g)].map(match => JSON.parse(match[1]!) as number[]);
-    const planned = (shards: string, k: string) => createFreeCiPlan(collectFreeTestFiles(), Number(shards), loadFreeTestDurations() ?? {}, 'wiring', Number(k), Number(env.FREE_SUITE_SETUP_SECONDS)).shards.map(shard => shard.shard);
-    expect(lists).toEqual([planned(env.FREE_SUITE_SHARDS, env.FREE_SUITE_JOBS), planned(env.FREE_SUITE_FORK_SHARDS, env.FREE_SUITE_FORK_JOBS)]);
+    const planned = (shards: string, k: string, later: string) => createFreeCiPlan(collectFreeTestFiles(), Number(shards), loadFreeTestDurations() ?? {}, 'wiring', Number(k), Number(env.FREE_SUITE_SETUP_SECONDS), true, { shards: Number(later) }).shards.map(shard => shard.shard);
+    const whole = planned(env.FREE_SUITE_SHARDS, env.FREE_SUITE_JOBS, env.FREE_SUITE_LATER_SHARDS);
+    expect(lists).toEqual([whole.slice(0, Number(env.FREE_SUITE_SHARDS)), planned(env.FREE_SUITE_FORK_SHARDS, env.FREE_SUITE_FORK_JOBS, '0')]);
+    // The others come from later-shards, run the same steps under the same names, and are never more than GitHub runs for one job.
+    expect(whole.length).toBeGreaterThan(Number(env.FREE_SUITE_SHARDS));
+    const later = jobs['free-suite-later'];
+    expect([later.name, later.steps, later.strategy]).toEqual([jobs['free-suite'].name, jobs['free-suite'].steps, { 'fail-fast': false, matrix: { shard: '${{ fromJSON(needs.later-shards.outputs.shards) }}' } }]);
     const trusted = trustedRunner().slice(4).split(" && 'ubicloud")[0];
     expect(expression).toBe(`\${{ fromJSON(needs.sizing.outputs.shards || ${trusted} && '${JSON.stringify(lists[0])}' || '${JSON.stringify(lists[1])}') }}`);
     expect(env.FREE_SUITE_FORK).toBe(`\${{ !${trusted} }}`);
@@ -172,7 +177,7 @@ describe('free-tests workflow wiring', () => {
   test('every Linux Playwright install has a version-keyed browser cache, 5-minute attempts and one retry of the install alone (run 39641712129)', () => {
     const jobs = (Bun.YAML.parse(source) as any).jobs;
     const installing = Object.keys(jobs).filter(name => jobs[name].steps.some((step: any) => step.run?.includes('playwright install --with-deps')));
-    expect(installing.sort()).toEqual(['free-suite']);
+    expect(installing.sort()).toEqual(['free-suite', 'free-suite-later']);
     for (const name of installing) {
       const steps = jobs[name].steps;
       const version = steps.findIndex((step: any) => step.id === 'playwright');
@@ -235,6 +240,8 @@ describe('free-tests workflow wiring', () => {
       expect(steps[offline].if, name).toBe("steps.apt_cache.outputs.cache-hit == 'true'");
       expect(steps[offline].run.trim().split('\n'), name).toEqual([
         'GSTACK_APT_LOCK_FILES=/var/lib/dpkg/lock-frontend:/var/lib/dpkg/lock bash scripts/ci-apt-lock.sh wait',
+        'sudo cp -a /var/lib/dpkg /dev/shm/dpkg',
+        'sudo mount --bind /dev/shm/dpkg /var/lib/dpkg',
         'sudo dpkg -i --auto-deconfigure --force-unsafe-io "$HOME"/.cache/gstack-apt-debs/*.deb',
       ]);
       expect(steps[xvfb].env, name).toEqual({ SYSTEM_PACKAGES: '${{ steps.apt_offline.outcome }}' });
@@ -589,14 +596,14 @@ describe('free-tests workflow wiring', () => {
   test.skipIf(!Bun.which('bash'))('trusted shards run on ubicloud-standard-4 and every other one on ubuntu-24.04, and the plan script takes the matching size, checks overrides and keeps GITHUB_OUTPUT from the planner', () => {
     const workflow = Bun.YAML.parse(source) as any;
     const { env, jobs } = workflow;
-    expect(env).toMatchObject({ FREE_SUITE_RUNNER: 'ubicloud-standard-4', FREE_SUITE_SHARDS: '32', FREE_SUITE_JOBS: '8', FREE_SUITE_FORK_SHARDS: '20', FREE_SUITE_FORK_JOBS: '4',
+    expect(env).toMatchObject({ FREE_SUITE_RUNNER: 'ubicloud-standard-4', FREE_SUITE_SHARDS: '26', FREE_SUITE_LATER_SHARDS: '36', FREE_SUITE_JOBS: '8', FREE_SUITE_FORK_SHARDS: '20', FREE_SUITE_FORK_JOBS: '4',
       FREE_SUITE_SHARDS_OVERRIDE: '${{ inputs.free_shards }}', FREE_SUITE_JOBS_OVERRIDE: '${{ inputs.free_jobs }}' });
     expect(workflow.on.workflow_dispatch.inputs.free_runner).toMatchObject({ type: 'string', default: '' });
-    const small = ['reuse', 'docs-scope', 'docs-lane', 'sizing', 'free-plan', 'typecheck', 'minimum-bun', 'free-test-shadow', 'free-tests'];
-    expect(Object.keys(jobs).sort()).toEqual([...small, 'free-suite', 'macos-named-regressions'].sort());
+    const small = ['reuse', 'docs-scope', 'docs-lane', 'sizing', 'free-plan', 'later-shards', 'typecheck', 'minimum-bun', 'free-tests'];
+    expect(Object.keys(jobs).sort()).toEqual([...small, 'free-suite', 'free-suite-later', 'macos-named-regressions'].sort());
     for (const id of small) expect([id, jobs[id]['runs-on']]).toEqual([id, trustedRunner()]);
     expect(jobs['macos-named-regressions']['runs-on']).toBe('macos-latest');
-    expect(jobs['free-suite']['runs-on']).toBe(trustedRunner(env.FREE_SUITE_RUNNER).replace(`'${env.FREE_SUITE_RUNNER}'`, `(needs.sizing.outputs.runner || '${env.FREE_SUITE_RUNNER}')`));
+    for (const id of ['free-suite', 'free-suite-later']) expect(jobs[id]['runs-on']).toBe(trustedRunner(env.FREE_SUITE_RUNNER).replace(`'${env.FREE_SUITE_RUNNER}'`, `(needs.sizing.outputs.runner || '${env.FREE_SUITE_RUNNER}')`));
     // Only a dispatch, which needs write access, can ask for another size.
     expect(jobs.sizing.if).toBe("github.event_name == 'workflow_dispatch' && (inputs.free_runner != '' || inputs.free_shards != '' || inputs.free_jobs != '')");
 
@@ -621,10 +628,10 @@ describe('free-tests workflow wiring', () => {
     const plan = (over: Record<string, string>) => bash(['scripts/ci-free-plan.sh', shell(path.join(directory, 'free-plan.json'))], over);
     try {
       planner(recorder);
-      expect(plan({}).args).toContain('--shards 32 --shard-jobs 8 --job-setup-seconds 300');
-      expect(plan({ FREE_SUITE_SHARDS_OVERRIDE: '16', FREE_SUITE_JOBS_OVERRIDE: '3' }).args).toContain('--shards 16 --shard-jobs 3 ');
+      expect(plan({}).args).toContain('--shards 26 --later-shards 36 --shard-jobs 8 --job-setup-seconds 300');
+      expect(plan({ FREE_SUITE_SHARDS_OVERRIDE: '16', FREE_SUITE_JOBS_OVERRIDE: '3' }).args).toContain('--shards 16 --later-shards 36 --shard-jobs 3 ');
       // Anything but a plain false is a fork's run, and a fork's run takes no override.
-      for (const fork of ['true', '', 'False']) expect([fork, plan({ FREE_SUITE_FORK: fork, FREE_SUITE_SHARDS_OVERRIDE: '16' }).args]).toEqual([fork, expect.stringContaining('--shards 20 --shard-jobs 4 ')]);
+      for (const fork of ['true', '', 'False']) expect([fork, plan({ FREE_SUITE_FORK: fork, FREE_SUITE_SHARDS_OVERRIDE: '16' }).args]).toEqual([fork, expect.stringContaining('--shards 20 --later-shards 0 --shard-jobs 4 ')]);
       for (const bad of <Record<string, string>[]>[{ FREE_SUITE_SHARDS_OVERRIDE: '0' }, { FREE_SUITE_SHARDS_OVERRIDE: '41' }, { FREE_SUITE_SHARDS_OVERRIDE: '16; true' },
         { FREE_SUITE_JOBS_OVERRIDE: '0' }, { FREE_SUITE_JOBS_OVERRIDE: '9' }, { FREE_SUITE_JOBS_OVERRIDE: '2; true' }, { FREE_SUITE_JOBS_OVERRIDE: '-1' }]) {
         const refused = plan(bad);
@@ -635,9 +642,26 @@ describe('free-tests workflow wiring', () => {
       expect(bash(['-c', check], { RUNNER_OVERRIDE: '' }).output).toBe('runner=ubicloud-standard-4\n');
       for (const runner of ['ubuntu-latest', 'ubicloud-standard-8 x']) expect([runner, bash(['-c', check], { RUNNER_OVERRIDE: runner })]).toEqual([runner, expect.objectContaining({ status: 1, output: '' })]);
       if (Bun.which('jq')) {
+        const rest = jobs['later-shards'].steps.find((step: any) => step.id === 'later').run;
+        expect(bash(['-c', rest], {}).output).toBe('shards=[]\n');
+        expect(bash(['-c', rest], { FREE_SUITE_SHARDS_OVERRIDE: '1' }).output).toBe('shards=[2]\n');
+        expect(bash(['-c', rest], { FREE_SUITE_SHARDS_OVERRIDE: '1', FREE_SUITE_FORK: 'true' }).output).toBe('shards=[]\n');
         const sized = bash(['-c', jobs.sizing.steps.find((step: any) => step.id === 'plan').run], { RUNNER: 'ubicloud-standard-4', FREE_SUITE_SHARDS_OVERRIDE: '16' });
         expect(sized).toMatchObject({ status: 0, output: 'shards=[1,2]\n', summary: expect.stringContaining('Runner-sizing experiment: 16 shards on ubicloud-standard-4 at 8') });
       }
+      // An ordinary pull request asks for the record as of its push and leaves out what that allows; no record means everything runs,
+      // and a record that can't be read stops the plan, because the other machines may have read it.
+      const asks = (ends: string) => `#!/bin/sh\ncase "$*" in *free-reads.ts*) printf "%s\\n" "$*" >> "$RUNNER_TEMP/summary"; ${ends} ;; *) printf "%s\\n" "$*" > "$RUNNER_TEMP/bun-args"; echo \'{"include":[{"shard":1,"timeout_minutes":9}]}\' ;; esac\n`;
+      const pull = { FREE_SUITE_LEAVE_OUT: 'true', FREE_SUITE_PUSHED_AT: '2027-01-02T10:00:00Z' };
+      planner(asks('for last; do :; done; echo x > "$last"'));
+      const left = plan(pull);
+      expect([left.status, left.summary, left.args]).toEqual([0, expect.stringContaining('fetch --before 2027-01-02T10:00:00Z --out'), expect.stringContaining('--passed-before')]);
+      for (const over of <Record<string, string>[]>[{ FREE_SUITE_FORK: 'true' }, { FREE_SUITE_LEAVE_OUT: 'false' }]) expect([over, plan({ ...pull, ...over })]).toEqual([over, expect.objectContaining({ status: 0, summary: '', args: expect.not.stringContaining('--passed-before') })]);
+      planner(asks('exit 0'));
+      expect(plan(pull)).toMatchObject({ status: 0, args: expect.not.stringContaining('--passed-before') });
+      planner(asks('exit 1'));
+      expect(plan(pull)).toMatchObject({ args: '', stdout: '' });
+      expect(plan(pull).status).not.toBe(0);
       planner('#!/bin/sh\nif [ -n "${GITHUB_OUTPUT:-}" ]; then echo "runner=ubicloud-standard-16" >> "$GITHUB_OUTPUT"; fi\nprintf \'{"include":[]}\\nrunner=ubicloud-standard-16\\n\'\n');
       expect(plan({})).toMatchObject({ status: 1, output: '', stdout: '' });
     } finally { fs.rmSync(directory, { recursive: true, force: true }); }

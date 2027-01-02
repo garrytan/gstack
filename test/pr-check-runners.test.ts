@@ -5,7 +5,7 @@ import { trustedRunner, trustedTargetRunner } from './helpers/trusted-runner';
 
 const DIR = path.resolve(import.meta.dir, '..', '.github/workflows');
 const MOVED: Record<string, string[]> = {
-  'free-tests.yml': ['reuse', 'docs-scope', 'docs-lane', 'sizing', 'free-plan', 'typecheck', 'minimum-bun', 'free-test-shadow', 'free-tests'],
+  'free-tests.yml': ['reuse', 'docs-scope', 'docs-lane', 'sizing', 'free-plan', 'later-shards', 'typecheck', 'minimum-bun', 'free-tests'],
   'version-gate.yml': ['check'],
   'quality-gate.yml': ['quality'],
   'skill-docs.yml': ['check-freshness'],

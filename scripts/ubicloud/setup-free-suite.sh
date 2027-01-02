@@ -54,6 +54,8 @@ bunx playwright install --with-deps chromium
 chrome=$(bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e 'import { chromium } from "playwright"; import { realpathSync } from "node:fs"; console.log(realpathSync(chromium.executablePath()))')
 sudo install -T -o root -g root -m 4755 "${chrome%/*}/chrome_sandbox" "${chrome%/*}/chrome-sandbox"
 
+# The recorder (scripts/free-reads.ts) makes these itself, to see what they read.
+[ "${FREE_SUITE_GENERATED:-yes}" = no ] && exit 0
 {
   bun run gen:skill-docs --host all
   bun run vendor:xterm

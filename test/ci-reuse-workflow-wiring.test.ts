@@ -18,18 +18,21 @@ const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
 const FILES = {
-  'free-tests.yml': { aggregate: 'free-tests', profile: 'ci-reuse/free-tests', plan: 'free-plan', exempt: ['docs-scope', 'docs-lane', 'free-plan', 'sizing', 'free-test-shadow'], manual: false, watches: true },
+  'free-tests.yml': { aggregate: 'free-tests', profile: 'ci-reuse/free-tests', plan: 'free-plan', exempt: ['docs-scope', 'docs-lane', 'free-plan', 'sizing'], manual: false, watches: true },
   'windows-free-tests.yml': { aggregate: 'windows-free-tests', profile: 'ci-reuse/windows-free-tests', plan: 'windows-plan', exempt: ['windows-record-durations'], manual: true, watches: false },
 };
 const PROFILES = JSON.parse(read('.gstack/pregate.json')).run_profiles as Record<string, { workflow: string; jobs: string[]; artifact: string; events: string[]; os: string }>;
 
 /** Evaluate a job condition the way the runner would for one reuse outcome (status functions true: nothing cancelled). */
 function runs(cond: string, s: { result: string; reused: string; plan?: string; sizing?: string; docsScope?: string; docsOnly?: string; runMacos?: string }): boolean {
-  const expr = cond.replace(/^\$\{\{\s*|\s*\}\}$/g, '')
+  let expr = cond.replace(/^\$\{\{\s*|\s*\}\}$/g, '')
     .replace(/!cancelled\(\)|always\(\)/g, 'true')
     .replace(/needs\.reuse\.result/g, JSON.stringify(s.result)).replace(/needs\.reuse\.outputs\.reused/g, JSON.stringify(s.reused))
     .replace(/needs\.windows-plan\.result/g, JSON.stringify(s.plan ?? 'success')).replace(/needs\.sizing\.result/g, JSON.stringify(s.sizing ?? 'skipped')).replace(/inputs\.record_durations/g, 'false')
     .replace(/needs\.docs-scope\.result/g, JSON.stringify(s.docsScope ?? 'skipped')).replace(/needs\.docs-scope\.outputs\.docs_only/g, JSON.stringify(s.docsOnly ?? '')).replace(/needs\.docs-scope\.outputs\.run_macos/g, JSON.stringify(s.runMacos ?? ''));
+  // GitHub skips later-shards when a run was reused, and what needs its list then finds no result.
+  const later = s.result === 'success' && s.reused === 'true' ? ['skipped', ''] : ['success', '[27,28]'];
+  expr = expr.replace(/needs\.later-shards\.result/g, JSON.stringify(later[0])).replace(/needs\.later-shards\.outputs\.shards/g, JSON.stringify(later[1]));
   expect(expr).not.toMatch(/needs\.|inputs\.|github\.|steps\./);
   return new Function(`return (${expr});`)() as boolean;
 }
@@ -98,9 +101,6 @@ for (const [file, spec] of Object.entries(FILES)) {
       const watch = steps.findIndex(s => s.id === 'watch');
       expect(watch > 0).toBe(spec.watches);
       const notReused = "steps.route.outputs.reused != 'true'";
-      // The record-only prediction comes last and may fail (test/free-test-shadow.test.ts).
-      const prediction = spec.watches ? steps.splice(-2) : [];
-      expect(prediction.map(s => s['continue-on-error'])).toEqual(spec.watches ? [true, true] : []);
       // The job that watches the run downloads nothing until every required job has passed.
       for (const [at, step] of steps.entries()) if (at > 0 && !step.wait) expect([step.name ?? step.uses, step.if]).toEqual([step.name ?? step.uses, spec.watches && at > watch ? "steps.watch.outputs.route == 'tested'" : notReused]);
       const verify = steps.findIndex(s => s.run?.includes('--ci-verify'));
