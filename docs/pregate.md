@@ -2246,18 +2246,18 @@ those, each with its scope and its reason:
 - Templates (gstack#6046): a template that only builds its value
   (``token: `${prefix}${suffix}`,``, ``apiKey: `${process.env.API_KEY}`,``,
   ``key={`row-${id}`}``) no longer reports as `env.kv`. Its slots may hold
-  names, reads, calls and numbers, and what is written out in it, default
-  values included, must be words (`Bearer`, `user-profile-`) or under 8
-  characters in all. On a line that names a password, secret, credential or
-  DSN, words don't count. Anything else reports as before: a fixed key beside a
-  slot or split between slots, a literal key or a default inside the braces, a
-  shell default (`${X:-…}`), a comment, an escape, a template that does not
-  close on its line, and a key later on the line or joined from the next. A
-  secret-shaped key after a space or a quote in a template
-  (``apiKey: `${cfg || "<key>"}`,``), which gave no finding before, reports
-  too. Known limits: a letters-only passphrase as fixed text under a name like
-  `token` or `key` passes, and cookie strings with digits (`max-age=3600`)
-  still report.
+  names, reads, calls and numbers. What is written out in the value, default
+  values and digits included, must be under 8 characters in all or only words
+  (`Bearer`, `user-profile-`). On a line that names a password, secret,
+  credential, `auth` or DSN, words don't count. Anything else reports as
+  before: a fixed key beside a slot or split into pieces, a literal key or a
+  default inside the braces, letters that don't read as words, a shell default
+  (`${X:-…}`), a comment in a slot, an escape, a second credential name later
+  on the line, and a value that goes on to the next line. A secret-shaped key
+  after a space or a quote in a template (``apiKey: `${cfg || "<key>"}`,``),
+  which gave no finding before, reports too. Known limits: letters that read
+  as words pass as fixed text under a name like `token` or `key`, and a cookie
+  string with digits (`max-age=3600`) still reports.
 - Known limits, still reported, allowlist them by value: an array of names in
   source code (`"get_token": [load_auth, "authOperations"]`), and a generic
   type with string-literal arguments (`Pick<Session, "id" | "forkedFrom">`).

@@ -105,6 +105,73 @@ describe("a key written in or beside a template still reports", () => {
     ], true);
   });
 
+  test("a short key written half as text and half as digits, or half after the template, is read whole", () => {
+    expectEach([
+      `  password: ${t(j("R7!", "vQt") + "${202603}")},`,
+      `  password: ${t(j("Qx9", "vL2m") + "${region}")} + "${j("Zp8", "Rt4K")}",`,
+      `  password: ${t("${p}" + j("Tr0", "ub4d"))} + "${j("or&", "3xyz")}",`,
+      `  token: ${t("${prefix}" + j("Qx9", "vL2m"))} + "${j("Zp8", "Rt4K")}",`,
+      `  password: ${t("${p}" + j("Qx9", "vL2m") + "${1234567}")} + "${j("Zp8", "Rt4K")}" + 8901234,`,
+      `  auth: ${t("${user}:" + j("Otter&", "Quartz=", "Maple"))},`,
+      `  token: ${t("${cfg.user}:" + j("Otter&", "Quartz=", "Maple"))},`,
+    ], true);
+  });
+
+  test("a value that goes on past its line", () => {
+    const head = `  token: ${t("${prefix}${suffix}")}`;
+    expectEach([
+      `${head}.concat(part,\n    "${S}"\n  ),`,
+      `${head}.replace(placeholder,\n    "${S}"\n  ),`,
+      `  password: ${t("${prefix}${suffix}")} || buildAuth(env,\n    "${S}"\n  ),`,
+      `${head} || [part,\n    "${S}"\n  ].join(""),`,
+      `${head}\n    // prod fallback\n    || "${S}",`,
+      `${head}\n    /* prod fallback */ || "${S}",`,
+      `${head}\n\n    // one\n    // two\n\n    + "${S}",`,
+      `${head}\n    ["concat"]("${S}"),`,
+      `${head} // prod fallback\n    || "${S}",`,
+      `${head} + "a,//" + (\n    "${S}"\n  ),`,
+      `${head} as string\n    || "${S}",`,
+      `${head}\n    as string || "${S}",`,
+      `+${head}\n+    // prod fallback\n+    || "${S}",`,
+    ], true);
+  });
+
+  test("letters that only look like words", () => {
+    const groups = ["JBSW", "YPDF", "HPKP", "KXPQ"].join("-");
+    const camel = ["AbCdEfGhIj", "KlMnOpQrSt", "UvWxYzAbCd"].join("-");
+    const lower = ["qxvlmzprtkwynbh", "jdgfcasuehkwzrm"].join("_");
+    expectEach([groups, camel, lower, groups.toLowerCase()].flatMap((key) => [
+      `  apiKey: ${t("${env}-" + key)},`,
+      `  apiKey: ${t('${process.env.API_KEY || "' + key + '"}')},`,
+    ]), true);
+  });
+
+  test("a bare key in a slot, or a second credential later on the line", () => {
+    const head = `TOKEN=${t("${prefix}${suffix}")}`;
+    expectEach([
+      `${head} API_KEY=${j("Qx9vL2m", "Zp8Rt4Kw")}`,
+      `${head} API_KEY=${j("aB3x9K2mPq7", "rS5t.vW8yZ1nJ", "k4L6mN8")}`,
+      `${head} API_KEY=${j("aB3x9K2_mPq7", "rS5_tUv8wX1", "_yZ9nJ4k")}`,
+      `${head} API_KEY=${j("QxVmLpRtKwYn", "BhJdCxVzNmPq")}`,
+      `API_KEY=${t("${" + j("Qx9vL2m", "Zp8Rt4Kw") + "}")}`,
+      `API_KEY=${t("${" + j("aB3x9K2_mPq7", "rS5_tUv8wX1", "_yZ9nJ4k") + "}")}`,
+      `API_KEY=${t("${" + j("QxVmLpRtKwYn", "BhJdCxVzNmPq") + "}")}`,
+      `token: ${t("${prefix}${suffix}")}, password: ${j("MySuperSecret", "Pass98765432")}`,
+      `token: ${t("${prefix}${suffix}")}, password: ${j("MySuper", "SecretPass")}`,
+    ], true);
+  });
+
+  test("a template inside quotes, and a credential in a comment inside the template", () => {
+    const key = j("aB3x9K2_mPq7", "rS5_tUv8wX1", "_yZ9nJ4k");
+    expectEach([
+      `  token: '${t("${prefix}${suffix}")}' ?? '${key}', // it's`,
+      `token: ${t("Bearer ${x} <!-- password: " + j("MySecret", "Pass2026"))}`,
+      `token: ${t("a ${x} <!-- secret: " + key)}`,
+      `token: ${t("a ${x} <!-- password: " + HEX)}`,
+      `token: ${t("Bearer ${x}" + HEX)},`,
+    ], true);
+  });
+
   test("redacting the text takes the key out", () => {
     for (const line of [`  apiKey: ${t('${cfg || "' + S + '"}')},`, `  apiKey: ${t('Bearer ${"' + S + '"}')},`, `  token: ${t("Bearer ${prefix}" + S)},`])
       expect(redactFindingSpans(line, { repoVisibility: "private", processEnv: {} })).not.toContain(S);
@@ -124,6 +191,10 @@ describe("a template that only builds its value gives no finding (gstack#6046)",
       `+  token: ${t("${prefix}${suffix}")},`,
       `        key={${t("${item.id}-${index}")}}`,
       `        key={${t("${item.id}-${index}")}} className="row"`,
+      `        key={${t("${item.id}-${index}")}}\n        className="row"`,
+      `        key={${t("row-${index}")}}\n      />`,
+      `        key={${t("row-${index}")}}\n      >\n        {row}`,
+      `const session_key = ${t("${ids[0]}-${getUTCFullYear(now)}")}\n\n// the next step\nconst row = 1`,
     ], false);
   });
 

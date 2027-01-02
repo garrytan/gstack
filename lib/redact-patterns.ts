@@ -1458,7 +1458,7 @@ export function isSecretShapedValue(value: string): boolean {
  * is read piece by piece. Each candidate is split at whitespace first, since
  * no key holds a space.
  */
-const TEMPLATE_TEXT_BREAK = /[\s"'=:,;(){}[\]|@]+/;
+const TEMPLATE_TEXT_BREAK = /[\s"'\x60=:,;(){}[\]|@]+/;
 function declaredLiteralIsSecret(span: string, match: RegExpExecArray): boolean {
   if (concatenationHoldsSecret(match, isSecretShapedValue)) return true;
   const { start } = spanBounds(match);
@@ -1568,102 +1568,138 @@ function quotedAt(line: string, i: number): { text: string; end: number } | null
 /**
  * gstack#6046: a template literal that only builds its value
  * (`token: \`${prefix}${suffix}\`,`, `key={\`row-${id}\`}`) holds no secret.
- * Default-deny: the template must have a slot and close on its line, and
- * everything written in it has to be one of these, or the finding stays.
- * - In a `${…}` slot and after the template: names, reads, calls, operators
- *   and numbers, under 8 digits in all. A name that is itself secret-shaped,
- *   a shell default (`${X:-…}`), a comment in a slot or an escape is not read.
- * - Fixed text, a slot's string literals and nested templates included: under
- *   8 characters in all, so a key split between slots is read whole, or words
- *   (isWordText). A passphrase is words too, so a line that names a password,
- *   secret, credential or DSN gets the length rule alone.
- * The text after the template is judged the same way on its own, and an
- * expression that goes on to the next line keeps the finding.
+ * Default-deny: the template must have a slot and close on its line, its
+ * value must visibly end there, and everything written has to be one of
+ * these, or the finding stays.
+ * - Code: names that read as names (isNameText), reads, calls, operators and
+ *   numbers. A shell default (`${X:-…}`), a comment in a slot or an escape is
+ *   not read, and neither is a second credential name later on the line.
+ * - Text, a slot's string literals and nested templates included: with the
+ *   digits of the code under 8 characters in all, so a key split into pieces
+ *   is read whole, or words (isWordText). A passphrase is words too, so a
+ *   line that names a password, secret, credential or DSN gets the length
+ *   rule alone.
+ * What follows the value on its line is judged the same way on its own.
  */
 const SLOT_TOKEN = /[ \t]+(?:[-+*/%][ \t]+)?|env(?:\?\.)?\[(["'])[A-Z][A-Z0-9_]*\1\]|[A-Za-z_$][\w$]*|\d{1,7}(?!\w)|=>|[=!]==?|&&|\|\||\?\?|:(?!\?)|[.,()[\]{}!?<>;]/y;
 const ENCODING_NAME = /^(?:utf-?8|base64(?:url)?|sha\d{1,3}|md5)$/;
 const TEMPLATE_LINE_CHARS = 2000;
-const PASSPHRASE_NAME = /passw|secret|credential|private|dsn/i;
-function readTemplate(line: string, open: number, texts: string[]): number {
+const PASSPHRASE_NAME = /pass(?:w|ph|c|\b|_)|pwd|secret|credential|private|dsn|auth["']?[ \t]*[:=]|(?:user(?:name)?|login|email)\}:[A-Za-z]/i;
+const CREDENTIAL_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|DSN|AUTH|COOKIE|SESSION|PRIVATE)["']?[ \t]*[:=](?!=)/i;
+const CLOSES: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
+type TemplateParts = { texts: string[]; digits: number; last: string };
+
+function letterRuns(text: string): { run: string; words: string[] }[] {
+  return (text.match(/[A-Za-z]+/g) ?? []).map((run) => ({ run, words: run.match(/[A-Z]?[a-z]+|[A-Z]+/g)! }));
+}
+/** A name in code: under 4 digits, and its case doesn't change about every two letters, which reads as random. */
+function isNameText(name: string): boolean {
+  return name.replace(/\D/g, "").length < 4 && letterRuns(name).every(({ run, words }) => run.length < 12 || run.length >= 3 * words.length);
+}
+/**
+ * Text made of words: letters only, each run at most 15 long and lowercase,
+ * capitalized or camelCase (`GenerationModelItem`), or up to four capitals
+ * (`ID`), joined by spaces and plain separators. Random letters are told by
+ * their shape: case that changes about every two letters, five consonants in
+ * a row, more than one group of capitals or more than one without a vowel.
+ */
+const WORD_RUN = /^(?:[A-Za-z]?[a-z]*(?:[A-Z][a-z]+)*|[A-Z]{2,4})$/;
+function isWordText(text: string): boolean {
+  if (/[^A-Za-z\s_.\-|:/#=;,()?&[\]<>]/.test(text)) return false;
+  const runs = letterRuns(text);
+  return (
+    runs.filter(({ run }) => /^[A-Z]{2,}$/.test(run)).length <= 1 &&
+    runs.filter(({ run }) => run.length > 1 && !/[aeiouy]/i.test(run)).length <= 1 &&
+    runs.every(({ run, words }) =>
+      WORD_RUN.test(run) && words.every((word) => word.length <= 15) && (words.length < 3 || run.length >= 3 * words.length) && !/[^aeiouy]{5}/i.test(run))
+  );
+}
+function readTemplate(line: string, open: number, parts: TemplateParts): number {
   let from = open + 1;
   for (let i = from; i < line.length; i++) {
     if (line[i] === "\\") return -1;
     const slot = line.startsWith("${", i);
     if (!slot && line[i] !== "\x60") continue;
-    texts.push(line.slice(from, i));
+    parts.texts.push(line.slice(from, i));
+    parts.last = "\x60";
     if (!slot) return i + 1;
-    i = readTemplateCode(line, i + 2, texts, true);
+    i = readTemplateCode(line, i + 2, parts, "slot");
     if (i < 0) return -1;
     from = i--;
   }
   return -1;
 }
-/** The index after the slot's closing brace, or the line's end for the code after a template; -1 when it holds anything else. */
-function readTemplateCode(line: string, start: number, texts: string[], slot: boolean): number {
-  let depth = 0;
+/**
+ * Reads code into `parts`: a slot to after its closing brace, a value to the
+ * `,`, `;` or outer bracket that ends it, the rest to the line's end. -1 when
+ * it holds anything else, or leaves a bracket open that the next line fills.
+ */
+function readTemplateCode(line: string, start: number, parts: TemplateParts, until: "slot" | "value" | "rest"): number {
+  const open: string[] = [];
   for (let i = start; i < line.length; ) {
     const c = line[i]!;
     if (c === '"' || c === "'") {
       const literal = quotedAt(line, i);
       if (!literal || literal.text.includes("\\")) return -1;
-      if (!ENCODING_NAME.test(literal.text)) texts.push(literal.text);
+      if (!ENCODING_NAME.test(literal.text)) parts.texts.push(literal.text);
+      parts.last = c;
       i = literal.end;
       continue;
     }
     if (c === "\x60") {
-      i = readTemplate(line, i, texts);
+      i = readTemplate(line, i, parts);
       if (i < 0) return -1;
       continue;
     }
-    if (slot && c === "}" && depth === 0) return i + 1;
-    if (!slot && line.startsWith("//", i)) {
-      texts.push(line.slice(i + 2));
-      return line.length;
+    if (until !== "slot" && line.startsWith("//", i)) {
+      parts.texts.push(line.slice(i + 2));
+      break;
     }
     SLOT_TOKEN.lastIndex = i;
-    const token = SLOT_TOKEN.exec(line)?.[0] ?? (!slot && (c === "=" ? c : line.startsWith("/>", i) && "/>"));
-    if (!token || (/^[A-Za-z_$]/.test(token) && isSecretShapedValue(token))) return -1;
-    if (token === "{") depth += 1;
-    else if (token === "}") depth -= 1;
+    const token = SLOT_TOKEN.exec(line)?.[0] ?? (until === "rest" && (c === "=" ? c : line.startsWith("/>", i) && "/>"));
+    if (!token || !(token.match(/[A-Za-z_$][\w$]*/g) ?? []).every(isNameText)) return -1;
+    if (open.length === 0) {
+      if (until === "slot" && token === "}") return i + 1;
+      if (until === "value" && /^[,;)\]}]$/.test(token)) return i;
+    }
+    if (/^[([{]$/.test(token)) open.push(token);
+    else if (CLOSES[token] && (until !== "rest" || open.length > 0) && open.pop() !== CLOSES[token]) return -1;
+    if (/^\d/.test(token)) parts.digits += token.length;
+    parts.last = token.trim() || parts.last;
     i += token.length;
   }
-  return slot ? -1 : line.length;
+  return until === "slot" || open.some((bracket) => until === "value" || bracket !== "{") ? -1 : line.length;
 }
-/**
- * Text made of words: letters only, each run at most 15 long and lowercase,
- * capitalized or camelCase (`GenerationModelItem`), or up to four capitals
- * (`ID`), joined by spaces and plain separators. Case changes about every two
- * letters read as random.
- */
-const WORD_RUN = /^(?:[A-Za-z]?[a-z]*(?:[A-Z][a-z]+)*|[A-Z]{2,4})$/;
-function isWordText(text: string): boolean {
-  if (/[^A-Za-z\s_.\-|:/#=;,()?&[\]<>]/.test(text)) return false;
-  return (text.match(/[A-Za-z]+/g) ?? []).every((run) => {
-    const words = run.match(/[A-Z]?[a-z]+|[A-Z]+/g)!;
-    return WORD_RUN.test(run) && words.every((word) => word.length <= 15) && (run.length < 12 || run.length >= 3 * words.length);
-  });
+const NEXT_LINE_CHARS = 1000;
+/** True when the code after a line without a closing `,` or `;` starts something new, past blank lines and comments. */
+function nextLineStartsAnew(input: string, from: number, diff: boolean): boolean {
+  const text = input.slice(from, from + NEXT_LINE_CHARS);
+  const gap = diff ? /^(?:\n[+-]?|[ \t\r]+|\/\/[^\n]*|\/\*[^*]*(?:\*(?!\/)[^*]*)*\*\/)*/ : /^(?:\s+|\/\/[^\n]*|\/\*[^*]*(?:\*(?!\/)[^*]*)*\*\/)*/;
+  const next = text.replace(gap, "");
+  return next === "" ? text.length < NEXT_LINE_CHARS : /^(?!(?:as|in|of|instanceof|satisfies)\b)(?:[A-Za-z_$@{})\]]|<[A-Za-z/>]|\/>|>[ \t\r]*(?:\n|$))/.test(next);
 }
 /** True when env.kv skipped into a template to reach its span, which then counts only when it is secret-shaped. */
 function skipsIntoTemplate(match: RegExpExecArray): boolean {
   return match.input.slice(match.index, spanBounds(match).start).includes("\x60");
 }
 function isSecretFreeTemplate(span: string, match: RegExpExecArray): boolean {
-  if (!/^\{?\x60/.test(span)) return false;
   const { start } = spanBounds(match);
+  if (!/^\{?\x60/.test(span) || /["']/.test(match.input.charAt(start - 1))) return false;
   const line = match.input.slice(start, start + TEMPLATE_LINE_CHARS + 1).split("\n", 1)[0]!.replace(/\r$/, "");
   if (line.length > TEMPLATE_LINE_CHARS) return false;
+  const value: TemplateParts = { texts: [], digits: 0, last: "" };
+  const rest: TemplateParts = { texts: [], digits: 0, last: "" };
+  const close = readTemplate(line, span.indexOf("\x60"), value);
+  if (close < 0 || value.texts.length < 2 || CREDENTIAL_NAME.test(line.slice(close))) return false;
+  const end = readTemplateCode(line, close, value, "value");
+  if (end < 0 || readTemplateCode(line, end, rest, "rest") < 0) return false;
   const passphrase = PASSPHRASE_NAME.test(match[0]) || PASSPHRASE_NAME.test(line);
-  const harmless = (texts: string[], code: string) =>
-    (code.match(/(?<![\w$])\d+/g) ?? []).join("").length < 8 && (texts.join("").replace(/\s+/g, "").length < 8 || (!passphrase && texts.every(isWordText)));
-  const built: string[] = [];
-  const end = readTemplate(line, span.indexOf("\x60"), built);
-  if (end < 0 || built.length < 2 || !harmless(built, line.slice(0, end))) return false;
-  const after: string[] = [];
-  if (readTemplateCode(line, end, after, false) < 0 || !harmless(after, line.slice(end))) return false;
-  const code = line.slice(end).replace(/\/\/.*$/, "").trimEnd();
-  if (/[^,;)}\]>'"\x60\w]$/.test(code)) return false;
-  const next = match.input.slice(start + line.length, start + line.length + 200);
-  return /[,;]$/.test(code) || !(/^[+-]/.test(match[0]) ? /^\r?\n[ +-]?\s*(?:[+.?&|"'\x60\\])/ : /^\r?\n\s*(?:[+.?&|"'\x60\\])/).test(next);
+  const harmless = ({ texts, digits }: TemplateParts) =>
+    texts.join("").replace(/\s+/g, "").length + digits < 8 || (!passphrase && digits < 8 && isWordText(texts.join(" ")));
+  if (!harmless(value) || !harmless(rest)) return false;
+  const last = rest.last || value.last;
+  if (/^[,;]$/.test(last)) return true;
+  return last !== "=>" && /[\w$)}\]>'"\x60]$/.test(last) && nextLineStartsAnew(match.input, start + line.length, /^[+-]/.test(match[0]));
 }
 
 /**
@@ -2234,8 +2270,9 @@ export const PATTERNS: RedactPattern[] = [
     // gstack#6046: where a template's value reads no other way, the last
     // optional part skips to a long run further in (`apiKey: \`${cfg ||
     // "<key>"}\``, `\`Bearer ${x}<key>\``), which the first space or quote
-    // hid. It steps over no `/` or `#`, where a name of its own may start.
-    regex: /(?:^(?:[ +-]?\+|[ +-]?-(?! [^ \t]))?|(?<=(?:^|[ \t])(?:#{1,6}|\/{2,3}|\/\*{1,2}|<!--))|(?<=\/))[ \t]*(?:export[ \t]+)?["']?[A-Za-z0-9_.-]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|DSN|AUTH|COOKIE|SESSION|PRIVATE)["']?[ \t]*[:=][ \t]*["']?(?:\{?\x60(?=[^\x60\n]*\$\{)[^\x60\n#/]*?["' \t}](?=[\w+/.-]{16})(?![^\s'"\x60]*\/[\w.-]*[:=]))??([^\s'"]{8,}|[^\s'"]{1,7}(?=["']?[ \t]*\+))["']?/i,
+    // hid. It steps over no `/`, `#` or `<`, where a name of its own may
+    // start.
+    regex: /(?:^(?:[ +-]?\+|[ +-]?-(?! [^ \t]))?|(?<=(?:^|[ \t])(?:#{1,6}|\/{2,3}|\/\*{1,2}|<!--))|(?<=\/))[ \t]*(?:export[ \t]+)?["']?[A-Za-z0-9_.-]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|DSN|AUTH|COOKIE|SESSION|PRIVATE)["']?[ \t]*[:=][ \t]*["']?(?:\{?\x60(?=[^\x60\n]*\$\{)[^\x60\n#/<]*?["' \t}](?=[\w+/.-]{16})(?![^\s'"\x60]*\/[\w.-]*[:=]))??([^\s'"]{8,}|[^\s'"]{1,7}(?=["']?[ \t]*\+))["']?/i,
     // Only fire on credential-shaped names with high-entropy values — kills
     // `FOO_KEY=changeme` and `cacheKey: <entropic-id>` FPs. #2912: a value
     // that is exactly an environment read (`os.environ["X"]`,
