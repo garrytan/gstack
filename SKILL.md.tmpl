@@ -54,7 +54,7 @@ Only run skills the user explicitly invokes. This preference persists across ses
 
 If `PROACTIVE` is `core` (default): **invoke the Skill tool** only for the three core
 skills when the user's request matches their rule below: `/office-hours`, `/review`
-and `/gstack-ship`. For every other rule, answer directly and do not suggest the skill;
+and `/gstack-ship`, and `/captain` when they give a goal and what it may cost. For every other rule, answer directly and do not suggest the skill;
 the user types it. The browser step above follows the
 same rule: under `core`, name `/browse` for the user to type instead of
 invoking it. A skill the user names is always invoked, whatever this setting says,
@@ -96,7 +96,7 @@ whenever a routing rule below matches, subject to "When to invoke, and when not 
 - User asks to update docs after shipping → invoke `/document-release`
 - User asks to write docs from scratch, generate documentation, "document this feature/module" → invoke `/document-generate`
 - User asks for a weekly retro, what did we ship, "how'd we do" → invoke `/retro`
-- User asks to run a crew of agents, coordinate lanes, build a merge train, call a slot, validate a READY block, write the crew digest, "set up a captain", "run the crew" → invoke `/captain`
+- User gives a goal and what it may cost, asks to run a crew of agents, coordinate lanes, build a merge train, call a slot, validate a READY block, write the crew digest, "set up a captain", "run the crew" → invoke `/captain`
 {{OUTSIDE_VOICE_ROUTING}}
 - User asks for safety mode, careful mode → invoke `/careful` or `/guard`
 - User asks to restrict edits to a directory → invoke `/freeze` or `/unfreeze`

@@ -59,9 +59,10 @@ export function validateGeneratedArtifact(renderRoot: string, artifact: Generate
       }
     }
     if (artifact.kind === 'metadata') {
-      for (const field of ['display_name:', 'short_description:', 'default_prompt:', 'allow_implicit_invocation: true']) {
+      for (const field of ['display_name:', 'short_description:', 'default_prompt:']) {
         if (!content.includes(field)) invalid(`metadata is missing ${field}`);
       }
+      if (!/^  allow_implicit_invocation: (true|false)$/m.test(content)) invalid('metadata is missing allow_implicit_invocation: true or false');
     }
   } catch (error) {
     diagnostics.push({ kind: 'error', relativePath: artifact.relativePath, message: (error as Error).message });

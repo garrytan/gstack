@@ -28,9 +28,11 @@ export const LAST_STEPS = {
   'free-suite': ['Run free suite', 'Upload strict shard result'],
   typecheck: ['Typecheck product code (zero errors)', 'Test-code type-debt ratchet'],
   'quick-bun-default': ['Run the quick free tier on the install-default Bun', 'Run the launch and hook tests on the minimum Bun'],
-  'macos-named-regressions': ['Run the named macOS regressions on the default temp root', 'Exercise native agent ownership and linked settings'],
+  'macos-named-regressions (1)': ['Run the named macOS regressions, part 1'],
+  'macos-named-regressions (2)': ['Run the named macOS regressions, part 2'],
   'docs-lane': ['Links on the lines this pull request added resolve', 'Run the tests that read docs by directory'],
 } as const;
+const MACOS_JOBS = ['macos-named-regressions (1)', 'macos-named-regressions (2)'] as const;
 export const DOCS_ONLY_STEP = 'Only human docs changed';
 export const NO_MACOS_STEP = 'No changed path reaches the macOS regressions';
 /** Jobs whose end says nothing about whether a missing job can still appear. */
@@ -58,25 +60,24 @@ export function watchVerdict(jobs: WatchJob[], o: { shards: number[]; pullReques
   const scopeSaid = (step: string) => o.pullRequest && scope.length === 1 && scope[0]!.conclusion === 'success'
     && (scope[0]!.steps ?? []).some(s => s.name === step && s.conclusion === 'success');
   const docsOnly = scopeSaid(DOCS_ONLY_STEP);
-  const wanted: Array<[name: string, steps: readonly string[], skippable: boolean]> = docsOnly
-    ? [['docs-lane', LAST_STEPS['docs-lane'], false]]
+  const macos = scopeSaid(NO_MACOS_STEP) ? 'skipped' : 'success';
+  const wanted: Array<[name: string, steps: readonly string[]]> = docsOnly
+    ? [['docs-lane', LAST_STEPS['docs-lane']]]
     : [
-      ['free-plan', LAST_STEPS['free-plan'], false],
-      ...o.shards.map(n => [`free-suite (${n})`, LAST_STEPS['free-suite'], false] as [string, readonly string[], boolean]),
-      ['typecheck', LAST_STEPS.typecheck, false],
-      ['quick-bun-default', LAST_STEPS['quick-bun-default'], false],
-      ['macos-named-regressions', LAST_STEPS['macos-named-regressions'], scopeSaid(NO_MACOS_STEP)],
+      ['free-plan', LAST_STEPS['free-plan']],
+      ...o.shards.map(n => [`free-suite (${n})`, LAST_STEPS['free-suite']] as [string, readonly string[]]),
+      ['typecheck', LAST_STEPS.typecheck],
+      ['quick-bun-default', LAST_STEPS['quick-bun-default']],
+      ...(macos === 'skipped' ? [] : MACOS_JOBS.map(name => [name, LAST_STEPS[name]] as [string, readonly string[]])),
     ];
   const waiting: string[] = [];
   const why: string[] = [];
-  let macos: 'success' | 'skipped' = 'success';
-  for (const [name, steps, skippable] of wanted) {
+  for (const [name, steps] of wanted) {
     const state = jobState(jobs, name, steps);
     if (state === 'passed') continue;
     if (state === 'skipped') {
       // docs-scope can still be finishing when the job it excused is already marked skipped.
-      if (skippable) macos = 'skipped';
-      else if (o.pullRequest && scope.some(job => job.status !== 'completed')) waiting.push(name);
+      if (o.pullRequest && scope.some(job => job.status !== 'completed')) waiting.push(name);
       else why.push(`${name} was skipped`);
     } else if (typeof state === 'object') why.push(state.failed);
     else if (state === 'missing' && o.settled) why.push(`${name} never started`);
@@ -122,7 +123,7 @@ async function main(args: string[]): Promise<number> {
         const notes = verdict.state === 'docs-only'
           ? 'Docs-only pull request: the docs lane passed, so this check does not wait for the suites; this run records no tested tree (docs/pregate.md#docs-only).'
           : verdict.macos === 'skipped'
-            ? 'macos-named-regressions skipped: no changed path reaches its tests or inputs (docs-scope run_macos=false; docs/pregate.md#macos-scope). The tested tree records no macOS.'
+            ? 'Did not wait for macos-named-regressions: no changed path reaches its tests or inputs (docs-scope run_macos=false; docs/pregate.md#macos-scope). The tested tree records no macOS.'
             : '';
         if (notes && env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${notes}\n`);
         if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, `route=${verdict.state}\n${verdict.state === 'tested' ? `macos=${verdict.macos}\n` : ''}`);

@@ -141,7 +141,6 @@ jobs:
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
       tests: ${{ steps.scope.outputs.tests }}
-      run_macos: ${{ steps.macos.outputs.run_macos }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -153,8 +152,8 @@ jobs:
       - id: scope
         uses: ./.github/actions/docs-scope
       # GST-4288 (docs/pregate.md#macos-scope): the base branch's gstack-macos-scope, run on the same merge commit,
-      # decides whether this pull request needs macos-named-regressions. It writes run_macos=false only when no changed
-      # path reaches the job's tests or inputs; a base without the classifier, an error or a crash runs the job.
+      # decides whether `free-tests` waits for macos-named-regressions. It writes run_macos=false only when no changed
+      # path reaches the job's tests or inputs; a base without the classifier, an error or a crash waits for it.
       - id: macos
         name: Decide whether the macOS regressions run
         run: |
@@ -174,7 +173,7 @@ jobs:
         run: echo 'docs-lane runs instead of the suites'
       - name: No changed path reaches the macOS regressions
         if: steps.macos.outputs.run_macos == 'false'
-        run: echo 'macos-named-regressions is skipped'
+        run: echo 'free-tests does not wait for macos-named-regressions'
 
   docs-lane:
     needs: docs-scope
@@ -285,14 +284,22 @@ jobs:
   # default, and the job fails if that layout is not symlinked. It also sources
   # the Codex probe from zsh, macOS's default shell (#3024; no paid call), runs
   # ubi-runner under macOS's bsdtar and one-true-awk (#3680, #3679), and runs
-  # the native terminal-agent ownership and linked-settings tests. A pull
-  # request that reaches none of that skips it (docs-scope run_macos=false,
-  # GST-4288); pushes to main and dispatch runs always run it.
+  # the native terminal-agent ownership and linked-settings tests.
+  #
+  # Two Macs, each running its files in separate processes side by side: one
+  # after the other they took 4 minutes. Like the shards the Macs start with the
+  # run and don't wait for docs-scope, so a pull request that reaches none of
+  # this runs them too, and `free-tests` then does not wait for them (docs-scope
+  # run_macos=false, GST-4288). Part 2 holds what needs Chromium or a build.
   macos-named-regressions:
-    needs: [reuse, docs-scope]
-    if: ${{ !cancelled() && (needs.reuse.result != 'success' || needs.reuse.outputs.reused != 'true') && !(needs.docs-scope.result == 'success' && needs.docs-scope.outputs.docs_only == 'true') && !(needs.docs-scope.result == 'success' && needs.docs-scope.outputs.run_macos == 'false') }}
+    needs: reuse
+    if: ${{ !cancelled() && (needs.reuse.result != 'success' || needs.reuse.outputs.reused != 'true') }}
     runs-on: macos-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -303,14 +310,21 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Build browser prerequisites
+        if: matrix.part == 2
         run: |
-          bunx playwright install chromium
-          bun run build
+          bash scripts/ci-side-by-side.sh 'Chromium: bunx playwright install chromium' 'build: bun run build'
       - name: Configure git identity (tests init temp repos)
         run: |
           git config --global user.email "free-tests-ci@gstack.test"
           git config --global user.name "Free Tests CI"
           git config --global init.defaultBranch main
+      - name: The default temp root is a symlinked path
+        run: |
+          set -euo pipefail
+          tmp="${TMPDIR:-/tmp}"
+          resolved="$(realpath "$tmp")"
+          echo "temp root: $tmp -> $resolved"
+          test "$resolved" != "${tmp%/}"
       - name: Codex probe selects a model from zsh, run as a command and sourced (macOS default shell, no paid call)
         working-directory: ${{ runner.temp }}
         run: |
@@ -321,23 +335,21 @@ jobs:
           out="$(zsh -c 'source "$GITHUB_WORKSPACE/bin/gstack-codex-probe" && _gstack_codex_select_model exec' 2>&1)"
           printf '%s\n' "$out"
           printf '%s\n' "$out" | grep -E '^CODEX_MODEL: [A-Za-z0-9._:/-]+ \(exec; source: '
-      - name: Run the named macOS regressions on the default temp root
+      - name: Run the named macOS regressions, part 1
+        if: matrix.part == 1
         run: |
-          set -euo pipefail
-          tmp="${TMPDIR:-/tmp}"
-          resolved="$(realpath "$tmp")"
-          echo "temp root: $tmp -> $resolved"
-          test "$resolved" != "${tmp%/}"
-          files=(browse/test/chromium-profile-isolation.test.ts test/plan-count-file-permission.test.ts test/spec-template-invariants.test.ts test/gstack-memory-ingest.test.ts test/regression-issue3024-zsh-sourced-helpers.test.ts test/codex-probe-subcommands.test.ts browse/test/proxy-env-daemon.test.ts browse/test/proxy-direct-launch-args.test.ts test/regression-issue3680-ubicloud-bsd-userland.test.ts test/regression-issue4981-bsd-mv-publish.test.ts test/hook-json-string.test.ts test/careful-search-pattern.test.ts test/freeze-session-scope.test.ts)
-          for file in "${files[@]}"; do test -f "$file"; done
-          bun test --timeout=30000 "${files[@]}"
-      - name: Exercise native agent ownership and linked settings
-        env:
-          TMPDIR: /tmp
+          bash scripts/ci-side-by-side.sh \
+            'memory import: bun test --timeout=30000 test/gstack-memory-ingest.test.ts' \
+            'plan count: bun test --timeout=30000 test/plan-count-file-permission.test.ts'
+      # Native agent ownership and linked settings run on the short temp root.
+      - name: Run the named macOS regressions, part 2
+        if: matrix.part == 2
         run: |
-          files=(browse/test/terminal-agent-lifecycle.test.ts browse/test/terminal-agent-native-observation.test.ts browse/test/terminal-agent-watchdog.test.ts browse/test/server-embedder-terminal-port.test.ts browse/test/server-factory.test.ts test/gstack-settings-hook-symlink.test.ts test/gstack-settings-hook-schema-aware.test.ts)
-          for file in "${files[@]}"; do test -f "$file"; done
-          bun test "${files[@]}"
+          bash scripts/ci-side-by-side.sh \
+            'Codex probe and shell tools: bun test --timeout=30000 test/codex-probe-subcommands.test.ts test/spec-template-invariants.test.ts test/hook-json-string.test.ts test/regression-issue3024-zsh-sourced-helpers.test.ts test/regression-issue3680-ubicloud-bsd-userland.test.ts test/regression-issue4981-bsd-mv-publish.test.ts' \
+            'browser and guards: bun test --timeout=30000 browse/test/chromium-profile-isolation.test.ts browse/test/proxy-env-daemon.test.ts browse/test/proxy-direct-launch-args.test.ts test/freeze-session-scope.test.ts' \
+            'careful: bun test --timeout=30000 test/careful-search-pattern.test.ts' \
+            'agent ownership and linked settings: TMPDIR=/tmp bun test browse/test/terminal-agent-lifecycle.test.ts browse/test/terminal-agent-native-observation.test.ts browse/test/terminal-agent-watchdog.test.ts browse/test/server-embedder-terminal-port.test.ts browse/test/server-factory.test.ts test/gstack-settings-hook-symlink.test.ts test/gstack-settings-hook-schema-aware.test.ts'
 
   typecheck:
     needs: [reuse, docs-scope]

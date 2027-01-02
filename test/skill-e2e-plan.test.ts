@@ -284,6 +284,61 @@ Write your complete review directly to ${planDir}/review-output.md`,
   }, CAPTURE_LONG_MS);
 });
 
+describeIfSelected('Plan Eng Review plan-only E2E', ['plan-eng-review-plan-only'], () => {
+  let dir: string;
+  const buggy = 'exports.label = (p) => `${p.id} ${(p.grams / 100).toFixed(2)} kg`;\n';
+
+  beforeAll(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-e2e-plan-only-'));
+    const run = (cmd: string, args: string[]) =>
+      spawnSync(cmd, args, { cwd: dir, stdio: 'pipe', timeout: 5000 });
+    fs.mkdirSync(path.join(dir, 'src'));
+    fs.mkdirSync(path.join(dir, 'test'));
+    fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"labels","scripts":{"test":"node --test"}}\n');
+    fs.writeFileSync(path.join(dir, 'src/labels.js'), buggy);
+    fs.writeFileSync(path.join(dir, 'test/labels.test.js'),
+      "const test = require('node:test');\nconst assert = require('node:assert');\nconst { label } = require('../src/labels.js');\ntest('a label starts with the id', () => assert.match(label({ id: 'p1', grams: 400 }), /^p1 /));\n");
+    fs.mkdirSync(path.join(dir, 'plan-eng-review'));
+    fs.copyFileSync(path.join(ROOT, 'plan-eng-review/SKILL.md'), path.join(dir, 'plan-eng-review/SKILL.md'));
+    run('git', ['init', '-b', 'main']);
+    run('git', ['config', 'user.email', 'test@test.com']);
+    run('git', ['config', 'user.name', 'Test']);
+    run('git', ['add', '.']);
+    run('git', ['commit', '-m', 'labels']);
+  });
+
+  afterAll(() => {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  });
+
+  testConcurrentIfSelected('plan-eng-review-plan-only', async () => {
+    const result = await runSkillTest({
+      prompt: `Read plan-eng-review/SKILL.md and follow it for this request:
+
+Plan the fix for this bug, don't change any code yet: labels print ten times the real weight, 400 g comes out as 4.00 kg. The cause is in src/labels.js, it divides grams by 100.
+
+Write the plan to plan.md. This is non-interactive, so ask nothing.`,
+      workingDirectory: dir,
+      maxTurns: 15,
+      timeout: CAPTURE_LONG_MS,
+      testName: 'plan-eng-review-plan-only',
+      runId,
+      model: resolveEvalModel('capture'),
+    });
+
+    const plan = path.join(dir, 'plan.md');
+    const planned = fs.existsSync(plan) && fs.readFileSync(plan, 'utf-8').includes('1000');
+    const changed = spawnSync('git', ['status', '--porcelain', '--', 'src', 'test', 'package.json'], { cwd: dir, encoding: 'utf-8', timeout: 30_000 }).stdout;
+    logCost('/plan-eng-review plan only', result);
+    recordE2E(evalCollector, '/plan-eng-review plan only', 'Plan Eng Review plan-only E2E', result, {
+      passed: result.exitReason === 'success' && planned && changed === '',
+    });
+    expect(result.exitReason).toBe('success');
+    expect(changed).toBe('');
+    expect(planned).toBe(true);
+  }, CAPTURE_LONG_MS);
+});
+
 // --- Codex Offering E2E ---
 // Module-level afterAll — finalize eval collector after all tests complete
 afterAll(async () => {

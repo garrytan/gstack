@@ -1,0 +1,1 @@
+Installing gstack on Windows is quicker: `./setup` goes straight to downloading its browser when the computer has none, and its skill links and startup checks start far fewer programs. For contributors, the macOS tests of a pull request run on two machines at once and the Windows check takes about a minute and a half, so a check can be green two minutes after the push.

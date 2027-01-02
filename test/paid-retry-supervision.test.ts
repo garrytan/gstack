@@ -63,7 +63,7 @@ test('source allowances retain all captures, cases, and finalization grace', () 
   expect(read('test/skill-e2e-auq-matrix.test.ts').match(/^    skill: '/gm)).toHaveLength(4);
   expect(timeoutExpressions('test/skill-e2e-auq-matrix.test.ts')).toEqual(['CAPTURE_MS']);
   expect(timeoutExpressions('test/skill-e2e-plan.test.ts')).toEqual([
-    'PTY_MS', 'CAPTURE_LONG_MS', 'CAPTURE_LONG_MS',
+    'PTY_MS', 'CAPTURE_LONG_MS', 'CAPTURE_LONG_MS', 'CAPTURE_LONG_MS',
   ]);
 });
 
