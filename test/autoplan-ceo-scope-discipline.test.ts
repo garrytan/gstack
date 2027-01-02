@@ -92,8 +92,8 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
   });
 
   test('all three pages carry the same questions about the right thing to build', () => {
-    for (const rel of ['plan-ceo-review/SKILL.md', 'autoplan/SKILL.md', 'autoplan/DRIVER.md']) {
-      expect(flat(read(rel)), rel).toContain(flat(generateRightThing()));
+    for (const [rel, args] of [['plan-ceo-review/SKILL.md'], ['autoplan/SKILL.md', ['steps']], ['autoplan/DRIVER.md', ['steps']]] as const) {
+      expect(flat(read(rel)), rel).toContain(flat(generateRightThing(args && [...args])));
     }
   });
 
