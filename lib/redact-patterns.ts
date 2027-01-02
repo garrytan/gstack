@@ -27,6 +27,8 @@
  * absent, match[0] is the span.
  */
 
+import { TEMPLATE_WORDS } from "./template-words";
+
 export type Tier = "HIGH" | "MEDIUM" | "LOW";
 
 export type Category =
@@ -1574,55 +1576,20 @@ function quotedAt(line: string, i: number): { text: string; end: number } | null
  * it, and a dotenv or shell line (`X=\`…\``), report as before.
  * - Slots hold names, reads, calls, operators and numbers. A shell default
  *   (`${X:-…}`), a comment or an escape is not read.
- * - Text, a slot's string literals, its numbers and nested templates
- *   included, is under 8 characters in all, so a key split into pieces is
- *   read whole, or reads as words (readsAsWords). A passphrase is words too,
- *   so a line that names a password, secret, credential or DSN gets the
- *   length rule alone.
+ * - Of the text, with a slot's string literals, its numbers and nested
+ *   templates, less than 8 characters are left once the words in
+ *   TEMPLATE_WORDS and plain separators are taken out, so a key split into
+ *   pieces is read whole. On a line that names a password, secret, credential
+ *   or DSN everything counts.
  */
 const SLOT_TOKEN = /[ \t]+(?:[-+*/%][ \t]+)?|env(?:\?\.)?\[(["'])[A-Z][A-Z0-9_]*\1\]|[A-Za-z_$][\w$]*|\d{1,7}(?!\w)|=>|[=!]==?|&&|\|\||\?\?|:(?!\?)|[.,()[\]{}!?<>]/y;
-const ENCODING_NAME = /^(?:utf-?8|base64(?:url)?|sha\d{1,3}|md5)$/;
+const ENCODING_NAME = /^(?:utf-?8|base64(?:url)?|hex|sha\d{1,3}|md5)$/;
 const TEMPLATE_LINE_CHARS = 2000;
-const TEMPLATE_DIGITS = 4;
+const TEMPLATE_SEPARATORS = /[_.\-|:/#=;,()?[\]<>]/g;
+const PASSPHRASE_NAME = /pass(?:w|ph|c|\b|_)|pwd|secret|credential|private|dsn/i;
 const NAME_DIGITS = 6;
-const PASSPHRASE_NAME = /pass(?:w|ph|c|\b|_)|pwd|secret|credential|private|dsn|auth(?!or)|(?:user|login|email|account|client)\w*\)*\}:[A-Za-z]/i;
 type TemplateParts = { texts: string[]; names: string[]; digits: number };
 
-/**
- * The 160 letter pairs that cover 87% of the pairs in the words of 16 public
- * TypeScript projects, as a first letter and the letters that follow it. At
- * WORD_PAIRS, 93% of the fixed text in those projects' templates reads as
- * words, and under 2% of random lowercase strings of 12 to 24 letters do.
- */
-const LETTER_PAIRS = new Set(
-  "abcdgilmnprstuy baelo caehklortu daeios eacdeflmnprstvx faior ge haeio iacdeglmnorstv ke ladeilostuy maeiop nacdegiost ocdlmnoprstuvw paelort qu radeinorstuy sacehiopstu taehiorstuy uelmnprst vaei wai xpt yp".split(" ").flatMap(([first, ...next]) => next.map((letter) => first + letter)),
-);
-const WORD_PAIRS = 0.6;
-/**
- * Letters whose case changes at most every three letters, in runs made of
- * common pairs: all together, and each run from 8 letters on. Of the shorter
- * ones, one may be no word (`cfg`), so a key in groups of four does not hide
- * behind the words of a URL.
- */
-function readsAsWords(text: string): boolean {
-  const runs = (text.match(/[A-Za-z]+/g) ?? []).map((run) => ({
-    length: run.length,
-    words: run.match(/[A-Z]?[a-z]+|[A-Z]+/g)!.length,
-    common: Array.from(run.slice(1).toLowerCase(), (letter, i) => LETTER_PAIRS.has(run[i]!.toLowerCase() + letter)).filter(Boolean).length,
-  }));
-  const sum = (key: "length" | "words" | "common") => runs.reduce((total, run) => total + run[key], 0);
-  const reads = (run: { length: number; common: number }, share: number) => run.common >= share * (run.length - 1);
-  return (
-    sum("length") >= 3 * sum("words") &&
-    sum("common") >= WORD_PAIRS * (sum("length") - runs.length) &&
-    runs.every((run) => run.length < 8 || (run.length >= 3 * run.words && reads(run, WORD_PAIRS))) &&
-    runs.filter((run) => run.length >= 3 && (run.length < 3 * run.words || !reads(run, 0.5))).length <= 1
-  );
-}
-/** Fixed text that reads as words, with at most one of them in capitals. */
-function isWordText(text: string): boolean {
-  return (text.match(/(?<![A-Za-z])[A-Z]{3,}(?![A-Za-z])/g) ?? []).length <= 1 && !/[^A-Za-z\s_.\-|:/#=;,()?[\]<>]/.test(text) && readsAsWords(text);
-}
 /** The index after the closing backtick; -1 when the template holds anything else or does not close on its line. */
 function readTemplate(line: string, open: number, parts: TemplateParts): number {
   let from = open + 1;
@@ -1670,19 +1637,21 @@ function readSlot(line: string, start: number, parts: TemplateParts): number {
 const NEXT_LINES_CHARS = 1000;
 const NEXT_LINES_GAP = /^(?:[\s)\]}]+|\/\/[^\n]*|\/\*[^*]*(?:\*(?!\/)[^*]*)*\*\/)*/;
 /**
- * True when the lines after a value can't join a key to it. Blank lines,
- * comments and closing brackets are stepped over, and in a diff the sign and
- * a deleted line after an added one. Without a closing `,` or `;`, something
- * new has to start there or the text has to end. With one, or past a bracket,
- * a chain (`}).concat("<key>")`) holds no secret-shaped text.
+ * True when the lines after a value visibly start something new: a name, a
+ * property, a tag, or the end of the text. Blank lines, comments and closing
+ * brackets are stepped over, and in a diff the sign and a deleted line after
+ * an added one. Anything that could go on with the value or its brackets, an
+ * operator, a chain or a bare string, is not.
  */
-function nextLinesHoldNoKey(input: string, from: number, sign: string, ended: boolean): boolean {
+function nextLinesStartAnew(input: string, from: number, sign: string, ended: boolean): boolean {
   const text = input.slice(from, from + NEXT_LINES_CHARS);
   const code = sign === "+" ? text.replace(/\n-[^\n]*/g, "").replace(/\n[ +]/g, "\n") : sign === "-" ? text.replace(/\n[ -]/g, "\n") : text;
-  const next = code.replace(NEXT_LINES_GAP, "");
-  if (next === "") return ended || text.length < NEXT_LINES_CHARS;
-  if (/^(?!(?:as|in|instanceof|satisfies)\b)[A-Za-z_$@{;,]/.test(next)) return true;
-  return ended && !(/^[^A-Za-z]/.test(next) && next.split(/[;,]?\n(?=\s*[A-Za-z_$]+\b(?!\())/, 1)[0]!.split(TEMPLATE_TEXT_BREAK).some(isSecretShapedValue));
+  const gap = NEXT_LINES_GAP.exec(code)![0];
+  const next = code.slice(gap.length);
+  if (next === "") return text.length < NEXT_LINES_CHARS;
+  if (/^(?:(?!(?:as|in|instanceof|satisfies)\b)[A-Za-z_$@{;]|\x60{3}|\\ No newline)/.test(next)) return true;
+  const separated = /[)\]}]/.test(gap) ? /^,\s*(?=\S)/.exec(next)?.[0] : ended ? "" : undefined;
+  return separated !== undefined && /^(?:[A-Za-z_$@{)\]}]|\/[/*]|\.\.\.|(["'])[\w$./-]+\1[ \t]*:|\[[\w$.]+\][ \t]*:)/.test(next.slice(separated.length));
 }
 /** True when env.kv skipped into a template to reach its span, which then counts only when it is secret-shaped. */
 function skipsIntoTemplate(match: RegExpExecArray): boolean {
@@ -1700,11 +1669,13 @@ function isSecretFreeTemplate(span: string, match: RegExpExecArray): boolean {
   if (close < 0 || parts.texts.length < 2) return false;
   const tail = line.slice(close);
   if (!(jsx ? /^\}[ \t]*(?:\/?>)?[ \t]*$/ : /^[ \t)\]}]*(?:[,;][ \t)\]}]*)*$/).test(tail)) return false;
-  if (parts.names.join("").replace(/\D/g, "").length > NAME_DIGITS || !parts.names.every((name) => name.length < 12 || readsAsWords(name))) return false;
-  const passphrase = PASSPHRASE_NAME.test(head) || PASSPHRASE_NAME.test(line);
-  const short = parts.texts.join("").replace(/\s+/g, "").length + parts.digits < 8;
-  if (!short && (passphrase || parts.digits > TEMPLATE_DIGITS || !isWordText(parts.texts.join(" ")))) return false;
-  return jsx || nextLinesHoldNoKey(match.input, start + line.length, head[0]!, /[,;]/.test(tail));
+  const names = parts.names.join("");
+  if (names.replace(/\D/g, "").length > NAME_DIGITS || parts.names.some(isSecretShapedValue)) return false;
+  const named = PASSPHRASE_NAME.test(head) || PASSPHRASE_NAME.test(line);
+  const text = parts.texts.join(" ");
+  const left = named ? text : text.replace(/[A-Z]?[a-z]+|[A-Z]+(?![a-z])/g, (word) => (TEMPLATE_WORDS.has(word.toLowerCase()) ? "" : word)).replace(TEMPLATE_SEPARATORS, "");
+  if (left.replace(/\s+/g, "").length + parts.digits >= 8) return false;
+  return jsx || nextLinesStartAnew(match.input, start + line.length, head[0]!, /[,;]/.test(tail));
 }
 
 /**

@@ -239,6 +239,37 @@ describe("a key written in or beside a template still reports", () => {
     ], true);
   });
 
+  test("letters in any grouping, a passphrase, and every way past a closing bracket", () => {
+    const url = "https://accounts.example.com/service/client/tokens/";
+    const body = t("${prefix}${suffix}");
+    const pairs = ["QX", "VM", "LP", "RT", "KW", "YN", "BH", "JD"].join("-");
+    const phrase = ["correct", "horse", "battery", "staple"].join("-");
+    const words = j("Otter", "Quartz", "Maple");
+    expectEach([
+      `const auth = ({\n  token: ${body},\n}) as any || "${S}";`,
+      `const auth = ({\n  token: ${body},\n}) satisfies Auth || "${S}";`,
+      `const auth = [\n  token = ${body},\n].concat(\n  region,\n  "${S}",\n);`,
+      `const auth = ({\n  token: ${body},\n}).token ??\n  process.env.FALLBACK_TOKEN ??\n  "${S}";`,
+      `const auth = ({\n  password: ${body},\n}).password || "${HUMAN}";`,
+      `const auth = ({\n  password: ${body},\n}).password || "${j("MySuper", "SecretPass2026")}";`,
+      `const auth = ({\n  token: ${body},\n}).token + "${j("Qx9vL2", "mZp8Rt")}" + "${j("4Kw7Yn", "3Bh2Jd")}";`,
+      `const auth = ({\n  apiKey: ${body},\n}).apiKey || "${["JBSW", "YPDF", "HPKP", "KXPQ"].join("-")}";`,
+      `const auth = ({\n  token: ${body},\n  // ${"note ".repeat(210)}\n}).token || "${S}";`,
+      `const auth = [\n  token = ${body}\n  , "${S}"\n].join("");`,
+      `const auth = [\n  token = ${body},\n  "${S}",\n].join("");`,
+      `  authorization_token: ${t("${env}-" + phrase)},`,
+      `  "authorization-token": ${t("${env}-" + phrase)},`,
+      `  token: ${t("${user.id}:" + words)},`,
+      `  token: ${t("${user.trim()}:" + words)},`,
+      `  token: ${t("${user}:_" + ["Otter", "Quartz", "Maple"].join("-"))},`,
+      `  token: ${t('${Buffer.from(' + t("${user.id}:" + phrase) + ').toString("base64")}')},`,
+      `  apiKey: ${t(url + "${env}-" + pairs)},`,
+      `  apiKey: ${t(url + '${cfg.apiKey ?? "' + pairs + '"}')},`,
+      `  apiKey: ${t("${env}-" + j("OLDYVEPH", "EERKEMNM"))},`,
+      `  apiKey: ${t("${env}-" + ["JATera", "RINOst", "NSTLer", "EOREin"].join("-"))},`,
+    ], true);
+  });
+
   test("redacting the text takes the key out", () => {
     for (const line of [`  apiKey: ${t('${cfg || "' + S + '"}')},`, `  apiKey: ${t('Bearer ${"' + S + '"}')},`, `  token: ${t("Bearer ${prefix}" + S)},`])
       expect(redactFindingSpans(line, { repoVisibility: "private", processEnv: {} })).not.toContain(S);
@@ -258,7 +289,9 @@ describe("a template that only builds its value gives no finding (gstack#6046)",
       `  session_key: ${t("${ids[0]}-${Date.now()}")} });`,
       `+  token: ${t("${prefix}${suffix}")},`,
       `+  token: ${t("${prefix}${suffix}")}\n+}\n+\n+export default client;`,
-      `await send({\n  token: ${t("${prefix}${suffix}")},\n}).expect(200);`,
+      `await send({\n  token: ${t("${prefix}${suffix}")},\n});\nawait done();`,
+      `await send({\n  token: ${t("${prefix}${suffix}")},\n  "x-id": id,\n});`,
+      `await send({\n  auth: {\n    token: ${t("${prefix}${suffix}")},\n  },\n  id,\n});`,
       `        key={${t("${item.id}-${index}")}}`,
       `        key={${t("${item.id}-${index}")}}>`,
       `        key={${t("${item.id}-${index}")}}\n        className="row"`,
@@ -277,6 +310,8 @@ describe("a template that only builds its value gives no finding (gstack#6046)",
       `  key: ${t("${over.day}|${over.groomerId}|over_tough|")},`,
       `  cache_key: ${t("user-profile-${user.id}")},`,
       `        key={${t("row-${item.id}-${index}")}}`,
+      `  apiKey: ${t("tr_dev_${slug}_b")},`,
+      `  cookie: ${t("session=${id}; path=/; max-age=3600")};`,
     ], false);
   });
 });
