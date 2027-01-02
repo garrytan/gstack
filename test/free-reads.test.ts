@@ -228,7 +228,7 @@ describe('records and pauses on GitHub', () => {
     copy('scripts/free-reads.ts');
     fs.mkdirSync(path.join(home, 'test'), { recursive: true });
     fs.writeFileSync(path.join(home, A), 'one');
-    Bun.spawnSync(['git', 'init', '-q', '--bare', origin]);
+    Bun.spawnSync(['git', 'init', '-q', '--bare', origin], { timeout: 10_000 });
     run('git', ['init', '-q', '-b', 'main']);
     run('git', ['add', '-A']);
     run('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'one']);

@@ -31,7 +31,11 @@ export function pinProblem(uses: string): string | null {
 /** Every `uses:` in a workflow (job steps and reusable-workflow jobs) or composite action. */
 export function usesReferences(document: any): string[] {
   const refs: string[] = [];
+  const seen = new Set<unknown>();
   const steps = (list: any) => {
+    // Jobs that share one list of steps (a YAML anchor) share its `uses:` lines.
+    if (seen.has(list)) return;
+    seen.add(list);
     for (const step of Array.isArray(list) ? list : []) if (typeof step?.uses === 'string') refs.push(step.uses);
   };
   for (const job of Object.values<any>(document?.jobs ?? {})) {

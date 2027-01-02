@@ -559,7 +559,7 @@ type CliOptions = {
   /** Set only by --job-setup-seconds (with --ci-plan): the matrix then carries each shard's job timeout. */
   jobSetupSeconds?: number;
   /** Set only by --shard-budget-seconds (with --windows-only --ci-plan): --shards is then a floor. */
-  shardBudgetSeconds?: number; laterShards?: number; passedBefore: string | null;
+  shardBudgetSeconds?: number; laterShards?: number; passedBefore?: string;
 };
 
 export function parseCliOptions(argv: string[]): CliOptions {
@@ -579,8 +579,8 @@ export function parseCliOptions(argv: string[]): CliOptions {
   let jobSetupSeconds: number | undefined;
   let shardBudgetSeconds: number | undefined, laterShards: number | undefined;
   let junitDir: string | undefined, recordFile: string | undefined;
-  const paths: Record<'ciPlan' | 'ciRun' | 'ciVerify' | 'result' | 'results' | 'filesFrom' | 'passedBefore', string | null> = {
-    passedBefore: null, ciPlan: null, ciRun: null, ciVerify: null, result: null, results: null, filesFrom: null,
+  const paths: Record<'ciPlan' | 'ciRun' | 'ciVerify' | 'result' | 'results' | 'filesFrom', string | null> & { passedBefore?: string } = {
+    ciPlan: null, ciRun: null, ciVerify: null, result: null, results: null, filesFrom: null,
   };
   const pathFlag = (flag: string, key: keyof typeof paths) => (next: () => string | undefined) => {
     const value = next();
