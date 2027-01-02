@@ -346,7 +346,8 @@ describe('terminal-agent owned lifecycle regression', () => {
       stdio: ['ignore', 'ignore', 'ignore'],
     });
     try {
-      expect(await waitFor(() => fs.existsSync(stateFile))).toBe(true);
+      // A cold start of the whole server took over 3s on a Mac that ran three other test processes (run 53297397018).
+      expect(await waitFor(() => fs.existsSync(stateFile), 8000)).toBe(true);
       expect(await waitFor(() => {
         const record = readAgentRecord(stateDir);
         return !!record && record.pid > 0 && isOurAgent(record, daemon.pid);
@@ -367,5 +368,5 @@ describe('terminal-agent owned lifecycle regression', () => {
       try { daemon.kill('SIGKILL'); } catch {}
       await daemon.exited;
     }
-  }, 15000);
+  }, 30000);
 });

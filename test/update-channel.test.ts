@@ -15,7 +15,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { runBin } from './helpers/run-bin';
-import { isolatedEnv } from './helpers/state-root-isolation';
+import { guardStateRoots, isolatedEnv } from './helpers/state-root-isolation';
+
+guardStateRoots();
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const HELPER = path.join(ROOT, 'bin', 'gstack-update-channel.sh');
