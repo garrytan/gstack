@@ -179,6 +179,30 @@ _gstack_hr_generated() {
   return 1
 }
 
+# _gstack_hr_all_generated TREE REAL — succeeds when TREE holds nothing but
+# files and folders and every file passes _gstack_hr_generated. Looks for the
+# banner in all files with one process: on Windows each process costs about
+# 20 ms, and a tree has over 100 files.
+_gstack_hr_all_generated() {
+  local tree="$1" real="$2" e banner nl='
+'
+  [ -z "$(find "$tree" ! -type d ! -type f -print 2>/dev/null)" ] || return 1
+  banner="$nl$(find "$tree" -type f -exec env LC_ALL=C awk '
+    FNR == 1 { n = 0; a = 0; d = 0 }
+    !d && n < 8192 {
+      line = substr($0, 1, 8192 - n); n += length($0) + 1
+      if (!a && (i = index(line, "<!-- AUTO-GENERATED from "))) { a = 1; line = substr(line, i + 25) }
+      if (a && index(line, "<!-- Regenerate: bun run gen:skill-docs -->")) { print FILENAME; d = 1 }
+    }' {} + 2>/dev/null)$nl"
+  while IFS= read -r e; do
+    [ -n "$e" ] || continue
+    case "$banner" in *"$nl$e$nl"*) continue ;; esac
+    _gstack_hr_generated "$e" "$tree" "$real" || return 1
+  done <<EOF
+$(find "$tree" -type f -print 2>/dev/null)
+EOF
+}
+
 # gstack_prune_host_renders ROOT — prune the render dir of every host the
 # record does not name. For each tree it changes, prints the kept paths and a
 # summary; every path is listed in the backup's prune.log. A tree with nothing
@@ -186,7 +210,7 @@ _gstack_hr_generated() {
 # could not be backed up (it is then left in place). Needs GSTACK_STATE_ROOT.
 gstack_prune_host_renders() {
   local root="$1" real recorded pair host dir tree backup e rel target rc=0
-  local n_backed n_links n_kept n_dirs kept_lines lines nl='
+  local files dirs n_backed n_links n_kept n_dirs kept_lines lines nl='
 '
   real="$(cd "$root" 2>/dev/null && pwd -P)" || return 0
   [ -f "$(gstack_render_hosts_file "$root")" ] || return 0
@@ -197,6 +221,24 @@ gstack_prune_host_renders() {
     case "$recorded" in *" $host "*) continue ;; esac
     if [ -L "$tree" ] || [ ! -d "$tree" ]; then continue; fi
     n_backed=0; n_links=0; n_kept=0; n_dirs=0; kept_lines=""; lines=""
+    # Nothing to keep: move the whole tree at once. When that fails, the loop
+    # below moves what it can, file by file.
+    if [ ! -e "$backup/$dir" ] && _gstack_hr_all_generated "$tree" "$real"; then
+      files="$(find "$tree" -type f -print 2>/dev/null)"; dirs="$(find "$tree" -depth -type d -print 2>/dev/null)"
+      if mkdir -p "$backup" && mv "$tree" "$backup/$dir" 2>/dev/null; then
+        while IFS= read -r e; do
+          [ -n "$e" ] || continue
+          n_backed=$((n_backed + 1)); lines="${lines}backed up	${e#"$real"/}	generated$nl"
+        done <<EOF
+$files
+EOF
+        while IFS= read -r e; do
+          n_dirs=$((n_dirs + 1)); lines="${lines}removed dir	${e#"$real"/}	empty$nl"
+        done <<EOF
+$dirs
+EOF
+      fi
+    fi
     while IFS= read -r e; do
       [ -n "$e" ] || continue
       rel="${e#"$real"/}"
