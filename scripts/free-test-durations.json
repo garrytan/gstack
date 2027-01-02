@@ -1475,7 +1475,7 @@
     "test/stale-local-base.test.ts": 995,
     "test/stamp-templates.test.ts": 617,
     "test/state-root-config-merge.test.ts": 2259,
-    "test/state-root-isolation.test.ts": 87537,
+    "test/state-root-isolation.test.ts": 1500,
     "test/state-root-one-variable.test.ts": 3052,
     "test/state-root-parity.test.ts": 245,
     "test/state-root-ratchet.test.ts": 483,

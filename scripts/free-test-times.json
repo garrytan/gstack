@@ -2167,11 +2167,6 @@
    "the whole file is read the way the scanner reads it a control character beside the value, in a file with a NUL": 606,
    "the whole file is read the way the scanner reads it a line just under the size one scan takes": 2121
   },
-  "test/state-root-isolation.test.ts": {
-   "state-root isolation guard test/update-channel.test.ts passes and writes nothing to an exported state root or HOME": 32600,
-   "state-root isolation guard test/update-channel-setup.test.ts passes and writes nothing to an exported state root or HOME": 54198,
-   "state-root isolation guard test/outside-voice-preflight.test.ts passes and writes nothing to an exported state root or HOME": 619
-  },
   "test/taken-skill-name.test.ts": {
    "Claude Code: a name the person already uses only the taken ones are renamed, a second run changes nothing, and the plain name comes back": 7363,
    "Claude Code: a name the person already uses both names taken: gstack's stays out, and setup says so": 2337,

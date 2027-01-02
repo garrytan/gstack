@@ -1,0 +1,1 @@
+Three test files that prove gstack never writes to your real settings no longer run a second time for that proof: they check it while they run once. A Mac check that gave gstack's browser server three seconds to start now gives it eight, because a busy Mac needed longer.

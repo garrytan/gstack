@@ -9,7 +9,9 @@ import { validateOutsideReview } from '../lib/outside-review-result';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { ALL_HOST_CONFIGS } from '../hosts';
 import { expectMentions, expectTokens } from './helpers/prompt-structure';
-import { isolatedEnv } from './helpers/state-root-isolation';
+import { guardStateRoots, isolatedEnv } from './helpers/state-root-isolation';
+
+guardStateRoots();
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const TEMP = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-outside-preflight-'));

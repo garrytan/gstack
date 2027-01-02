@@ -11,6 +11,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, rmSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { cleanupFixtures, cleanupSeed, makeFixture, makeSource, runSetup, type Fixture } from './helpers/install-fixture';
+import { guardStateRoots } from './helpers/state-root-isolation';
+
+guardStateRoots();
 
 afterEach(cleanupFixtures);
 afterAll(cleanupSeed);
