@@ -5,7 +5,9 @@
  * 2026-10-03 periodic and gate census artifacts (run 37151477069, commit
  * ac20ef1), whose report counted deselections as SKIPPED 82/282 and left
  * 72/24 testcases unattributed. Budget records follow the current declared
- * policy (plan-mode-no-op: 2,520,000 ms since its plan-eng-review member retired, GST-1698).
+ * policy. The gate fixture's plan-mode shard is re-shaped to
+ * test/skill-e2e-office-hours-auto-mode.test.ts, a whole-file case like the
+ * retired one it was captured from.
  * The periodic fixture is re-shaped to the current case shards: with /qa removed
  * its fix-loop shard is re-shaped to the design-consultation-existing case shard
  * (its ten skipped siblings are sibling deselections), and the review carve runs as a case of the consolidated
@@ -74,7 +76,7 @@ describe('census attribution from the 2026-10-03 artifacts', () => {
     expect(r.out).toContain('    13  periodic-tier case (this lane runs gate)');
     expect(r.out).toContain(`     2  ${DESELECTION_REASONS.hook}`);
     expect(r.out).toContain(`  ⚠ test/skill-e2e-aside.test.ts (5 skipped — 2 ${DESELECTION_REASONS.hook}; 3 periodic-tier case (this lane runs gate))`);
-    expect(r.history.map(record => `${record.case}:${record.outcome}`).sort()).toEqual(['plan-mode-no-op:passed', 'retro-base-branch:passed']);
+    expect(r.history.map(record => `${record.case}:${record.outcome}`).sort()).toEqual(['office-hours-auto-mode:passed', 'retro-base-branch:passed']);
   });
 
   test('a selected in-lane case that skipped is SKIPPED with its reason; an unattributable testcase is listed by name', () => {
@@ -170,7 +172,7 @@ describe('a case shard\'s result records are its one case\'s cost (2026-10-26 tr
 });
 
 describe('record builders attach ledger sessions and failure causes (plan 0.1/0.2)', () => {
-  const noOp = (dir: string) => path.join(dir, 'paid-slice-1-a1', 'shards', 'skill-e2e-plan-mode-no-op');
+  const noOp = (dir: string) => path.join(dir, 'paid-slice-1-a1', 'shards', 'skill-e2e-office-hours-auto-mode');
   const failNoOp = (dir: string) => {
     const file = path.join(noOp(dir), 'junit.xml');
     fs.writeFileSync(file, fs.readFileSync(file, 'utf8')
@@ -185,7 +187,7 @@ describe('record builders attach ledger sessions and failure causes (plan 0.1/0.
 
   test('a JUnit-only PTY case gets failure_cause and sessions from its ledger; failure_class is unchanged', () => {
     const r = report('gate', failNoOp);
-    const noOpRecord = r.history.find(record => record.case === 'plan-mode-no-op');
+    const noOpRecord = r.history.find(record => record.case === 'office-hours-auto-mode');
     expect(noOpRecord).toMatchObject({ outcome: 'failed', failure_class: 'assertion', failure_cause: 'observer_timeout',
       failure_cause_evidence: 'plan-ceo-review: outcome=timeout (no terminal outcome within 180000ms)',
       sessions: [{ key: 'pty:session#1', runner: 'pty', elapsed_ms: 16_800, budget_ms: 180_000, end: 'completed' },
@@ -194,7 +196,7 @@ describe('record builders attach ledger sessions and failure causes (plan 0.1/0.
     // Its five tests run concurrently: JUnit times sum to 346 s, the shard's wall is 176.5 s (lane S A2).
     expect(noOpRecord.duration_ms).toBe(176_495);
     const plain = report('gate', dir => { failNoOp(dir); fs.rmSync(path.join(noOp(dir), 'session-ledger.jsonl')); });
-    const without = plain.history.find(record => record.case === 'plan-mode-no-op');
+    const without = plain.history.find(record => record.case === 'office-hours-auto-mode');
     expect(without.failure_class).toBe(noOpRecord.failure_class);
     expect(without.sessions).toBeUndefined();
     const collector = (dir: string) => JSON.parse(fs.readFileSync(path.join(dir, 'collector-outcomes.json'), 'utf8'));
@@ -273,19 +275,19 @@ describe('red lines carry their values, evidence and a one-case command (plan 0.
 
   test('a rule red shows Expected/Received and selects only its case; the summary fence cannot be broken', () => {
     const r = report('gate', dir => {
-      const file = path.join(dir, 'paid-slice-1-a1', 'shards', 'skill-e2e-plan-mode-no-op', 'junit.xml');
+      const file = path.join(dir, 'paid-slice-1-a1', 'shards', 'skill-e2e-office-hours-auto-mode', 'junit.xml');
       fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/(<testcase name="plan-ceo-review reaches a terminal outcome outside plan mode"[^>]*?) \/>/,
         '$1><failure type="AssertionError" message="expect(received).toBe(expected)&#10;&#10;Expected: &quot;asked&quot;&#10;Received: &quot;```@team&lt;/details&gt;&quot;" /></testcase>'));
       addJudgeRed(dir);
     });
-    const line = r.out.split('\n').find(l => l.includes('✗ plan-mode-no-op'))!;
+    const line = r.out.split('\n').find(l => l.includes('✗ office-hours-auto-mode'))!;
     expect(line).toContain('Expected: "asked" · Received: "```@\u200bteam</details>"');
-    expect(line).toContain('evidence: paid-slice-1-a1/shards/skill-e2e-plan-mode-no-op');
+    expect(line).toContain('evidence: paid-slice-1-a1/shards/skill-e2e-office-hours-auto-mode');
     expect(line).not.toContain('(fetch:');
-    expect(line).toContain('after a repair: bun run scripts/test-paid-shards.ts --tier gate --case plan-mode-no-op');
+    expect(line).toContain('after a repair: bun run scripts/test-paid-shards.ts --tier gate --case office-hours-auto-mode');
     const summary = fs.readFileSync(path.join(r.dir, 'report-summary.md'), 'utf8');
     const lines = summary.split('\n');
-    const at = lines.findIndex(l => l.includes('✗ plan-mode-no-op'));
+    const at = lines.findIndex(l => l.includes('✗ office-hours-auto-mode'));
     const open = lines.slice(0, at).findLast(l => /^`{3,}$/.test(l))!;
     expect(open.length).toBeGreaterThan(3);
     expect(lines.slice(at).find(l => /^`{3,}$/.test(l))).toBe(open);

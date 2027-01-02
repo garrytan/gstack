@@ -140,8 +140,6 @@ test.each(['counting', 'floor'])('%s attempts retain public evidence before actu
   const a = adapter();
   const worker = path.join(a.dir, 'budget-worker.ts');
   try {
-    const entry = fs.readFileSync(path.join(ROOT, 'test/skill-e2e-plan-design-with-ui.test.ts'), 'utf8');
-    expect(entry).toContain('timeoutMs: 600_000 - (Date.now() - startedAt)');
     fs.writeFileSync(worker, `import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {runPlanSkillCounting,runPlanSkillFloorCheck} from ${JSON.stringify(a.runner)};

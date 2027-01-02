@@ -14,13 +14,13 @@ import type { TemplateContext } from '../scripts/resolvers/types';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (...p: string[]) => fs.readFileSync(path.join(ROOT, ...p), 'utf-8');
-const ctx = { skillName: 'plan-design-review', tmplPath: 'plan-design-review/sections/review-sections.md.tmpl' } as TemplateContext;
+const ctx = { skillName: 'plan-design-review', tmplPath: 'plan-design-review/sections/new-look.md.tmpl' } as TemplateContext;
 
 describe('craft resolvers', () => {
   test('plan-design-review carries the five Persuade checks', () => {
     const checks = DESIGN_PERSUADE_CHECKS(ctx);
     expect(checks.split('\n').map(l => l.slice(0, 3))).toEqual(['1. ', '2. ', '3. ', '4. ', '5. ']);
-    expect(read('plan-design-review', 'sections', 'review-sections.md')).toContain(checks);
+    expect(read('plan-design-review', 'sections', 'new-look.md')).toContain(checks);
   });
 });
 

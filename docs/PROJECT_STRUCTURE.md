@@ -46,7 +46,7 @@ gstack/
 │   ├── gen-skill-docs.test.ts    # Tier 1: generator quality (free, <1s)
 │   ├── setup-*.test.ts, relink.test.ts, hook-scripts.test.ts  # Tier 1: setup linker ownership, retired-skill prune, browser hint, rebuild check + Chromium bootstrap (anchor-sliced from setup), gstack-relink, PreToolUse hooks (free)
 │   └── skill-e2e-*.test.ts       # Tier 2: E2E via claude -p (~$3.85/run, split by category)
-├── plan-design-review/  # /plan-design-review skill (report-only design audit)
+├── plan-design-review/  # /plan-design-review skill (makes the screens in a plan work for the people who use them)
 ├── ship/            # Ship workflow skill
 ├── review/          # PR review skill (the review text itself is lib/short-review.ts)
 ├── deslop-shared-libs/ # Recommendations-only audit for worthwhile shared-code extractions

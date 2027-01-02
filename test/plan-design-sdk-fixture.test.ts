@@ -88,8 +88,8 @@ async function exercise(mode: 'success' | 'max-turns' | 'first-timeout' | 'secon
       expect(initial).toContain('WebSocket for real-time activity updates');
       expect(fs.readFileSync(path.join(opts.workingDirectory, 'plan-design-review/SKILL.md'), 'utf8'))
         .toBe(fs.readFileSync(path.join(ROOT, 'plan-design-review/SKILL.md'), 'utf8'));
-      expect(fs.readFileSync(path.join(opts.workingDirectory, 'plan-design-review/sections/review-sections.md'), 'utf8'))
-        .toBe(fs.readFileSync(path.join(ROOT, 'plan-design-review/sections/review-sections.md'), 'utf8'));
+      expect(fs.readFileSync(path.join(opts.workingDirectory, 'plan-design-review/sections/new-look.md'), 'utf8'))
+        .toBe(fs.readFileSync(path.join(ROOT, 'plan-design-review/sections/new-look.md'), 'utf8'));
       expect(rows).toEqual([]);
       expect(opts.publicStreamDiagnostics).toBe(true);
       expect(opts.signal).toBeInstanceOf(AbortSignal); sdkSignal = opts.signal;
@@ -98,11 +98,10 @@ async function exercise(mode: 'success' | 'max-turns' | 'first-timeout' | 'secon
       for (const key of ['model', 'tools', 'allowedTools', 'appendSystemPrompt', 'env']) expect(opts).not.toHaveProperty(key);
       // The harness prompt's properties, in order; its wording is free.
       expect(opts.prompt).toContain('plan-design-review/SKILL.md');
-      expect(opts.prompt).toContain('plan-design-review/sections/review-sections.md');
+      expect(opts.prompt).toContain('plan-design-review/sections/new-look.md');
       expect(opts.prompt).toContain('./plan.md');
-      const ordered = ['Read every lazy section', 'Review all 7 design passes',
-        'EDIT plan.md', 'Persist that complete plan and review with Write', 'Read plan.md back',
-        'Then return a brief, concrete summary'].map(text => opts.prompt.indexOf(text));
+      const ordered = ['natively Read plan-design-review/SKILL.md', 'EDIT plan.md', 'Save the finished plan with Write',
+        'Read plan.md back', 'Then return a brief, concrete summary', 'rating of the plan from 0 to 10'].map(text => opts.prompt.indexOf(text));
       expect(ordered.every(index => index >= 0)).toBe(true);
       expect(ordered).toEqual([...ordered].sort((a, b) => a - b));
       expect(opts.prompt).toMatch(/do not try to browse any URLs/i);

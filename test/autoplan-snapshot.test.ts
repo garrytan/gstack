@@ -240,12 +240,11 @@ describe('methodology preparation is a required snapshot input', () => {
   });
 
   test('source changes after preparation require a new bundle', () => {
-    const f = fixture(); const installed = join(f.dir, 'installed'); mkdirSync(join(installed, 'sections'), { recursive: true });
-    const entry = join(installed, 'SKILL.md'); const section = join(installed, 'sections/review-sections.md');
+    const f = fixture(); const installed = join(f.dir, 'installed'); mkdirSync(installed);
+    const entry = join(installed, 'SKILL.md');
     copyFileSync(join(ROOT, 'plan-design-review/SKILL.md'), entry);
-    copyFileSync(join(ROOT, 'plan-design-review/sections/review-sections.md'), section);
     const method = prepareMethodology('design', entry, f.restore).methodologyPath;
-    writeFileSync(section, readFileSync(section, 'utf8') + '\nAdditional methodology.\n');
+    writeFileSync(entry, readFileSync(entry, 'utf8') + '\nAdditional methodology.\n');
     const before = readdirSync(f.dir).sort();
     expect(() => createSnapshot('design', f.active, f.restore, method)).toThrow('changed');
     expect(readdirSync(f.dir).sort()).toEqual(before);

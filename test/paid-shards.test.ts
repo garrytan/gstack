@@ -276,7 +276,6 @@ describe('case-sharded files', () => {
       for (const id of registered) expect(caseFile(id), id).toBe(file);
     }
     expect(caseFile('plan-design-review-plan-mode')).toBe('test/skill-e2e-design.test.ts');
-    expect(caseFile('plan-design-review-plan-mode-smoke')).toBe('test/skill-e2e-plan-design-plan-mode.test.ts');
     expect(() => caseFile('carve-section-loading')).toThrow(/no paid file statically registers it/);
     expect(caseFile('carve-section-loading-review')).toBe('test/carve-section-loading.test.ts');
   });
@@ -799,12 +798,12 @@ console.log("Ran 1 tests across 1 files. [1ms]"); process.exit(${fail ? 1 : 0});
       else expect(computed || fs.readFileSync(path.join(ROOT, selection.file), 'utf8').includes(CASE_TEST_NAMES[id] ?? id), id).toBe(true);
     }
     expect(unresolved).toEqual([]);
-    expect(caseSelection('plan-mode-no-op')).toEqual({ file: 'test/skill-e2e-plan-mode-no-op.test.ts', mode: 'file', reason: 'the whole file (it registers no other case)' });
+    expect(caseSelection('office-hours-auto-mode')).toEqual({ file: 'test/skill-e2e-office-hours-auto-mode.test.ts', mode: 'file', reason: 'the whole file (it registers no other case)' });
     expect(caseSelection('review-sql-injection')).toMatchObject({ file: 'test/skill-e2e-review.test.ts', mode: 'name' });
     // A single-case file runs whole even when a session option carries the case id (testName: 'office-hours-brain-writeback').
     expect(caseSelection('office-hours-brain-writeback')).toMatchObject({ file: 'test/skill-e2e-office-hours-brain-writeback.test.ts', mode: 'file' });
     // The report's after-a-repair command selects exactly one case: --case when it resolves, else that shard's file.
-    expect(afterRepairCommand('gate', 'plan-mode-no-op', 'test/skill-e2e-plan-mode-no-op.test.ts')).toBe('bun run scripts/test-paid-shards.ts --tier gate --case plan-mode-no-op');
+    expect(afterRepairCommand('gate', 'office-hours-auto-mode', 'test/skill-e2e-office-hours-auto-mode.test.ts')).toBe('bun run scripts/test-paid-shards.ts --tier gate --case office-hours-auto-mode');
     expect(afterRepairCommand('periodic', 'carve-section-loading', 'test/carve-section-loading-qa.test.ts')).toBe('EVALS=1 EVALS_TIER=periodic bun test test/carve-section-loading-qa.test.ts');
   // caseSelection parses every paid file once per registered id; the loop took 4.97 s
   // on a 4-core machine at main (2026-10-26), so the default 5 s budget is not a measurement of anything.
@@ -812,9 +811,9 @@ console.log("Ran 1 tests across 1 files. [1ms]"); process.exit(${fail ? 1 : 0});
 
   test('B4: --list prints the selection; an unknown id exits non-zero before any process starts', () => {
     const run = (args: string[]) => spawnSync(process.execPath, [path.join(ROOT, 'scripts/test-paid-shards.ts'), ...args], { encoding: 'utf8', timeout: 60_000, cwd: ROOT });
-    const listed = run(['--tier', 'gate', '--case', 'plan-mode-no-op', '--list']);
+    const listed = run(['--tier', 'gate', '--case', 'office-hours-auto-mode', '--list']);
     expect(listed.status, listed.stderr).toBe(0);
-    expect(listed.stdout).toContain('--case plan-mode-no-op: 1 trial(s) of test/skill-e2e-plan-mode-no-op.test.ts (kind rule), selects the whole file (it registers no other case), list only');
+    expect(listed.stdout).toContain('--case office-hours-auto-mode: 1 trial(s) of test/skill-e2e-office-hours-auto-mode.test.ts (kind rule), selects the whole file (it registers no other case), list only');
     const unknown = run(['--tier', 'gate', '--case', 'no-such-case']);
     expect(unknown.status).toBe(1);
     expect(unknown.stderr).toContain('--case needs a live E2E case id. Received: no-such-case');
@@ -839,11 +838,11 @@ console.log("Ran 1 tests across 1 files. [1ms]"); process.exit(${fail ? 1 : 0});
     const lines: string[] = [];
     let call = 0;
     try {
-      const verdict = await runCaseDiagnosis('plan-mode-no-op', { trials: 2, evalDirBase, log: line => lines.push(line),
-        commandFor: files => { call++; expect(files).toEqual(['test/skill-e2e-plan-mode-no-op.test.ts']);
+      const verdict = await runCaseDiagnosis('office-hours-auto-mode', { trials: 2, evalDirBase, log: line => lines.push(line),
+        commandFor: files => { call++; expect(files).toEqual(['test/skill-e2e-office-hours-auto-mode.test.ts']);
           return { command: process.execPath, args: ['-e', `console.log("Ran 5 tests across 1 files. [1ms]"); process.exit(${call === 2 ? 1 : 0});`] }; } });
       expect(call).toBe(2);
-      expect(verdict).toMatchObject({ case: 'plan-mode-no-op', kind: 'rule', panel: { n: 2, k: 2 }, passed: 1, status: 'FAIL' });
+      expect(verdict).toMatchObject({ case: 'office-hours-auto-mode', kind: 'rule', panel: { n: 2, k: 2 }, passed: 1, status: 'FAIL' });
       expect(lines.join('\n')).toContain('FAIL 1/2 (✓✗)');
     } finally { fs.rmSync(evalDirBase, { recursive: true, force: true }); }
   });

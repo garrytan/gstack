@@ -68,8 +68,7 @@ describe('manual /codex modes (#3098)', () => {
 
 describe('gstack outside reviews use the same precedence', () => {
   test('rendered gates pass their default to run-with-timeout --effort', () => {
-    for (const [rel, def] of [['plan-design-review/SKILL.md', 'high'],
-      ['design-consultation/sections/proposal-and-preview.md', 'medium']] as const) {
+    for (const [rel, def] of [['design-consultation/sections/proposal-and-preview.md', 'medium']] as const) {
       const text = read(rel);
       expect(text, rel).not.toContain('check-effort');
       const dispatches = text.split('\n').filter(line => /run-with-timeout (--effort \w+ )?\d+ codex (exec|review)\b/.test(line));

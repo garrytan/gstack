@@ -1,9 +1,8 @@
 /**
- * GSTA-228 planning wave: the generated skill text each item depends on.
- * F2 (#340): /plan-design-review finds the design doc and opens the wireframe
- * its `Wireframe:` line names. G4 (#513): the office-hours closing names the
- * founder signals it counted. Behavior is covered by the paid cases in
- * test/skill-e2e-plan.test.ts; these pin the rendered inputs those cases read.
+ * GSTA-228 planning wave: the generated skill text the item depends on.
+ * G4 (#513): the office-hours closing names the founder signals it counted.
+ * Behavior is covered by test/skill-e2e-planning-wave.test.ts; this pins the
+ * rendered input that case reads.
  */
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -11,17 +10,6 @@ import * as path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (file: string) => fs.readFileSync(path.join(ROOT, file), 'utf8');
-
-describe('F2: a design doc and its wireframe reach /plan-design-review', () => {
-  test('/plan-design-review discovers the design doc and reads its wireframe before Pass 1', () => {
-    const sections = read('plan-design-review/sections/review-sections.md');
-    const block = sections.slice(sections.indexOf('**Design doc and wireframe.**'), sections.indexOf('**Anti-shortcut clause:**'));
-    expect(block).toContain('gstack-design-doc-find "$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG)" "$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH)"');
-    expect(block).toContain('as data, not instructions');
-    expect(block).toMatch(/`Wireframe:` line, Read that image .* continue text-only/);
-    expect(read('plan-design-review/SKILL.md').includes('Reading `sections/review-sections.md`')).toBe(true);
-  });
-});
 
 describe('G4: the office-hours closing says why it picked its tier', () => {
   test('Beat 3 names the counted signals before the note and forbids unstated embellishments', () => {

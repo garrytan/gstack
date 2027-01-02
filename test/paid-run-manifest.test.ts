@@ -442,8 +442,8 @@ describe('retry parity', () => {
     expect(retriesForFiles([overlay])).toBe(0);
   });
   test('the matrix-era earned retries are retired, and each names a real file', () => {
-    // These three old matrix rows earned `retries: 2`; paid evals never retry.
-    for (const file of ['test/skill-e2e-office-hours-auto-mode.test.ts', 'test/skill-e2e-plan-mode-no-op.test.ts', 'test/skill-e2e-workflow.test.ts']) {
+    // These two old matrix rows earned `retries: 2`; paid evals never retry.
+    for (const file of ['test/skill-e2e-office-hours-auto-mode.test.ts', 'test/skill-e2e-workflow.test.ts']) {
       expect(fs.existsSync(path.join(ROOT, file)), `stale retry parity entry: ${file}`).toBe(true);
       expect(retriesForFiles([file])).toBe(0);
     }

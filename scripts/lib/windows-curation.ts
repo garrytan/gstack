@@ -578,7 +578,6 @@ export const WINDOWS_PROBE_SAFE: string[] = [
   'test/paid-run-manifest.test.ts',
   'test/paid-shards.test.ts',
   'test/plan-count-completion.test.ts',
-  'test/plan-design-floor-fixture.test.ts',
   'test/pty-skill-seeding-wiring.test.ts',
   'test/regression-issue2091-bsd-mktemp.test.ts',
   'test/regression-pr1169-mktemp-fallbacks.test.ts',

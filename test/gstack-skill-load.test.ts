@@ -607,7 +607,7 @@ describe('load-time injection in renders', () => {
     .filter(dir => fs.existsSync(path.join(ROOT, dir, 'SKILL.md')) && fs.existsSync(path.join(ROOT, dir, 'SKILL.md.tmpl'))
       && fs.readFileSync(path.join(ROOT, dir, 'SKILL.md.tmpl'), 'utf-8').includes('{{PREAMBLE}}'));
 
-  test('every Claude skill with a preamble injects the start (or its preamble, when gated) and grants the helper', () => {
+  test('every Claude skill with a preamble injects the start and grants the helper', () => {
     expect(claudeSkills.length).toBeGreaterThan(40);
     for (const skill of claudeSkills) {
       const text = fs.readFileSync(path.join(ROOT, skill, 'SKILL.md'), 'utf-8');
@@ -616,8 +616,7 @@ describe('load-time injection in renders', () => {
       const injected = text.split('\n').filter(l => INJECTED.test(l));
       expect(injected.length, skill).toBeGreaterThan(0);
       for (const l of injected) expect(l, skill).toMatch(/^!`~\/\.claude\/skills\/gstack\/bin\/gstack-skill-load (?:start --skill "[a-z0-9-]+" --model "[a-z0-9.-]+"|preamble ~\/\.claude\/skills\/gstack\/[a-z0-9-]+\/sections\/preamble\.md)`$/);
-      const gated = skill === 'plan-design-review';
-      expect(injected.some(l => l.includes(' start ')), skill).toBe(!gated);
+      expect(injected.some(l => l.includes(' start ')), skill).toBe(true);
     }
   });
 

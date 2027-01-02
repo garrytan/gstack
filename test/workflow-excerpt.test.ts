@@ -49,26 +49,15 @@ function expectOutsideReviewControlFlow(text: string, promptHeading: string): vo
 describe('workflow judge excerpts', () => {
 
   test('a sliced section is not appended again with its generated header', () => {
-    const text = readWorkflowExcerpt('plan-design-review/SKILL.md', '## Review Sections', ASK_QUESTIONS_HEADING);
+    const text = readWorkflowExcerpt('plan-design-review/SKILL.md', '## Review Sections', '## Finish');
     expect(text.match(/## Review Sections/g)).toHaveLength(1);
-    expect(text).not.toMatch(ASK_QUESTIONS_HEADING);
+    expect(text).not.toContain('## Finish');
     expect(text).not.toContain('AUTO-GENERATED');
   });
 
   test('expands a body before the end marker in the skeleton', () => {
     const text = readWorkflowExcerpt('land-and-deploy/SKILL.md', '## Merge', '## Use it, twice');
     expect(text).toContain('## Release');
-  });
-
-  test('design approval rules precede their use', () => {
-    const design = readWorkflowExcerpt('plan-design-review/SKILL.md', '## Review Sections', ASK_QUESTIONS_HEADING);
-    expectMentions(design, [['wait', 'approval', 'edit']], 'design');
-    const pass4 = design.slice(design.indexOf('### Pass 4:'), design.indexOf('### Pass 5:'));
-    expect(pass4.match(/^### /gm)).toHaveLength(1);
-    expect(pass4).toMatch(/^#### Design Hard Rules$/m);
-    expect(pass4.indexOf('**Pass 4 evaluation:**')).toBeLessThan(pass4.indexOf('\n#### Design Hard Rules'));
-    expect(pass4.indexOf('#### Design Hard Rules')).toBeLessThan(pass4.indexOf('FIX TO 10:'));
-    expect(pass4).toContain('caps this pass below 8');
   });
 
   test('fails closed for missing excerpt markers', () => {

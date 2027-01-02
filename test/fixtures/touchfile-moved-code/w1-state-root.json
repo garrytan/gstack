@@ -18,7 +18,6 @@
     },
     "bin/gstack-paths": {
       "e2e": [
-        "plan-design-with-ui-scope"
       ],
       "llmJudge": []
     },

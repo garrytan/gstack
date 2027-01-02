@@ -51,7 +51,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, mi
 | [`/spec`](../spec/SKILL.md) | untested | **Spec Author** | Writes an issue that's right to build exactly as written: it checks what the request takes for granted against the code and the live system, and changes the request where building it would hurt someone. Files it on GitHub, starts an agent on it if you want, and lets `/gstack-ship` close it on merge. |
 | [`/plan-ceo-review`](#plan-ceo-review) | mixed | **CEO / Founder** | Asks whether the plan is the right thing to build, and fixes it: the cause behind the request, what already does it, who would lose something that works. Say "think bigger" for the 10-star version. |
 | [`/plan-eng-review`](#plan-eng-review) | untested | **Eng Manager** | Checks the plan against the code, finds what it forgot (existing data, parallel runs, other callers, a step that fails halfway) and fixes the plan. |
-| [`/plan-design-review`](#plan-design-review) | untested | **Senior Designer** | Interactive plan-mode design review. Rates each dimension 0-10, explains what a 10 looks like, fixes the plan. Works in plan mode. |
+| [`/plan-design-review`](#plan-design-review) | untested | **Senior Designer** | Goes through the plan's screens as the person who will use them: what they see first, real content, little room, things that change while they look. Fixes the plan, asks you once, and can show mockups to choose from. |
 | [`/design-consultation`](#design-consultation) | untested | **Design Partner** | Build a complete design system from scratch. Knows the landscape, proposes creative risks, generates realistic product mockups. Design at the heart of all other phases. |
 | [`/review`](#review) | untested | **Staff Engineer** | Looks for the bugs that pass CI but blow up in production. Two readers, or four for a large change, go through it without seeing each other's findings, then one pass fixes what's real and another company's model reads the result. The last one tested was "a small lead over plain Opus 5.6, not a proven one" ([result](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-29-capy-review-new-pull-requests-results/README.md)); the text has changed slightly since. The version before it, in v1.115.0.0, on Opus 5.6, caught the same 7 of 11 serious bugs as a plain request, at 16 times the cost, on too few cases to rule out a difference ([result](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-991-review-v1-115-0-0-against-plain-opus/README.md)). An older version was ahead of plain ([older results](https://github.com/garrytan/gstack-evals#results-at-a-glance)). |
 | [`/build-check`](#build-check) | untested | **Build Loop** | Reads the CI config, runs every pull request job that can run on your machine, fixes what is red, and says what it left to CI. |
@@ -284,31 +284,15 @@ What the skill does today: it reads the code the plan touches and what calls it,
 
 Name what to review ("review PLAN.md"), or it takes the active plan-mode file or the plan just written in the conversation. If you only have a request, it writes the plan first. If it can't tell, it asks.
 
-### Review Readiness Dashboard
+### When a review still counts
 
-Every review (CEO, Eng, Design, DX) logs its result. `/plan-design-review` ends with this dashboard:
+Every review (CEO, Eng, Design, DX) logs its result, and `gstack-review-read` says whether it still holds.
 
-```
-+====================================================================+
-|                    REVIEW READINESS DASHBOARD                       |
-+====================================================================+
-| Review          | Runs | Last Run            | Status    | Required |
-|-----------------|------|---------------------|-----------|----------|
-| Eng Review      |  1   | 2026-03-16 15:00    | CLEAR     | YES      |
-| CEO Review      |  1   | 2026-03-16 14:30    | CLEAR     | no       |
-| Design Review   |  0   | —                   | —         | no       |
-+--------------------------------------------------------------------+
-| VERDICT: CLEARED — Eng Review passed                                |
-+====================================================================+
-```
-
-Eng Review is the only required gate (disable with `gstack-config set skip_eng_review true`). CEO and Design are informational — recommended for product and UI changes respectively.
-
-Diff reviews use the `review_freshness` grade computed by `gstack-review-read`, used by the review dashboard. CURRENT requires a clean review, reported complete, of the content that is checked out now. `/review`'s own fixes count as part of what it read: it proves each one and reads its patch before it logs. Tracked edits and non-ignored untracked source both count; an identical commit hash or zero commits since review is not a fallback. The one exception is a head that holds only clean merges of the base on top of the reviewed commit, with the branch's own patch unchanged: it still grades CURRENT, and the reason names the reviewed base ([ship policy](ship-policy.md)).
+Diff reviews use the `review_freshness` grade computed by `gstack-review-read`. CURRENT requires a clean review, reported complete, of the content that is checked out now. `/review`'s own fixes count as part of what it read: it proves each one and reads its patch before it logs. Tracked edits and non-ignored untracked source both count; an identical commit hash or zero commits since review is not a fallback. The one exception is a head that holds only clean merges of the base on top of the reviewed commit, with the branch's own patch unchanged: it still grades CURRENT, and the reason names the reviewed base ([ship policy](ship-policy.md)).
 
 Content that changed during a review, other than by fixes `/review` logged, grades STALE, as does a previously verified pass whose fingerprint no longer matches. Missing or reused start receipts, legacy log-only records, incomplete reviews, and unresolved findings cannot grade CURRENT; missing evidence grades UNVERIFIED. Ship telemetry is not a review pass. Completion remains reviewer-reported, not independent proof that a model read the source.
 
-Plan-file reviews use the commit comparison and an optional plan-hash comparison; repository-content rules do not apply to them. No review record expires because of its age: it goes stale only when the reviewed code or plan changes. A diff review must grade CURRENT before it can clear Eng Review, in addition to the dashboard's clean-status requirement.
+Plan-file reviews use the commit comparison and an optional plan-hash comparison; repository-content rules do not apply to them. No review record expires because of its age: it goes stale only when the reviewed code or plan changes. A diff review must grade CURRENT, and be clean, before it can clear Eng Review.
 
 ---
 
@@ -320,44 +304,35 @@ Most plans describe what the backend does but never specify what the user actual
 
 `/plan-design-review` catches all of this during planning, when it's cheap to fix.
 
-It is interactive, one issue at a time, with the **STOP + AskUserQuestion** pattern. It rates each design dimension 0-10, explains what a 10 looks like, then edits the plan to get there. The rating drives the work: rate low = lots of fixes, rate high = quick pass. It skips the "what should I review?" scope question in plan mode and targets your active plan automatically (announced in one line so you can redirect); an explicitly named target wins in any mode.
+It reads the screen's code and its nearest neighbour in your product, then goes through the main task as the person who does it: first with ordinary content, then with what really happens. An empty list and a list of two thousand. A name that doesn't fit. A narrow phone. Something that arrives, disappears or fails while they're looking. Wherever they'd get stuck, lose something or see something false, the plan gets a rule that leaves the builder nothing to guess.
 
-Seven passes over the plan: information architecture, interaction state coverage, user journey, AI slop risk, design system alignment, responsive/accessibility, and unresolved design decisions. For each pass, it finds gaps and either fixes them directly (obvious ones) or asks you to make a design choice (genuine tradeoffs).
+What only you can decide, it asks once, all together, each with its pick. The rest it decides and tells you. Then it checks the finished plan against itself, and if Codex is installed, another company's model reads it once too. `plan_review_tier` and `codex_reviews` apply to that second reader.
+
+You get the changed plan back, with no separate report, and a rating from 0 to 10 before and after. If the plan is already right, it says so and leaves it alone.
+
+### Mockups
+
+When the plan makes a new screen or a new look and you have an OpenAI or Gemini image key, it draws three versions and opens a page where you compare them and pick one. The plan then follows your pick. Say "text only" to skip this.
 
 ### Example
 
 ```
-You:   /plan-design-review
+You:    /plan-design-review
 
-Claude: Initial Design Rating: 4/10
+Claude: I changed the dashboard plan so people see right away whether
+        something needs them.
 
-        "This plan describes a user dashboard but never specifies
-         what the user sees first. It says 'cards with icons' —
-         which looks like every SaaS template. It mentions zero
-         loading states, zero empty states, and no mobile behavior."
+        - The first thing on the page is now what needs an answer,
+          not the gradient header.
+        - New activity no longer moves the list while someone reads it.
+          A line at the top says "3 new" and brings them in on a click.
+        - If the numbers can't be loaded, the page shows the last ones
+          with their time, not zeros.
 
-        Pass 1 (Info Architecture): 3/10
-        "A 10 would define primary/secondary/tertiary content
-         hierarchy for every screen."
-        → Added information hierarchy section to plan
-
-        Pass 2 (Interaction States): 2/10
-        "The plan has 4 UI features but specifies 0 out of 20
-         interaction states (4 features × 5 states each)."
-        → Added interaction state table to plan
-
-        Pass 4 (AI Slop): 4/10
-        "The plan says 'clean, modern UI with cards and icons'
-         and 'hero section with gradient'. These are the top 2
-         AI-generated-looking patterns."
-        → Rewrote UI descriptions with specific, intentional alternatives
-
-        Overall: 4/10 → 8/10 after fixes
-        "Plan is design-complete. After implementation, open
-         each page at desktop and phone width and fix what looks wrong."
+        I decided that settings stay on their own page.
+        The plan went from 4 to 9. For a 10 it needs real names and
+        numbers from a large account.
 ```
-
-When you re-run it, sections already at 8+ get a quick pass. Sections below 8 get full treatment. After implementation, ask your agent to open the live page and fix what looks wrong.
 
 ---
 

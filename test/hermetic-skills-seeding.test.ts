@@ -44,8 +44,8 @@ describe('hermeticSkillsConfigDir', () => {
     expect(seeded).toEqual([...skillCensus(ROOT).registryEntries, 'gstack'].sort());
     const runtime = path.join(skillsDir, 'gstack');
     expect(fs.lstatSync(runtime).isDirectory()).toBe(true);
-    expect(fs.readFileSync(path.join(runtime, 'plan-design-review/sections/review-sections.md'), 'utf8'))
-      .toBe(fs.readFileSync(path.join(ROOT, 'plan-design-review/sections/review-sections.md'), 'utf8'));
+    expect(fs.readFileSync(path.join(runtime, 'plan-design-review/sections/mockups.md'), 'utf8'))
+      .toBe(fs.readFileSync(path.join(ROOT, 'plan-design-review/sections/mockups.md'), 'utf8'));
     for (const rel of ['bin/gstack-config', 'lib/claude-bin.ts', 'SKILL.md', 'ETHOS.md', 'extension/manifest.json',
       'browser-skills/hackernews-frontpage/script.ts', 'browser-skills/hackernews-frontpage/script.test.ts',
       'docs/askuserquestion-split.md', 'docs/askuserquestion-cjk.md',

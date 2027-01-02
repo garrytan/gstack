@@ -119,28 +119,23 @@ export const CARVE_GUARDS: Record<string, CarveGuard> = {
   },
   'plan-design-review': {
     skill: 'plan-design-review',
-    expectedSections: ['review-sections.md'],
-    requiredReads: ['review-sections.md'],
-    scenario:
-      'Review the plan in PLAN.md for design and UX. Accept the current scope. Run the full design review passes and produce the review report.',
+    expectedSections: ['new-look.md', 'mockups.md'],
+    requiredReads: ['new-look.md', 'mockups.md'],
+    scenario: 'Review the plan in PLAN.md for the screens people will use.',
     staticInvariants: {
-      mustStayInSkeleton: [],
-      mustMoveToSection: ['### Pass 1: Information Architecture'],
-      gateAfterStop: 'EXIT PLAN MODE GATE',
+      mustStayInSkeleton: [
+        'If nothing in it is seen or used by a person, say so and stop.',
+        'Ask only what the user alone can decide',
+        'Read the finished plan from top to bottom against itself.',
+        '--role plan-review',
+      ],
+      mustMoveToSection: ['#### Design Hard Rules', '## DESIGN SETUP', '### Comparison Board + Feedback Loop'],
     },
-    behavioral: 'plan',
-    // +Conductor AUQ-default-prose rule + one-way/continuation safety in the
-    // always-loaded AskUserQuestion Format section.
-    // v1.2.0 activation lift (shared first-run-guidance preamble) + #2077 ask-first scope gate.
-    // +~1.3 KB: plan-mode auto-select-B scope-gate exceptions (2026-08).
-    // Fork port wave 2 (D1): evidence directive adds ~0.45KB to every
-    // tier-2+ skeleton (measured 89,184). Main's v1.64.0.0 adds ~340 B more
-    // (telemetry --error-message/--failed-step preamble prose, PR #769).
-    // Budget covers the sum of both waves.
-    maxSkeletonBytes: 56_472, // GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was 56_252. GST-2774 (2026-11-14): the Claude catalog description keeps a when-to-use clause (GSTA-558: Opus 5.5 skipped /review and the planning skills when the listing said only what a skill is); measured 56,252 (before: 56,209 on a141e94). Before that: GSTA-134 skill diet (2026-10-28): lowered from 66_644 to the measured dieted skeleton, 56,209. Before: GSTA-96 hoist (2026-10-26): lowered from 85_900 by the shared preamble that moved to sections/preamble.md, keeping the pre-hoist headroom of 581 bytes; measured 66,063. Before: Harness-aware outside voice: validated dispatch and provenance. + v1.91.19.0 wave: design --version probe (B4) and verdict-form outside voice (INV-1) on top of v1.91.17.0's round accounting (#3022); measured 80,443 (2026-10-03). + Oct 6 fix wave A3/CEO-12: free text reaches commands only through agent-written mktemp files (mktemp block, write rule, path rebuild and refusal at each posting, prompt and brief site); skeleton measured 84,669 (2026-10-06). + Oct 7 wave B3: the Codex probe runs as a command (select-model capture lines, check-sandbox/probe-model/run-with-timeout subcommands) instead of being sourced; skeleton measured 84,804 (2026-10-07). + Oct 7 wave CEO-28/DX-11: review prompts ask for a severity per finding and design proposals use the proposal gate; skeleton measured 84,863 (2026-10-07). + Oct 7 wave guard (CEO-20): conditional `run_in_background` request plus the background-run recovery at each foreground dispatch site; skeleton measured 84,748 (2026-10-07). Merged with the guard area: measured skeleton 84,945 (2026-10-07). + Honest Work wave merged (W2/W3 gate integrity in review/ship, W4 kernel + DONE line in every tier-2+ skill, W5/W7 in spec/ship): re-measured on the integrated tree (2026-10-10).
-    minUnionBytes: 97_700, // gstack-base-branch replaced the written-out base branch steps; measured union 98,518, was 99_200
+    behavioral: 'none',
+    maxSkeletonBytes: 10_000, // 2027-01-02: /plan-design-review rewritten as one short page; measured 8,801, was 56_472.
+    maxSizeRatio: 0.4, // Same cut: the page with both sections is 34,818 bytes, was 98,518.
+    minUnionBytes: 30_000,
     mustContain: ['design', 'visual'],
-    maxSizeRatio: 1.12, // D1 1.104 + main's ~0.008
   },
   'office-hours': {
     skill: 'office-hours',

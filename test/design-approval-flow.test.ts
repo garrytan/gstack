@@ -2,7 +2,7 @@
  * Stubbed two-round design flow: round two lands at bumped names, the board
  * block archives round one's Submit, approval maps the letter through this
  * board's board-images.json, and a fresh session (relocated directory)
- * resolves the approved image. Runs the generated SKILL.md bash blocks with
+ * resolves the approved image. Runs the bash blocks of the generated mockups.md with
  * the image API stubbed (no spend).
  */
 
@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const SKILL = fs.readFileSync(path.join(ROOT, 'plan-design-review/SKILL.md'), 'utf8');
+const SKILL = fs.readFileSync(path.join(ROOT, 'plan-design-review/sections/mockups.md'), 'utf8');
 
 function bashBlockAfter(marker: string): string {
   const at = SKILL.indexOf(marker);

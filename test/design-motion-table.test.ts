@@ -73,7 +73,7 @@ describe('the shared motion table', () => {
 describe('plan-design-review carries the seven motion tells', () => {
   test('the Hard Rules list every tell by name', () => {
     const names = catalogEntries(MOTION_TELLS).map(e => e.name.toLowerCase());
-    const plan = read('plan-design-review/sections/review-sections.md');
+    const plan = read('plan-design-review/sections/new-look.md');
     for (const name of names) expect(plan, name).toContain(name);
     expect(read('scripts/resolvers/design.ts')).not.toContain('DESIGN_REVIEW_DEFERRED_TELLS');
   });

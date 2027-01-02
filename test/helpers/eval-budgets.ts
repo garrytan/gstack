@@ -66,8 +66,6 @@ export const SHARD_RESERVE_MS = 2 * 60_000;
 export const FILE_RETRY_BUDGETS = [
   ...[
     { file: 'test/skill-e2e-auq-matrix.test.ts', attemptMs: 5 * CAPTURE_MS, caseMs: CAPTURE_MS },
-    { file: 'test/skill-e2e-plan-design-finding-floor.test.ts', attemptMs: PTY_MS, caseMs: PTY_MS },
-    { file: 'test/skill-e2e-plan-mode-no-op.test.ts', attemptMs: 2 * CAPTURE_LONG_MS, caseMs: CAPTURE_LONG_MS },
     { file: 'test/skill-e2e-plan-prosons.test.ts', attemptMs: 4 * (CAPTURE_MS + 10_000), caseMs: CAPTURE_MS + 10_000 },
     // One 900s case and two 600s cases.
     { file: 'test/skill-e2e-plan.test.ts', attemptMs: PTY_MS + 2 * CAPTURE_LONG_MS, caseMs: PTY_MS },

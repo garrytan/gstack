@@ -12,7 +12,7 @@
   "outcomes": [
     {
       "files": [
-        "test/skill-e2e-plan-mode-no-op.test.ts"
+        "test/skill-e2e-office-hours-auto-mode.test.ts"
       ],
       "status": "passed",
       "exitCode": 0,
@@ -20,9 +20,9 @@
       "executedTests": 5,
       "skippedTests": 0,
       "budget": {
-        "timeoutMs": 1320000,
-        "source": "registered",
-        "policyId": "skill-e2e-plan-mode-no-op-existing-retry-v1"
+        "timeoutMs": 1800000,
+        "source": "default",
+        "policyId": null
       }
     },
     {

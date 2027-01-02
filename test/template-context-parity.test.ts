@@ -4,8 +4,8 @@
  * Section generation must use the SAME TemplateContext as the parent skill —
  * crucially the same skillName, so resolver `appliesTo` gating + tier behave
  * identically. If a section resolved with skillName "sections" (the bug
- * processSectionTemplate guards against), gated resolvers like CODEX_PLAN_REVIEW
- * would render empty.
+ * processSectionTemplate guards against), the design rules would render
+ * one heading level too high.
  *
  * We assert on the GENERATED section output: gated resolver content is present and
  * no placeholder is left unresolved. That can only be true if the parent ctx
@@ -32,8 +32,8 @@ describe('section TemplateContext parity (skillName pinned to parent)', () => {
     }
   });
 
-  test('the review section rendered the parts gated on its parent skill', () => {
-    const content = readSection('review-sections.md');
-    expect(content).toContain('gstack-tasks add --phase design-review');
+  test('the new-look section rendered the heading level of its parent skill', () => {
+    const content = readSection('new-look.md');
+    expect(content).toMatch(/^#### Design Hard Rules$/m);
   });
 });

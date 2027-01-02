@@ -219,7 +219,7 @@ Do NOT generate a full DESIGN.md — just research notes.`,
       workingDirectory: researchDir,
       maxTurns: 10,
       allowedTools: ['Bash', 'Read', 'Write', 'WebSearch'],
-      // 300s, not 90s: saturated-runner class (same as review-dashboard-via /
+      // 300s, not 90s: saturated-runner class (same as
       // retro-base-branch). PR #2533 CI observed the sibling preview test at
       // 0 turns/$0.00 for 93s x3 attempts — session up, first completion
       // queued past the budget under concurrent API load. 90s budgets cannot
@@ -459,10 +459,12 @@ Build a user dashboard that shows account stats, recent activity, and settings.
 Review the plan in ./plan.md. Its design gaps are vague "clean, modern UI" and "cards and icons", a "hero section with gradient" (AI slop), and missing empty, error, loading, responsive, and accessibility behavior.
 
 Use this non-interactive delivery sequence:
-1. Skip the preamble bash block and any AskUserQuestion calls. Read every lazy section the workflow requires: in one response, natively Read plan-design-review/SKILL.md (Read the remainder with offset if the first Read stops early), plan-design-review/sections/review-sections.md (the one lazy section this review requires) and plan.md. No cat, sed, ls, manifest or git exploration is needed. Review all 7 design passes. Rate each scored design dimension 0-10 and explain what would make it a 10; preserve the unresolved-decisions pass and every required design decision.
-2. EDIT plan.md with the missing design decisions (interaction state table, empty states, responsive behavior, etc.) and the full required review report. Keep the saved review compact: use the canonical tables and decision IDs. Specify each design requirement once; refer to its section or decision ID from other pass rationales, tasks, and report cells instead of repeating that specification. Give concise score rationales and 10/10 explanations. Retain all required report fields, design decisions, diagrams, ratings, and explanations. Draft your plan.md additions, including the report, to about 10,000 characters; this is a drafting target, not a check, so do not count characters or trim after saving.
-3. Persist that complete plan and review with Write before publishing a completed walkthrough or saying a fix is applied. Read plan.md back to verify the saved changes.
-4. Then return a brief, concrete summary of the design changes in at most ten lines; do not repeat the full review in the response. This changes presentation only: execute every required pass and lazy-section Read.
+1. Skip the preamble bash block, any AskUserQuestion calls, the mockups and the second reader. In one response, natively Read plan-design-review/SKILL.md, plan-design-review/sections/new-look.md (this plan asks for a new look) and plan.md. No cat, sed, ls, manifest or git exploration is needed.
+2. Follow the workflow on plan.md and take your own pick for every open decision. EDIT plan.md so that it holds the missing design decisions: what people see first, and what happens while loading, when empty, on an error, on a narrow screen and with a keyboard.
+3. Save the finished plan with Write before saying a change is made. Read plan.md back to verify the saved changes.
+4. Then return a brief, concrete summary of the design changes in at most ten lines, with your rating of the plan from 0 to 10 before and after.
+
+This replaces only what needs a person: every other step of the workflow stays.
 
 IMPORTANT: Do NOT try to browse any URLs or use a browse binary. This is a plan review, not a live site audit.`,
               workingDirectory: reviewDir,

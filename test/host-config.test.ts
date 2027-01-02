@@ -542,7 +542,7 @@ describe('golden-file regression', () => {
     };
     walk(root);
     expect(offenders).toEqual([]);
-    for (const skill of ['gstack-plan-design-review/SKILL.md', 'gstack-context-restore/SKILL.md']) {
+    for (const skill of ['gstack-context-restore/SKILL.md']) {
       expect(fs.readFileSync(path.join(root, skill), 'utf-8'), skill).toContain('fork_turns: "none"');
     }
   });

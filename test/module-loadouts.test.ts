@@ -267,9 +267,9 @@ describe('gstack-modules render', () => {
     const out = path.join(tmp, 'claude-arm');
     await ensureArm(out);
     const before = readLock(out);
-    const unsafe = renderLoadout({ host: 'claude', selection: selectModules({ modules: 'full,-section:plan-design-review/review-sections' }), outDir: out });
+    const unsafe = renderLoadout({ host: 'claude', selection: selectModules({ modules: 'full,-section:plan-design-review/new-look' }), outDir: out });
     await expect(unsafe).rejects.toMatchObject({ code: 'MODULE_EXCLUSION_UNSAFE' });
-    await expect(unsafe).rejects.toThrow('referenced by plan-design-review/sections/checklist.md');
+    await expect(unsafe).rejects.toThrow('referenced by plan-design-review/SKILL.md');
     expect(readLock(out)).toEqual(before);
     expect(fs.readdirSync(tmp).filter(n => n.includes('.stage-'))).toEqual([]);
   });

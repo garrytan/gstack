@@ -8,8 +8,6 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { generateTasksSectionEmit } from '../scripts/resolvers/tasks-section';
-import type { TemplateContext } from '../scripts/resolvers/types';
 import { addRows, priorSet, readTaskFiles, supersede, SupersedeRefused } from '../lib/tasks-prior';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -225,18 +223,5 @@ describe('gstack-tasks add', () => {
       expect(r.stderr).toContain('TASKS_SUPERSEDE_REFUSED');
     }
     expect(lists(w)).toEqual([path.basename(prior)]);
-  });
-});
-
-describe('the rendered emit block', () => {
-  test('every plan review reads the prior list and writes through gstack-tasks with no free text on a command line', () => {
-    for (const [skill, phase] of [['plan-design-review', 'design-review']] as const) {
-      const out = generateTasksSectionEmit({ skillName: skill } as TemplateContext, [phase]);
-      expect(out).toContain(`gstack-tasks prior --phase ${phase}`);
-      expect(out).toContain(`.gstack/tmp/tasks-${phase}-rows.jsonl`);
-      expect(out).toContain(`\`\`\`bash\n~/.claude/skills/gstack/bin/gstack-tasks add --phase ${phase}\n\`\`\``);
-      expect(out).toContain('"carried_from":"<run_id>/<id>"');
-      expect(out.match(/```bash/g)).toHaveLength(1);
-    }
   });
 });

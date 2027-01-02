@@ -64,7 +64,6 @@ const MANDATORY: Array<{ name: string; re: RegExp }> = [
  * these into a section (they fire only once the section is loaded), but they
  * must never be DROPPED. Asserted against the skeleton+sections union. */
 const PER_SKILL_RULES: Record<string, RegExp[]> = {
-  'plan-design-review': [/One issue = one AskUserQuestion call/i],
   // /codex emits its recommendation as prose; the instruction must stay in the
   // always-loaded skeleton because codex has no on-demand section.
   codex: [/Synthesis recommendation/i, /Recommendation\s*:\s*<action>\s*because/i],

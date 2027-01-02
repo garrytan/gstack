@@ -9,15 +9,11 @@
         "carve-section-loading-codex",
         "carve-section-loading-design-consultation",
         "carve-section-loading-design-shotgun",
-        "carve-section-loading-plan-design-review",
         "carve-section-loading-review",
         "carve-section-loading-setup-gbrain",
         "carve-section-loading-spec",
         "office-hours-auto-mode",
-        "plan-design-finding-floor",
-        "plan-design-review-plan-mode",
-        "plan-design-with-ui-scope",
-        "plan-mode-no-op"
+        "plan-design-review-plan-mode"
       ],
       "llmJudge": []
     },
@@ -28,15 +24,11 @@
         "carve-section-loading-codex",
         "carve-section-loading-design-consultation",
         "carve-section-loading-design-shotgun",
-        "carve-section-loading-plan-design-review",
         "carve-section-loading-review",
         "carve-section-loading-setup-gbrain",
         "carve-section-loading-spec",
         "office-hours-auto-mode",
-        "plan-design-finding-floor",
-        "plan-design-review-plan-mode",
-        "plan-design-with-ui-scope",
-        "plan-mode-no-op"
+        "plan-design-review-plan-mode"
       ],
       "llmJudge": []
     }

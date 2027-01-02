@@ -53,7 +53,7 @@ describe('host selection: Claude-only cases skip with a reason, never fail', () 
   test('every case runs on Claude; on Codex only adapter cases run and the rest carry their reason', () => {
     for (const id of gateCases) expect(hostSkipReason(id, 'claude')).toBeNull();
     for (const id of adapterCases) expect(hostSkipReason(id, 'codex')).toBeNull();
-    expect(hostSkipReason('plan-mode-no-op', 'codex')).toBe(`Claude-only on the codex host: ${CLAUDE_ONLY_REASONS.pty}`);
+    expect(hostSkipReason('office-hours-auto-mode', 'codex')).toBe(`Claude-only on the codex host: ${CLAUDE_ONLY_REASONS.pty}`);
     expect(hostSkipReason('shared-libs-read-only', 'codex')).toContain('not ported to the Codex host');
     expect(hostSkipReason('plan-ceo-review', 'codex')).toContain('no Codex host metadata');
   });
@@ -99,11 +99,11 @@ describe('host selection: Claude-only cases skip with a reason, never fail', () 
   });
 
   test('the report deselects a skipped Claude-only testcase on the Codex host (zero credit, never SKIPPED or failed)', () => {
-    const tc = { name: 'review-dashboard-via', classname: '', outcome: 'skipped' as const, timeMs: 0, line: 10 };
-    const key = 'test/skill-e2e-review-attribution.test.ts';
-    expect(attributeJUnitCase(tc, { key, tier: 'gate', host: 'codex' })).toEqual({ kind: 'deselected', reason: hostSkipReason('review-dashboard-via', 'codex')! });
-    expect(attributeJUnitCase(tc, { key, tier: 'gate' })).toEqual({ kind: 'case', id: 'review-dashboard-via' });
-    expect(attributeJUnitCase({ ...tc, name: 'review-base-branch' }, { key, tier: 'gate', host: 'codex' })).toEqual({ kind: 'case', id: 'review-base-branch' });
+    const tc = { name: 'review-gate-integrity', classname: '', outcome: 'skipped' as const, timeMs: 0, line: 10 };
+    const key = 'test/skill-e2e-gate-integrity.test.ts';
+    expect(attributeJUnitCase(tc, { key, tier: 'gate', host: 'codex' })).toEqual({ kind: 'deselected', reason: hostSkipReason('review-gate-integrity', 'codex')! });
+    expect(attributeJUnitCase(tc, { key, tier: 'gate' })).toEqual({ kind: 'case', id: 'review-gate-integrity' });
+    expect(attributeJUnitCase({ ...tc, name: 'review-base-branch' }, { key: 'test/skill-e2e-review-attribution.test.ts', tier: 'gate', host: 'codex' })).toEqual({ kind: 'case', id: 'review-base-branch' });
   });
 
   test('a manifest names only a non-default host, and the executor refuses a cross-host run', () => {
@@ -127,13 +127,13 @@ describe('per-case host metadata', () => {
     for (const id of Object.keys(E2E_HOSTS)) expect(Object.hasOwn(E2E_TOUCHFILES, id), id).toBe(true);
   });
 
-  test('classifies 30 adapter-only, 12 Claude-specific, 3 rework and 1 host-neutral case', () => {
+  test('classifies 30 adapter-only, 10 Claude-specific, 2 rework and 1 host-neutral case', () => {
     const counts: Record<string, number> = {};
     for (const support of Object.values(E2E_HOSTS)) counts[support] = (counts[support] ?? 0) + 1;
     expect(counts.both).toBe(30);
-    expect(counts.rework).toBe(3);
+    expect(counts.rework).toBe(2);
     expect(counts['host-neutral']).toBe(1);
-    expect(['pty', 'sdk', 'subagents', 'skill-tool', 'hermetic', 'self-host'].reduce((sum, reason) => sum + (counts[reason] ?? 0), 0)).toBe(12);
+    expect(['pty', 'sdk', 'subagents', 'skill-tool', 'hermetic', 'self-host'].reduce((sum, reason) => sum + (counts[reason] ?? 0), 0)).toBe(10);
   });
 });
 

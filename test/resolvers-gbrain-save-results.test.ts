@@ -38,7 +38,6 @@ function buildCtx(skillName: string): TemplateContext {
 // one, this test will fail loudly — that's the regression pin working.
 const PLANNING_SKILLS: Array<{ skill: string; slugPrefix: string; tag: string; title: string }> = [
   { skill: 'office-hours',       slugPrefix: 'office-hours/',    tag: 'design-doc',    title: 'Office Hours' },
-  { skill: 'plan-design-review', slugPrefix: 'design-reviews/',  tag: 'design-review', title: 'Design Review' },
 ];
 
 describe('generateGBrainSaveResults — wiring + compression pin', () => {

@@ -5,7 +5,7 @@
  * parser then finds only option 1 and the >= 2 check fails forever while the
  * (correct) question sits on screen. Both fixture strings below are condensed
  * from REAL observed failure buffers of
- * test/skill-e2e-plan-design-with-ui.test.ts.
+ * the plan-design-with-ui case, which has since been deleted.
  */
 
 import { describe, expect, it } from 'bun:test';

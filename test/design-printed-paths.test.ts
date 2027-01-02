@@ -92,7 +92,7 @@ describe('design printed-paths tripwire', () => {
 
 describe('design generating flows', () => {
   const flows: Record<string, string[]> = {
-    'plan-design-review': ['plan-design-review/SKILL.md'],
+    'plan-design-review': ['plan-design-review/sections/mockups.md'],
     'design-consultation': ['design-consultation/sections/proposal-and-preview.md'],
     'design-shotgun': ['design-shotgun/SKILL.md'],
   };

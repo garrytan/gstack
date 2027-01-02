@@ -51,13 +51,17 @@ Write each answer as a rule that leaves the builder nothing to guess: when it ap
 
 Take the smallest change that helps, and prefer removing something to explaining it. Before you add anything nobody asked for, name who gets stuck without it; if nobody does, leave it out. A plan that's already right stays as it is: say so, that's a good result.
 
-**A new look or a page that sells** (no design system to follow; landing, pricing, sign-up): read `~/.claude/skills/gstack/plan-design-review/sections/new-look.md` first.
+**A new look or a page that sells** (no design system to follow; landing, pricing, sign-up):
 
-**Mockups:** when the plan makes a new screen or a new look, someone is there to choose, they didn't say "text only", and this prints `IMAGE_KEY`, follow `~/.claude/skills/gstack/plan-design-review/sections/mockups.md`:
+> **STOP.** Read `~/.claude/skills/gstack/plan-design-review/sections/new-look.md` first.
+
+**Mockups:** when the plan makes a new screen or a new look, someone is there to choose, they didn't say "text only", and this prints `IMAGE_KEY`:
 
 ```bash
 if [ -n "${OPENAI_API_KEY:-}${GEMINI_API_KEY:-}" ] || [ -s ~/.gstack/openai.json ] || [ -s ~/.gstack/gemini.json ]; then echo IMAGE_KEY; fi
 ```
+
+> **STOP.** Read `~/.claude/skills/gstack/plan-design-review/sections/mockups.md` and follow it.
 
 ### 4. Ask once
 

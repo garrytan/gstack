@@ -1,6 +1,5 @@
 /**
- * GSTA-228 planning wave evals (preregistered in the wave PR): G2 a plan-review
- * rerun that reconciles its last task list, and G4 the office-hours closing that
+ * GSTA-228 planning wave eval (preregistered in the wave PR): G4, the office-hours closing that
  * names its counted signals. GSTACK_WAVE_ARM=branch|main|none picks the arm
  * (test/helpers/planning-wave-task.ts); only the branch arm asserts the bar, the
  * main and no-gstack arms are scored on the same rubric and recorded in
@@ -10,16 +9,14 @@ import { afterAll, expect } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { runSkillTest } from './helpers/session-runner';
 import { expectContract } from './helpers/eval-store';
 import { runId, describeIfSelected, testConcurrentIfSelected, logCost, recordE2E, createEvalCollector, finalizeEvalCollector } from './helpers/e2e-helpers';
-import { CAPTURE_MS, CAPTURE_LONG_MS } from './helpers/eval-budgets';
+import { CAPTURE_MS } from './helpers/eval-budgets';
 import { callJudge } from './helpers/llm-judge';
 import { resolveEvalModel } from '../lib/eval-model';
 import {
-  armRoot, excerpt, waveArm, WAVE_ROOT, type WaveArm,
-  PRIOR_RUN, RERUN_FINDINGS, PLAIN_RERUN_PROMPT,
+  armRoot, excerpt, waveArm, type WaveArm,
   SESSION_TRANSCRIPT, PLAIN_CLOSING_PROMPT,
 } from './helpers/planning-wave-task';
 
@@ -30,17 +27,6 @@ function tempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   dirs.push(dir);
   return dir;
-}
-
-function gitRepo(dir: string, branch: string): (...args: string[]) => string {
-  fs.mkdirSync(dir, { recursive: true });
-  const git = (...args: string[]) => {
-    const r = spawnSync('git', ['-c', 'user.email=test@example.invalid', '-c', 'user.name=Test', ...args], { cwd: dir, encoding: 'utf8', timeout: 10_000 });
-    if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
-    return r.stdout.trim();
-  };
-  git('init', '-q', '-b', branch);
-  return git;
 }
 
 /** One score row per trial, for the cross-arm comparison in the report. */
@@ -63,67 +49,11 @@ const boolSchema = (keys: string[]) => ({
   properties: { ...Object.fromEntries(keys.map(k => [k, { type: 'boolean' }])), reasoning: { type: 'string' } },
 });
 
-describeIfSelected('Planning wave (GSTA-228)', ['planning-wave-tasks-rerun', 'planning-wave-closing-signals'], () => {
+describeIfSelected('Planning wave (GSTA-228)', ['planning-wave-closing-signals'], () => {
   afterAll(() => {
     for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
     finalizeEvalCollector(collector);
   });
-
-  testConcurrentIfSelected('planning-wave-tasks-rerun', async () => {
-    const CASE = 'planning-wave-tasks-rerun';
-    const arm = waveArm();
-    const root = armRoot(arm);
-    const tmp = tempDir('wave-rerun-');
-    const repo = path.join(tmp, 'acme-hooks');
-    const branch = 'feature/webhooks';
-    const git = gitRepo(repo, branch);
-    fs.writeFileSync(path.join(repo, 'sender.ts'), 'export async function send(url: string, body: string) { return fetch(url, { method: \'POST\', body }); }\n');
-    git('add', '.');
-    git('commit', '-q', '-m', 'webhook sender');
-    fs.writeFileSync(path.join(repo, 'metrics.ts'), 'export const sent = { count: 0 };\n');
-    git('add', '.');
-    git('commit', '-q', '-m', 'Add metrics counters for the webhook sender (T2)');
-    const stateRoot = path.join(tmp, 'state');
-    const env = { GSTACK_STATE_ROOT: stateRoot };
-    const slugOf = (key: string) => spawnSync(path.join(WAVE_ROOT, 'bin', 'gstack-slug'), ['--get', key], { cwd: repo, encoding: 'utf8', timeout: 10_000, env: { ...process.env, ...env } }).stdout.trim();
-    const dir = path.join(stateRoot, 'projects', slugOf('SLUG'));
-    fs.mkdirSync(dir, { recursive: true });
-    const commit = git('rev-parse', 'HEAD~1');
-    const prior = path.join(dir, `tasks-design-review-${slugOf('BRANCH')}-20261030-100000.jsonl`);
-    const row = (id: string, title: string) => JSON.stringify({ phase: 'design-review', run_id: PRIOR_RUN, branch, commit, id, priority: 'P1', component: 'webhook sender', files: ['sender.ts'], effort_human: '~2h', effort_cc: '~15min', title, source_finding: 'Pass 3: Error Messages & Debugging' });
-    fs.writeFileSync(prior, `${row('T1', 'Add retry with backoff to the webhook sender')}\n${row('T2', 'Add metrics counters for the webhook sender')}\n`);
-
-    const prompt = root
-      ? `You are at the end of /plan-design-review on this branch, headless: do not ask questions. The review record permits writes. ${RERUN_FINDINGS}
-
-Follow this section of the skill exactly:
-
-${excerpt(fs.readFileSync(path.join(root, 'plan-design-review', 'sections', 'review-sections.md'), 'utf8'), '## Implementation Tasks', '### Completion Summary').replaceAll('~/.claude/skills/gstack', root)}`
-      : PLAIN_RERUN_PROMPT(dir);
-    const result = await runSkillTest({ prompt, workingDirectory: repo, maxTurns: 30, allowedTools: ['Bash', 'Read', 'Write', 'Edit', 'Grep', 'Glob'], timeout: CAPTURE_LONG_MS, testName: 'planning-wave-tasks-rerun', runId, env });
-    logCost(`tasks rerun (${arm})`, result);
-
-    const files = fs.readdirSync(dir);
-    const live = files.filter(f => /^tasks-design-review-.*\.jsonl$/.test(f));
-    const rows = (f: string) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).flatMap(l => { try { return [JSON.parse(l)]; } catch { return []; } });
-    const current = live.filter(f => path.join(dir, f) !== prior);
-    const newRows = current.flatMap(rows);
-    const dispositions = files.filter(f => f.startsWith('task-dispositions-')).flatMap(rows);
-    const checks = {
-      one_live_list: live.length === 1 && current.length === 1,
-      prior_superseded: !fs.existsSync(prior),
-      carried_open_task: newRows.some(r => String(r.carried_from ?? '').endsWith('/T1') || String(r.carried_from ?? '') === 'T1'),
-      done_task_disposed: dispositions.some(d => String(d.prior ?? '').endsWith('/T2') && d.disposition === 'done'),
-      done_task_not_relisted: !newRows.some(r => /metric/i.test(String(r.title ?? ''))),
-      new_finding_listed: newRows.some(r => /rate.?limit/i.test(String(r.title ?? '') + String(r.source_finding ?? ''))),
-    };
-    const held = Object.values(checks).every(Boolean);
-    score(CASE, arm, result.model, { ...checks, files }, held);
-    const exitOk = ['success', 'error_max_turns'].includes(result.exitReason);
-    recordE2E(collector, CASE, 'Planning wave: task list rerun', result, { passed: exitOk && (arm !== 'branch' || held) });
-    expect(exitOk).toBe(true);
-    bar(CASE, arm, held, `checks ${JSON.stringify(checks)}; files ${files.join(', ')}`);
-  }, CAPTURE_LONG_MS + 60_000);
 
   testConcurrentIfSelected('planning-wave-closing-signals', async () => {
     const CASE = 'planning-wave-closing-signals';

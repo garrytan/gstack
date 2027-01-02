@@ -1,89 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import { pickDevexCheckpointQuestion, pickPlanReviewQuestion } from './helpers/plan-review-cases';
 import type { NativeQuestion } from './helpers/plan-skill-questions';
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { runGeneration } from '../scripts/gen-skill-docs';
-import { generatePlanFileReviewReport } from '../scripts/resolvers/review-dashboard';
-import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
-import { ALL_HOST_CONFIGS } from '../hosts';
-import { expectMentions } from './helpers/prompt-structure';
-
-const compactProse = (value: string) => value.replace(/\s+/g, ' ').trim();
-const at = (text: string, anchor: string | RegExp) => typeof anchor === 'string' ? text.indexOf(anchor) : text.search(anchor);
-const ordered = (text: string, anchors: Array<string | RegExp>) => {
-  const positions = anchors.map(anchor => at(text, anchor));
-  expect(positions.every(position => position >= 0), `missing one of ${anchors.map(String).join(' | ')}`).toBe(true);
-  expect(positions).toEqual([...positions].sort((a, b) => a - b));
-};
-const expectAll = (text: string, rules: RegExp[]) => { for (const rule of rules) expect(text).toMatch(rule); };
+import { readFileSync } from 'node:fs';
 
 const menu = (labels: string[], header = 'Next review', question = "D12 — What's next?"): NativeQuestion => ({
   header, question, multiSelect: false, options: labels.map(label => ({ label, description: 'Offered choice' })),
-});
-
-// Generated instruction ordering only; native completion remains a paid check.
-describe('plan report persistence precedes completion logging', () => {
-  const plans = ['plan-design-review'];
-  for (const skill of plans) {
-    test(`${skill}: save/readback gate precedes its log and dashboard`, () => {
-      const template = readFileSync(`${skill}/sections/review-sections.md.tmpl`, 'utf8');
-      const report = template.indexOf('{{PLAN_FILE_REVIEW_REPORT}}');
-      const log = template.indexOf('## Review Log');
-      const dashboard = template.indexOf('{{REVIEW_DASHBOARD}}');
-      expect(report).toBeGreaterThan(0);
-      expect(report).toBeLessThan(log);
-      expect(log).toBeLessThan(dashboard);
-      expect(template.match(/\{\{PLAN_FILE_REVIEW_REPORT\}\}/g)).toHaveLength(1);
-      const logPolicy = compactProse(template.slice(log, dashboard));
-      expectAll(logPolicy, [/successful write and Read-back/i, /report the error and stop/i]);
-    });
-  }
-  for (const host of ALL_HOST_CONFIGS) {
-    test(`${host.name}: current report does not depend on a premature completion record`, () => {
-      for (const skillName of plans) {
-        const report = generatePlanFileReviewReport({ skillName, host: host.name, paths: HOST_PATHS[host.name]! } as TemplateContext);
-        // PLAN.md may be the review input while REPORT.md is the requested output.
-        const target = report.slice(report.indexOf('### Detect the plan file'), report.indexOf('### Generate the report'));
-        ordered(target, [/explicitly requested output\/report file/i, /reviewed plan named by the user/i, /host active plan/i]);
-        expectMentions(target, [['no', 'section', 'scope']], 'target');
-        expect(report).toMatch(/prior review entries/i);
-        expect(report).toContain('current Completion Summary');
-        expectAll(report, [/add exactly one to its prior run count/i, /do not pre-log this run/i]);
-        expectMentions(report, [['not', 'whether', 'existed']], 'report');
-        expect(report).toMatch(/stop before Review Log or decision logging/i);
-        expect(report.indexOf('Read-back gate')).toBeGreaterThan(report.indexOf('### Write to the plan file'));
-        expect(report).not.toContain('review log output you already have');
-      }
-    });
-  }
-  test('every generated plan-review carrier keeps write/readback before log before dashboard', async () => {
-    const outputRoot = mkdtempSync(join(tmpdir(), 'review-persistence-order-'));
-    try {
-      const generated = await runGeneration({ host: 'all', outputRoot, contentLinkRoot: null, log: () => {} });
-      expect(generated.exitCode, JSON.stringify(generated.diagnostics)).toBe(0);
-      // A carved skill carries the report in sections/review-sections.md ; an inlined one in its SKILL.md.
-      const isSection = (artifact: typeof generated.artifacts[number]) => artifact.kind === 'section'
-        && plans.some(skill => artifact.relativePath === `${skill}/sections/review-sections.md`
-          || artifact.relativePath.endsWith(`/gstack-${skill}/sections/review-sections.md`));
-      const carved = new Set(generated.artifacts.filter(isSection).map(a => `${a.host}:${a.relativePath.replace(/\/sections\/review-sections\.md$/, '')}`));
-      const carriers = generated.artifacts.filter(artifact => isSection(artifact)
-        || (artifact.kind === 'skill' && plans.some(skill => artifact.relativePath.endsWith(`/gstack-${skill}/SKILL.md`))
-          && !carved.has(`${artifact.host}:${artifact.relativePath.replace(/\/SKILL\.md$/, '')}`)));
-      expect(carriers).toHaveLength(plans.length * ALL_HOST_CONFIGS.length);
-      for (const carrier of carriers) {
-        const content = readFileSync(join(outputRoot, carrier.relativePath), 'utf8');
-        const report = content.indexOf('\n## Plan File Review Report\n');
-        const readback = content.indexOf('**Read-back gate:**', report);
-        const log = content.indexOf('\n## Review Log\n');
-        const dashboard = content.indexOf('\n## Review Readiness Dashboard\n');
-        expect({ carrier: carrier.relativePath, ordered: 0 < report && report < readback && readback < log && log < dashboard }).toMatchObject({ ordered: true });
-        expect(content.slice(report, readback)).toContain('current Completion Summary');
-        expect(content.slice(readback, log)).toMatch(/stop before Review Log or decision logging/i);
-      }
-    } finally { rmSync(outputRoot, { recursive: true, force: true }); }
-  }, 30_000);
 });
 
 describe('plan-review manual handoff selection', () => {
@@ -176,21 +97,6 @@ describe('plan-review manual handoff selection', () => {
   test('recognizes a full next-step brief without depending on its D ordinal', () => {
     expect(pickPlanReviewQuestion(menu(['Run /plan-eng-review', 'Skip – I’ll handle reviews manually'],
       'Handoff', "D24 — What's next?\nProject: payment review\nRecommendation: A"))).toBe(2);
-  });
-  test.each([
-    ['design', 5],
-  ] as const)('supports every current %s review source handoff option', (skill, selected) => {
-    const source = readFileSync(`plan-${skill}-review/sections/review-sections.md.tmpl`, 'utf8');
-    const handoff = source.split('## Next Steps — Review Chaining')[1]?.split('\n## ')[0] ?? '';
-    const labels = [...handoff.matchAll(/^- \*\*([A-E]\))(?:\*\* (.+)| ([^*]+)\*\*)/gm)]
-      .map(match => `${match[1]} ${(match[2] ?? match[3]!).replace(/:$/, '')}`);
-    expect(labels).toHaveLength(selected);
-    expect(pickPlanReviewQuestion(menu(labels, 'Next steps'))).toBe(selected);
-    // Native dialogs allow at most four choices. Each applicable source subset
-    // keeps its explicit non-running handoff; no absent choice is fabricated.
-    for (let i = 0; i < selected - 1; i++) {
-      expect(pickPlanReviewQuestion(menu([labels[i]!, labels[selected - 1]!]))).toBe(2);
-    }
   });
   test('manual handoff takes precedence over a separate future implementation suggestion', () => {
     expect(pickPlanReviewQuestion(menu([
@@ -689,16 +595,6 @@ describe('Design native handoff formatting', () => {
       labels[0]!, 'C Ready to implement', 'E Ready to implement — run /ship when done',
     ]))).toThrow('unambiguous');
   });
-});
-
-// The native review invented controls from a section name, then reopened an
-// accepted treatment. This guards the instructions, not model compliance.
-test('Design decision register grounds new items before offering design choices', () => {
-  const template = readFileSync('plan-design-review/sections/review-sections.md.tmpl', 'utf8');
-  const register = compactProse(template.split('### Pass 7: Unresolved Design Decisions')[1]!.split('### Post-Pass:')[0]!);
-  ordered(register, [/cite an actual in-scope element/i, /each decision = one AskUserQuestion/i]);
-  expectAll(register, [/do not establish that a control exists/i, /keep the item conditional/i,
-    /do not invent controls or reopen accepted treatments/i]);
 });
 
 

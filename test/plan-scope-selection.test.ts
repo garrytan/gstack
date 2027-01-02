@@ -12,20 +12,12 @@ import { isScopeGateQuestionVisible } from './helpers/claude-pty-runner';
 import { readPlanCountTranscript, type NativePublicToolEvent, type PlanCountTranscript } from './helpers/plan-count-transcript';
 import captured_design_scope_announcement_ao from './fixtures/design-scope-announcement-ao.json';
 import fixture_design_scope_declaration_ak from './fixtures/design-scope-declaration-ak.json';
-import fs_design_scope_entry_aq from 'node:fs';
-import path_design_scope_entry_aq from 'node:path';
-import { ALL_HOST_CONFIGS } from '../hosts';
-import { HOST_PATHS } from '../scripts/resolvers/types';
-import type { TemplateContext } from '../scripts/resolvers/types';
-import { generatePreamble } from '../scripts/resolvers/preamble';
-import { generateBaseBranchDetect } from '../scripts/resolvers/utility';
 import failedScopes_design_scope_entry_aq from './fixtures/design-scope-checkpoint-at.json';
 import { isScopeGateAutoSelectVisible } from './helpers/claude-pty-runner';
 import capture_design_scope_selection_aj from './fixtures/design-scope-selection-aj.json';
 import fixture_eng_option_b_scope_al from './fixtures/eng-option-b-scope-al.json';
 import observedFailures_plan_scope_recovery_av from './fixtures/plan-scope-recovery-av.json';
 import { describe } from 'bun:test';
-import { expectMentions, expectTokens } from './helpers/prompt-structure';
 
 const START = Date.parse('2026-09-10T00:25:00Z');
 const opts = { seed: '# Plan: Marketing landing page\n\n## Layout\nA draft.', skillName: 'plan-design-review', sessionId: 'owned', commandStartedAt: START };
@@ -574,76 +566,14 @@ test('literal or foreign corrections preserve the actual declaration and a later
 });
 });
 
-describe('design-scope-entry-aq', () => {
-const fs = fs_design_scope_entry_aq;
-const path = path_design_scope_entry_aq;
-const failedScopes = failedScopes_design_scope_entry_aq;
-const template = fs.readFileSync(path.join(import.meta.dir, '../plan-design-review/SKILL.md.tmpl'), 'utf8');
-const scope = template.slice(template.indexOf('## Scope gate'), template.indexOf('## Design Philosophy'));
-const announcement = 'Scope gate: plan mode — auto-selected B (reviewing <target>).';
 
-test('Design resolves scope before either executable bootstrap placeholder', () => {
-  const gate = template.indexOf('## Scope gate');
-  expect(gate).toBeGreaterThan(0);
-  for (const token of ['{{PREAMBLE}}', '{{BASE_BRANCH_DETECT}}']) {
-    expect(template.split(token)).toHaveLength(2);
-    expect(template.indexOf(announcement)).toBeLessThan(template.indexOf(token));
-    expect(template.indexOf('Reply with A, B, or C')).toBeGreaterThan(gate);
-    expect(template.indexOf('Reply with A, B, or C')).toBeLessThan(template.indexOf(token));
-  }
-  expect(template.indexOf('{{PREAMBLE}}')).toBeLessThan(template.indexOf('{{BASE_BRANCH_DETECT}}'));
-  expect(template.indexOf('{{BASE_BRANCH_DETECT}}')).toBeLessThan(template.indexOf('## Design Philosophy'));
-});
-
-test('every host expands its real bootstrap after the mandatory entry gate', () => {
-  for (const host of ALL_HOST_CONFIGS) {
-    const ctx: TemplateContext = {skillName: 'plan-design-review', tmplPath: 'plan-design-review/SKILL.md.tmpl',
-      host: host.name, paths: HOST_PATHS[host.name]!, preambleTier: 3, interactive: true};
-    const preamble = generatePreamble(ctx);
-    const brain = host.suppressedResolvers?.includes('BASE_BRANCH_DETECT') ? '' : generateBaseBranchDetect(ctx);
-    const expanded = template.replace('{{PREAMBLE}}', preamble).replace('{{BASE_BRANCH_DETECT}}', brain);
-    expect(expanded.indexOf(announcement)).toBeLessThan(expanded.indexOf('## Preamble (after scope gate)'));
-    expect(expanded.indexOf('Reply with A, B, or C')).toBeGreaterThan(-1);
-    expect(expanded.indexOf('Reply with A, B, or C')).toBeLessThan(expanded.indexOf('```bash'));
-    expect(expanded.indexOf('```bash')).toBeLessThan(expanded.indexOf('gstack-skill-start', expanded.indexOf('```bash')));
-    if (brain) expect(expanded.indexOf(announcement)).toBeLessThan(expanded.indexOf(brain));
-  }
-});
-
-test('entry binds a current target and delays bootstrap until scope resolves', () => {
-  expectMentions(scope, [['before', 'resolve', 'after']], 'scope');
-  expect(scope).toContain('including preamble and base-branch detection.');
-  expectMentions(scope, [['wait', 'askuserquestion', 'first']], 'scope');
-  expectMentions(scope, [['before', 'auto-selection', 'plan-mode']], 'scope');
-  // Order after resolution: preamble, base branch, audit, Step 0, then Step 0.5 mockups.
-  const order = scope.slice(scope.indexOf('After resolution:')).split('\n')[0]!;
-  const steps = ['preamble', 'base branch', 'audit', 'Step 0', 'mockups'].map(step => order.indexOf(step));
-  expect(steps.every((offset, i) => offset >= 0 && (i === 0 || offset > steps[i - 1]!))).toBe(true);
-});
-
-test('the unique draft is a valid current target without rewriting earlier paid observations', () => {
-  expect(scope).toContain(announcement);
-  expect(scope).toContain('Name the selected plan by its title or path; use "this draft" only for an untitled pasted plan.');
-  expectMentions(scope, [['does not', 'acknowledgment/wait', 'followed']], 'scope');
-  expect(scope).not.toContain('After this skill finishes loading');
-  for (const row of failedScopes) {
+test('the announcements of earlier paid runs still bind the seeded draft', () => {
+  for (const row of failedScopes_design_scope_entry_aq) {
     expect(row.observed.scopeGateAutoSelectObserved).toBe(false);
     expect(nativeSeededPlanSelection(row.transcript as any, row.tools as any, row.opts)).toBe(true);
     const title = /^# Plan: (.+)$/m.exec(row.opts.seed)![1]!;
-    expect(isScopeGateAutoSelectVisible(announcement.replace('<target>', title))).toBe(true);
+    expect(isScopeGateAutoSelectVisible(`Scope gate: plan mode — auto-selected B (reviewing ${title}).`)).toBe(true);
   }
-});
-
-test('existing plan selection exceptions and the unseeded stop remain explicit', () => {
-  expectMentions(scope, [['does not', 'plan-shaped', 'documents']], 'scope');
-  expectMentions(scope, [['ask', 'host-referenced', 'candidates']], 'scope');
-  expectMentions(scope, [['no', 'indicated', 'exists']], 'scope');
-  expect(scope).toContain('First tool call = AskUserQuestion (tool_use). Confirm what to review.');
-  expectTokens(scope, ['`--disallowedTools`'], 'scope');
-  expect(scope).toContain('A) The current branch diff — the work in progress on this branch.\nB) A plan or design doc I\'ll paste or point you to.\nC) A specific page, file, or path.');
-  expect(scope).toContain('Reply with A, B, or C');
-  expectMentions(scope, [['stop', 'answer', 'after']], 'scope');
-});
 });
 
 describe('design-scope-selection-aj', () => {
@@ -847,55 +777,7 @@ test('a later explicit reselection follows the existing currentness rule', () =>
 });
 
 describe('plan-scope-recovery-av', () => {
-const fs = fs_design_scope_entry_aq;
-const path = path_design_scope_entry_aq;
 const observedFailures = observedFailures_plan_scope_recovery_av;
-const skills = ['plan-design-review'] as const;
-const read = (skill: string) => fs.readFileSync(path.join(import.meta.dir, '..', skill, 'SKILL.md.tmpl'), 'utf8');
-const recovery = (text: string) => text.split('\n').find(line => line.startsWith('> Before ') && line.includes('publicly identified'))!;
-
-test('the review handoff repairs a missing public declaration without claiming timely compliance', () => {
-  for (const skill of skills) {
-    const text = read(skill), check = recovery(text);
-    expect(check).toBeDefined();
-    expect(check).toContain('require resolved scope');
-    expectMentions(check, [['before', 'auto-selection', 'identified']], 'check');
-    expect(check).toContain('If missing, send "Scope gate: plan mode — auto-selected B (reviewing <target>)." now');
-    expectMentions(check, [['do not', 'announcement', 'earlier']], 'check');
-    const start = '## PRE-REVIEW SYSTEM AUDIT';
-    expect(text.indexOf(check)).toBeGreaterThan(text.indexOf('{{PREAMBLE}}'));
-    expect(text.indexOf(check)).toBeGreaterThan(text.indexOf(start));
-    const reviewStart = text.indexOf('Before reviewing the plan, gather context');
-    expect(reviewStart).toBeGreaterThanOrEqual(0);
-    expect(text.indexOf(check)).toBeLessThan(reviewStart);
-  }
-});
-
-test('unseeded, explicit-target and early announcement rules remain authoritative on every host', () => {
-  for (const skill of skills) {
-    const template = read(skill);
-    const gate = template.slice(template.indexOf('## Scope gate'), template.indexOf('{{PREAMBLE}}'));
-    const entry = 'After this skill loads, resolve this gate before any tool';
-    const announce = 'Announce plan-mode auto-selection before review tools';
-    expect(gate).toContain(entry);
-    expect(gate).toContain(announce);
-    expectMentions(gate, [['ask', 'host-referenced', 'candidates']], 'gate');
-    expectMentions(gate, [['no', 'indicated', 'exists']], 'gate');
-    expect(gate).toContain('When no exception above applied:');
-    expect(gate).toContain('First tool call = AskUserQuestion (tool_use). Confirm what to review.');
-    expectMentions(gate, [['stop', 'answer', 'wait']], 'gate');
-    for (const host of ALL_HOST_CONFIGS) {
-      const ctx: TemplateContext = {skillName: skill, tmplPath: `${skill}/SKILL.md.tmpl`, host: host.name,
-        paths: HOST_PATHS[host.name]!, preambleTier: 3, interactive: true};
-      const expanded = template.replace('{{PREAMBLE}}', generatePreamble(ctx));
-      expect(expanded.indexOf(announce)).toBeLessThan(expanded.indexOf('```bash'));
-      const wait = expanded.search(/stop and wait for the answer/i);
-      expect(wait).toBeGreaterThan(-1);
-      expect(wait).toBeLessThan(expanded.indexOf('```bash'));
-      expect(expanded.indexOf(recovery(template))).toBeGreaterThan(expanded.indexOf('```bash'));
-    }
-  }
-});
 
 test('recorded failures stay intact while fresh unique-draft introductions now bind', () => {
   expect(observedFailures).toHaveLength(4);

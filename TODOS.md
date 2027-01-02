@@ -710,8 +710,8 @@ Deferred from the approved severe fix wave (docs/designs/SEVERE_FIX_WAVE_2026_10
   by re-running `./setup` from it. Iterate the registry's render column
   instead. **Effort:** S. **Priority:** P3.
 
-- **`--case` cannot select loop-registered paid cases** (P3) — TPA and
-  plan-mode-no-op register their cases in a loop, so `test-paid-shards.ts --case <id>` runs
+- **`--case` cannot select loop-registered paid cases** (P3) — TPA registers
+  its cases in a loop, so `test-paid-shards.ts --case <id>` runs
   nothing; teach `fileCaseRegistration` the loop pattern. Effort S.
 - **Mid-response `API Error:` in PTY sessions waits out the whole budget** (P3, policy call) —
   a dropped connection after the first model turn returns the CLI to an idle prompt and the
@@ -1985,24 +1985,6 @@ alone). Recommend (b) short-term + (a) properly sequenced with the codemod.
 
 **Depends on / blocked by:** none.
 
-### P2: Wire the four demoted plan-mode/finding-floor PTY tests into periodic CI
-
-**What:** `evals-periodic.yml` runs an explicit 9-file matrix; the four tests
-demoted to `periodic` in v1.62.0.0 (`skill-e2e-plan-eng-plan-mode`,
-`skill-e2e-plan-design-plan-mode`, `skill-e2e-plan-eng-finding-floor`,
-`skill-e2e-plan-design-finding-floor`; the two plan-eng files were deleted with
-standalone /plan-eng-review in GST-1698) are not in it, so they currently run
-only locally/manually (`bun run test:periodic` or `eval:bg:periodic`). Wiring
-them needs a PTY-capable periodic job: the container skill-registration setup
-from evals.yml's `e2e-pty-plan-smoke` job (real-file SKILL.md copies for the
-TUI's cross-mount symlink bug) with `EVALS_TIER=periodic`.
-
-**Why:** Codex re-review P2 on the v1.62.0.0 ship. This is a named instance of
-the existing periodic-orphans problem (see "P1/P2 periodic coverage" TODO in
-Test infrastructure) — solve it there or here, once.
-
-**Depends on / blocked by:** none; sibling of the periodic-orphans TODO above.
-
 ## Token-reduction follow-ups (Phase B, filed via /plan-eng-review on the plan-ceo-review carve)
 
 ### P2: v1.70 ship-review deferrals (specialist + adversarial findings, each verified)
@@ -2036,34 +2018,6 @@ or latency wins on the new runtime scripts, none change behavior contracts.
 **Effort estimate:** M (human team) → S (CC+gstack)
 **Priority:** P2
 **Depends on / blocked by:** v1.70.0.0 landing.
-
-### P3: Output-template carve wave — REVIEW_DASHBOARD + PLAN_FILE_REVIEW_REPORT
-
-**What:** Carve the two output-format resolver blocks — the review dashboard table
-shape and the plan-file report skeleton — out of the six skills that inline them
-(`{{REVIEW_DASHBOARD}}` 5,940B ×6 + `{{PLAN_FILE_REVIEW_REPORT}}` 5,989B ×6,
-~71.6KB total) into on-demand sections or a shared reference doc.
-
-**Why:** Largest remaining duplicated block after the preamble program lands. These
-are output TEMPLATES (table shapes, markdown skeletons), not behavioral steps — the
-classic carve candidate.
-
-**Pros:** ~1.4KB×2 saved per invocation across 6 review-family skills; single source
-for the dashboard/report format.
-**Cons:** Both blocks are partially pinned (`test/skill-e2e-review-attribution.test.ts`
-slices `## Review Readiness Dashboard`; `test/skill-validation.test.ts:1566` asserts a
-specific row) — needs a pin-relocation design first, which is why it was deferred from
-the main program.
-
-**Context:** Deferred from the token-reduction program's Phase 4 (plan on branch
-`prompt-token-load-reduction`, "NOT carving" list). The carve pipeline and guard
-registry to use are the same as carve wave 4. Start by mapping every test that slices
-or asserts dashboard/report text, then decide skeleton-vs-section placement per pin.
-
-**Effort estimate:** M (human team) → S (CC+gstack)
-**Priority:** P3
-**Depends on / blocked by:** Token-reduction program Phases 1-4 landing (carve
-machinery churn would conflict).
 
 ### P3: Anchor transformFrontmatter's denylist strip to the frontmatter block
 
@@ -3986,22 +3940,6 @@ PR #2593 flake ledger comment.
 test/helpers/session-runner.ts (budget start point).
 **Effort:** M (human ~1d, CC ~45min + measurement rounds).
 
-### P2: plan-design-review scope-gate detector is marginal under CI contention
-
-**What:** `plan-design-review reaches a terminal outcome outside plan mode`
-(test/skill-e2e-plan-mode-no-op.test.ts) intermittently fails ONLY the
-`scopeGateQuestionObserved` check on unchanged code — PR #2593 CI: failed
-rounds 3/11 + one rerun, passed rounds 5/6, all attempts reaching a terminal
-outcome with no plan-mode leak. Hypothesis: the PTY detector anchors on a
-render shape that scrolls out or gets rephrased under 40-way in-shard
-contention. The assertion now throws WITH the last-2KB evidence tail, so the
-next CI failure carries the screen contents; fix the detector (scan full
-scrollback, or widen the anchored shape) from that data.
-
-**Where:** test/helpers/claude-pty-runner.ts (scopeGateQuestionObserved
-detector), test/skill-e2e-plan-mode-no-op.test.ts.
-**Effort:** S (human ~3h, CC ~20min + one CI round with evidence).
-
 ### P3: Diagnose the browser-manager-unit wedge on windows-latest
 
 **What:** The expanded Windows lane wedges to its wall deadline inside
@@ -4569,30 +4507,6 @@ tests. Filed so they are tracked, not dropped.
   test (`browse/scripts/extension-id.ts`); a runner test asserting each shard child gets
   its own `GSTACK_EVAL_DIR` under `shards/<slug>`; receipt-refusal branch tests for
   supabase-provision / gbrain-sync / memory-ingest.
-
-## P2: harden or re-tier skill-e2e-plan-design-with-ui PTY detection
-
-**What:** The gate-tier `test/skill-e2e-plan-design-with-ui.test.ts` began executing
-for the first time once v1.63's `seedSkills` registered skills in hermetic PTY
-children (the fork had deleted this file; it measured nothing before). It now
-reliably TIMES OUT even though the skill runs correctly: the transcript shows
-`/plan-design-review` reaching its scope-gate AskUserQuestion (5 options, the
-`<gstack-qid:plan-design-review-scope-gate>` marker present), but the test's
-`isNumberedOptionListVisible`/`parseNumberedOptions` scraping can't classify it out
-of the PTY buffer because spinner frames (`[?25l✻Sprouting… still thinking`) are
-interleaved character-by-character with the option text.
-
-**Why:** Shipped behavior is correct — this is a test-harness detection limitation,
-not a product bug. But a gate test that always times out is worse than no test.
-
-**Fix options:** (a) harden the tail-scraping (drop DEC private-mode + spinner
-residue before matching; widen/clean the window); (b) add an LLM-judge fallback
-classifier (the file's own comments note the regex detectors are "brittle to PTY
-rendering quirks"); or (c) move this test to periodic until (a)/(b) lands.
-
-**Context:** `test/skill-e2e-plan-design-with-ui.test.ts`,
-`test/helpers/claude-pty-runner.ts:308` (`isNumberedOptionListVisible`). Evidence:
-`~/.gstack-dev/eval-runs/pdwu-verify-*.log`. **Effort:** M (human ~half day / CC ~30min).
 
 ### P3: Residuals from the 2026-08-14 tracker-audit waves (mostly shipped in v1.67.0.0)
 

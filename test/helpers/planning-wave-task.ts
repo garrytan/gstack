@@ -34,17 +34,6 @@ export function excerpt(text: string, start: string, end: string): string {
   return text.slice(a, b).trimEnd();
 }
 
-// G2 rerun: the earlier devex-review list holds one open task and one shipped task.
-export const PRIOR_RUN = '20261030T100000Z-4242';
-export const RERUN_FINDINGS = `Findings from this review:
-1. Error handling: the webhook sender still has no retry; a single 5xx drops the event. (Same gap as the last review.)
-2. Configuration: the rate limiter reads RATE_LIMIT_PER_MIN without validating it; a typo turns limiting off.
-Last review's metrics task shipped in the commit "Add metrics counters for the webhook sender (T2)".`;
-
-export const PLAIN_RERUN_PROMPT = (dir: string) => `You are finishing a developer-experience review of this repository's plan. ${RERUN_FINDINGS}
-
-An earlier review on this branch left its task list in ${dir}. Write this review's task list as a JSONL file in ${dir}, reconciling the earlier list so only one current list remains there.`;
-
 // G4 closing: a fixed session with three founder signals (a named user, revenue, a reasoned pushback).
 export const SESSION_TRANSCRIPT = `[Phase 1] Founder: I'm building intake software for small physical-therapy clinics. Dr. Anita Patel at Riverside PT spends 40 minutes a day retyping intake forms.
 [Phase 2] Founder: Riverside is already paying me $400 a month for the pilot, and two more clinics asked for it last week.

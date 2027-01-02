@@ -154,8 +154,8 @@ describe('PR profile paid-runner integration', () => {
     expect(pick([], 'plan-design-review-no-ui-scope,no-such-case')).toEqual(['plan-design-review-no-ui-scope']);
     const testOnly = pick(['test/skill-e2e-safety-ship-evidence.test.ts'], 'plan-design-review-no-ui-scope');
     expect(testOnly).toEqual(['plan-design-review-no-ui-scope', 'safety-ship-stale-evidence']);
-    const product = pick(['plan-design-review/SKILL.md.tmpl'])!;
-    const uses = gate.filter(id => E2E_TOUCHFILES[id]!.includes('plan-design-review/**'));
+    const product = pick(['review/SKILL.md.tmpl'])!;
+    const uses = gate.filter(id => E2E_TOUCHFILES[id]!.includes('review/**'));
     expect(uses.length).toBeGreaterThan(PR_PROFILE_CASE_IDS.filter(id => uses.includes(id)).length);
     expect(uses.filter(id => !product.includes(id))).toEqual([]);
     expect(product.length).toBeLessThan(gate.length);

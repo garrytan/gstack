@@ -35,7 +35,7 @@ signature components are not carried over):
   the design lint's copy tier.
 - `design-shotgun/SKILL.md.tmpl`: page archetypes as a variant axis.
 - `scripts/resolvers/design-craft.ts`: the Persuade conversion checks, rendered into
-  `plan-design-review/sections/review-sections.md`; and the craft-tell entries
+  `plan-design-review/sections/new-look.md`; and the craft-tell entries
   in `lib/design-catalog.ts`.
 - `design-motion/SKILL.md.tmpl` and `design-motion/sections/fidelity.md.tmpl`,
   `motion.md.tmpl` and `figma.md.tmpl` (and the generated `design-motion/SKILL.md`

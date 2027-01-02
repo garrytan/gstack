@@ -151,10 +151,10 @@ describe('the five recorded variant-c misses on this checkout', () => {
   }, 60_000);
 
   test('gstack-config reaches the PTY case that records no commands; redact-patterns reaches review-sql-injection', () => {
-    expect(shadowOf('bin/gstack-config').e2e).toContain('plan-mode-no-op');
+    expect(shadowOf('bin/gstack-config').e2e).toContain('office-hours-auto-mode');
     const committed = parseExercisedMap(fs.readFileSync(path.join(ROOT, EXERCISED_MAP_PATH), 'utf8'));
     const ex = exercisedConsumers(PR_PROFILE_MAPS, ROOT, { observed: committed, stopAt: PR_FULL_GATE_FILES });
-    expect(ex.closure('plan-mode-no-op').has('bin/gstack-config')).toBe(true);
+    expect(ex.closure('office-hours-auto-mode').has('bin/gstack-config')).toBe(true);
     expect(ex.closure('review-sql-injection').has('lib/redact-patterns.ts')).toBe(true);
   }, 60_000);
 });
@@ -371,8 +371,8 @@ describe('replay of the recorded red PR runs', () => {
   }, 120_000);
 
   test('a red the shadow drops is reported as a miss', () => {
-    const [row] = replayShadow([{ runId: 1, pr: 1, packageVersionOnly: true, failedGateCases: ['plan-mode-no-op'], changedFiles: ['docs/designs/x.md'] }]);
-    expect(row!.misses).toEqual(['plan-mode-no-op']);
-    expect(formatShadowReplay([row!]).slice(-2)).toEqual(['- MISSES (failed, not in the shadow selection): 1', '  - 1 #1 plan-mode-no-op']);
+    const [row] = replayShadow([{ runId: 1, pr: 1, packageVersionOnly: true, failedGateCases: ['office-hours-auto-mode'], changedFiles: ['docs/designs/x.md'] }]);
+    expect(row!.misses).toEqual(['office-hours-auto-mode']);
+    expect(formatShadowReplay([row!]).slice(-2)).toEqual(['- MISSES (failed, not in the shadow selection): 1', '  - 1 #1 office-hours-auto-mode']);
   });
 });

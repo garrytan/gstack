@@ -1,10 +1,6 @@
 import { describe, test, expect } from 'bun:test';
 import * as fs from 'fs';
 import * as path from 'path';
-import { generateReviewDashboard } from '../scripts/resolvers/review-dashboard';
-import { HOST_PATHS } from '../scripts/resolvers/types';
-import { ALL_HOST_CONFIGS } from '../hosts';
-import { expectMentions } from './helpers/prompt-structure';
 
 /**
  * Template-drift tripwire for the content-binding wave. The bins are
@@ -22,41 +18,12 @@ function rendered(rel: string): string {
 }
 
 describe('content-binding template drift', () => {
-
-  test('the review dashboard staleness rule is wtree-first for diff-scoped rows', () => {
-    // The dashboard text is generated into every skill that embeds
-    // {{REVIEW_DASHBOARD}}; plan-design-review is the canonical carrier.
-    const plan = rendered('plan-design-review/sections/review-sections.md');
-    expect(plan).toContain('---WTREE---');
-    expect(plan).toContain('Content-first rule');
-    expect(plan).toContain('A failed command means UNKNOWN, treated as stale');
-  });
-
-
   test('diff callers capture before reading and consume the original token', () => {
     const review = rendered('review/SKILL.md');
     expect(review.indexOf('gstack-review-log --start review')).toBeGreaterThan(-1);
     expect(review.indexOf('gstack-review-log --start review')).toBeLessThan(review.indexOf('`git diff <DIFF_BASE>`'));
     expect(review).toContain('--finish <token>');
     expect(review).toContain('"completed":<true|false>}');
-  });
-
-  test('dashboard selection and freshness precede a verdict on every host', () => {
-    for (const host of ALL_HOST_CONFIGS) {
-      const text = generateReviewDashboard({ host: host.name, skillName: 'plan-design-review',
-        tmplPath: 'plan-design-review/SKILL.md.tmpl', paths: HOST_PATHS[host.name] }).replace(/\s+/g, ' ');
-      const positions = ['**1. Choose the records', '**2. Check freshness',
-        '**3. Choose the historical verdict', '**4. Display the dashboard'].map(marker => text.indexOf(marker));
-      expect(positions.every(position => position >= 0)).toBe(true);
-      expect(positions).toEqual([...positions].sort((a, b) => a - b));
-      expectMentions(text, [['never', 'substitute', 'success']], 'text');
-      expect(text).toContain('CLEARED requires the selected Eng Review to be `clean` and fresh under step 2');
-      expect(text).toContain('A record never expires because of its age');
-      expect(text).toContain('a mismatch makes the record stale');
-      expect(text).not.toMatch(/7[- ]days?|seven[- ]day/i);
-      expect(text).toContain('STALE or UNVERIFIED cannot clear Eng Review');
-      expect(text).toContain('Missing `review_freshness`, including legacy log-only records, means UNVERIFIED');
-    }
   });
 
   test('review bot triage reads bodies through the guard (metadata/body split)', () => {

@@ -883,25 +883,6 @@
       "costUsd": 0,
       "costRuns": 106
     },
-    "plan-design-with-ui-scope": {
-      "observations": 183,
-      "withCommands": 183,
-      "commands": [
-        "bin/gstack-config",
-        "bin/gstack-context-recovery",
-        "bin/gstack-decision-log",
-        "bin/gstack-learnings-search",
-        "bin/gstack-paths",
-        "bin/gstack-review-log",
-        "bin/gstack-review-read",
-        "bin/gstack-skill-start",
-        "bin/gstack-slug",
-        "browse/dist/browse",
-        "design/dist/design"
-      ],
-      "costUsd": 0,
-      "costRuns": 91
-    },
     "plan-devex-finding-floor": {
       "observations": 180,
       "withCommands": 178,
@@ -931,13 +912,6 @@
       "commands": [],
       "costUsd": 0.4321,
       "costRuns": 111
-    },
-    "plan-mode-no-op": {
-      "observations": 180,
-      "withCommands": 0,
-      "commands": [],
-      "costUsd": 0,
-      "costRuns": 93
     },
     "plan-review-report": {
       "observations": 183,
@@ -1001,16 +975,6 @@
       ],
       "costUsd": 0,
       "costRuns": 91
-    },
-    "review-dashboard-via": {
-      "observations": 168,
-      "withCommands": 168,
-      "commands": [
-        "bin/gstack-diff-scope",
-        "bin/gstack-review-read"
-      ],
-      "costUsd": 0,
-      "costRuns": 93
     },
     "review-enum-completeness": {
       "observations": 166,

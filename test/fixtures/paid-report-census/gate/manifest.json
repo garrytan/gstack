@@ -11,14 +11,14 @@
   },
   "entries": [
     {
-      "file": "test/skill-e2e-plan-mode-no-op.test.ts",
+      "file": "test/skill-e2e-office-hours-auto-mode.test.ts",
       "slice": 1,
       "status": "planned",
       "estimatedMs": 217184,
       "budget": {
-        "timeoutMs": 1320000,
-        "source": "registered",
-        "policyId": "skill-e2e-plan-mode-no-op-existing-retry-v1"
+        "timeoutMs": 1800000,
+        "source": "default",
+        "policyId": null
       }
     },
     {

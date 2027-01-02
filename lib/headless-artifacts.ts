@@ -236,7 +236,7 @@ export const ARTIFACT_SCHEMAS = {
     },
   },
   tasks: {
-    type: 'object', description: 'tasks.jsonl v2; v1 rows (phase/run_id/source_finding, scripts/resolvers/tasks-section.ts) still aggregate but do not validate here',
+    type: 'object', description: 'tasks.jsonl v2; v1 rows (phase/run_id/source_finding, written by older plan reviews) still aggregate but do not validate here',
     required: ['schema_version', 'run', 'id', 'title', 'status', 'depends_on', 'findings', 'blocked_by', 'acceptance'],
     properties: {
       schema_version: { const: 2 }, run: str, id: str, title: str,

@@ -536,43 +536,6 @@ test('duplicate declarations and existing fixture files cannot be rewritten into
   expect(() => createPlanCountFixture(FORCING_FLOOR_CEO,{requestedPlanPath,files:{'gstack-test-plan-ceo-floor.md':'different source'}})).toThrow();
 });
 
-test.each(['auq_observed','timeout','throw'])('both actual floor registrations keep the declared actor and %s outcome', outcome => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'floor-registration-free-'));
-  const worker = path.join(dir,'registrations.test.ts'), facts = path.join(dir,'calls.jsonl');
-  const files = [path.join(ROOT,'test/skill-e2e-plan-design-finding-floor.test.ts')];
-  try {
-    for (const file of files) expect(fs.statSync(file).isFile()).toBe(true);
-    fs.writeFileSync(worker, `
-import {describe,expect,mock} from 'bun:test';
-import fs from 'node:fs';
-import {CAPTURE_LONG_MS} from ${JSON.stringify(path.join(ROOT,'test/helpers/eval-budgets.ts'))};
-mock.module(${JSON.stringify(path.join(ROOT,'test/helpers/e2e-gate.ts'))},()=>({describeE2ETier:()=>describe}));
-mock.module(${JSON.stringify(path.join(ROOT,'test/helpers/claude-pty-runner.ts'))},()=>({runPlanSkillFloorCheck:async opts=>{
-  const kind=/^plan-(design)-review$/.exec(opts.skillName)?.[1];
-  expect(kind).toBeDefined();
-  expect(opts.requestedPlanPath).toBe('/tmp/gstack-test-plan-'+kind+'-floor.md');
-  expect(opts.followUpPrompt.split(opts.requestedPlanPath)).toHaveLength(2);
-  expect(opts.timeoutMs).toBe(CAPTURE_LONG_MS);
-  expect(opts.productType).toBeUndefined();
-  expect(opts.env).toEqual({QUESTION_TUNING:'false',EXPLAIN_LEVEL:'default'});
-  expect(opts.devexSetupContext).toBeUndefined();
-  fs.appendFileSync(${JSON.stringify(facts)},JSON.stringify({kind,path:opts.requestedPlanPath})+'\\n');
-  if(${JSON.stringify(outcome)}==='throw')throw Error('controlled runner failure');
-  return {outcome:${JSON.stringify(outcome)},auqObserved:${outcome === 'auq_observed'},elapsedMs:1,summary:'controlled outcome',evidence:'fixture'};
-}}));
-${files.map(file => `await import(${JSON.stringify(file)});`).join('\n')}
-`);
-    const result = Bun.spawnSync([process.execPath,'test',worker],{cwd:ROOT,timeout:20_000,
-      env:{PATH:process.env.PATH ?? '',HOME:dir,TMPDIR:dir,TEMP:dir,TMP:dir,GIT_CONFIG_NOSYSTEM:'1',
-        ...(process.env.SystemRoot ? {SystemRoot:process.env.SystemRoot} : {})}});
-    const output = result.stdout.toString()+result.stderr.toString();
-    expect(result.exitCode,output).toBe(outcome === 'auq_observed' ? 0 : 1);
-    expect(fs.readFileSync(facts,'utf8').trim().split('\n').map(line=>JSON.parse(line).kind).sort())
-      .toEqual(['design']);
-    if(outcome !== 'auq_observed') expect(output).toContain(outcome === 'throw' ? 'controlled runner failure' : 'floor test FAILED: outcome=timeout');
-  } finally {fs.rmSync(dir,{recursive:true,force:true});}
-},25_000);
-
 // Complete real floor loop with captured native frames. Assessments are controlled
 // transport fixtures; only a later substantive question receives finding credit.
 test('DX declared context answers setup through native custom input, then awaits a real finding',async()=>{

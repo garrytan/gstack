@@ -141,9 +141,9 @@ describe('plan-review role membership in shared generators', () => {
     expect(result.calls.map((call: { probe: boolean }) => call.probe)).toEqual([true, false]);
   });
 
-  const roleBearing: Array<[string, (ctx: TemplateContext) => string]> = [
-    ['spec', ctx => RESOLVERS.OUTSIDE_INVOCATION(ctx, ['spec'])],
-    ['plan-design-review', generateDesignOutsideVoices],
+  const roleBearing: Array<[string, (ctx: TemplateContext) => string, string]> = [
+    ['spec', ctx => RESOLVERS.OUTSIDE_INVOCATION(ctx, ['spec']), '_CODEX_OUT=$("$_CODEX_PROBE" role-ready exec) || exit $?'],
+    ['plan-design-review', generateDesignOutsideVoices, 'gstack-outside-voice run --runner codex-cli --role plan-review'],
   ];
   const noRole: Array<[string, (ctx: TemplateContext) => string]> = [
     ['design-review', generateDesignOutsideVoices],
@@ -151,11 +151,10 @@ describe('plan-review role membership in shared generators', () => {
     ['review', ctx => RESOLVERS.REVIEW_READS(ctx)],
   ];
   for (const host of ['claude', 'codex'] as const) {
-    const roleMarker = host === 'claude' ? '_CODEX_OUT=$("$_CODEX_PROBE" role-ready exec) || exit $?' : '--role plan-review';
-    for (const [skill, render] of roleBearing) {
+    for (const [skill, render, claudeMarker] of roleBearing) {
       test(`${host}: ${skill} invokes with the plan-review role only`, () => {
         const text = render(ctxFor(skill, host, HOST_PATHS.claude));
-        expect(text).toContain(roleMarker);
+        expect(text).toContain(host === 'claude' ? claudeMarker : '--role plan-review');
         expect(text).not.toMatch(/select-model (exec|review)|probe-model|_gstack_codex_/);
         expect(text).not.toContain('without overriding either');
       });

@@ -22,7 +22,7 @@
     "test/skill-e2e-plan-design-with-ui.test.ts": 247493,
     "test/skill-e2e-plan-devex-finding-floor.test.ts": 163494,
     "test/skill-e2e-plan-devex-plan-mode.test.ts": 80559,
-    "test/skill-e2e-plan-mode-no-op.test.ts": 176495,
+    "test/skill-e2e-office-hours-auto-mode.test.ts": 176495,
     "test/skill-e2e-plan-tune.test.ts": 55183,
     "test/skill-e2e-plan.test.ts#plan-review-report": 206697,
     "test/skill-e2e-qa-callers.test.ts#review-exploratory-small-cli": 176084,

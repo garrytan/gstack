@@ -27,8 +27,6 @@ function fixture(phase: string, layout: string) {
   const target = join(dir, skill);
   mkdirSync(target);
   cpSync(join(source, fileName), join(target, fileName));
-  // Every tier 2+ skill ships sections/preamble.md; carving is the review section.
-  const carved = existsSync(join(source, 'sections', 'review-sections.md'));
   if (existsSync(join(source, 'sections'))) cpSync(join(source, 'sections'), join(target, 'sections'), { recursive: true });
   if (layout === 'patchedClaude') {
     const result = spawnSync('bash', [join(ROOT, 'bin/gstack-patch-names'), dir, 'true'], { encoding: 'utf8', timeout: 10_000 });
@@ -39,7 +37,7 @@ function fixture(phase: string, layout: string) {
   const restore = join(dir, 'restore.md');
   writeFileSync(active, '## Implementation plan\nBuild the widget.\n## Review record\n');
   writeFileSync(restore, 'Restore point.\n');
-  return { dir, file: join(target, fileName), active, restore, skill, carved };
+  return { dir, file: join(target, fileName), active, restore, skill };
 }
 
 describe('installed methodology identities', () => {
@@ -47,8 +45,7 @@ describe('installed methodology identities', () => {
     test(`${phase}: ${layout} prepares and consumes exact installed bytes`, () => {
       const f = fixture(phase, layout);
       const bundle = prepareMethodology(phase, f.file, f.restore);
-      expect(bundle.sources).toHaveLength(f.carved ? 2 : 1);
-      if (layout !== 'inlineCodex') expect(f.carved).toBe(phase === 'design');
+      expect(bundle.sources).toHaveLength(1);
       const bytes = readFileSync(bundle.methodologyPath);
       for (const source of bundle.sources) expect(bytes.subarray(source.startByte, source.endByte)).toEqual(Buffer.from(adaptMacOsAsideBlocks(readFileSync(source.path, 'utf8')), 'utf8'));
       const darwinBundle = prepareMethodology(phase, f.file, f.restore, 'darwin');

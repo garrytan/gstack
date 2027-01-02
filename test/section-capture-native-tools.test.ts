@@ -26,7 +26,7 @@ const fs = require('node:fs');
 const prompt = await Bun.stdin.text();
 fs.appendFileSync('observed.jsonl',JSON.stringify({prompt,args:process.argv.slice(2)})+'\\n');
 console.log(JSON.stringify({type:'system',subtype:'init'}));
-console.log(JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',id:'toolu_01WP9DBmwzdGhTYMJ3Tw8xrT',name:'Read',input:{file_path:process.cwd()+'/plan-design-review/sections/review-sections.md'}}]}}));
+console.log(JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',id:'toolu_01WP9DBmwzdGhTYMJ3Tw8xrT',name:'Read',input:{file_path:process.cwd()+'/design-consultation/sections/proposal-and-preview.md'}}]}}));
 if (prompt.includes('capture-case:timeout')) {
   console.log(JSON.stringify(${JSON.stringify(incompleteWrite)}));
   console.log(JSON.stringify(${JSON.stringify(exhausted)}));
@@ -44,7 +44,7 @@ const fs=await import('node:fs');
 const results=[];
 for(const scenario of ['delivery','timeout','timeout-partial','synthetic-success']) {
   fs.writeFileSync('PLAN.md','# Original accepted requirements\\n');
-  const capture=await captureSectionReads({planDir:${JSON.stringify(dir)},skillName:'plan-design-review',scenario:'capture-case:'+scenario,decisionPolicy:'- Preserve the supplied author scope; do not approve excluded work.',reportFile:'PLAN.md',reportMarker:/^## GSTACK REVIEW REPORT\\s*$/m,testName:'eng-checkpoints',timeout:scenario.startsWith('timeout')?300:480000,model:'fake-model'});
+  const capture=await captureSectionReads({planDir:${JSON.stringify(dir)},skillName:'design-consultation',scenario:'capture-case:'+scenario,decisionPolicy:'- Preserve the supplied author scope; do not approve excluded work.',reportFile:'PLAN.md',reportMarker:/^## GSTACK REVIEW REPORT\\s*$/m,testName:'eng-checkpoints',timeout:scenario.startsWith('timeout')?300:480000,model:'fake-model'});
   results.push({scenario,reads:[...capture.readSections],report:capture.reportProduced,written:capture.reportWritten,exit:capture.exitReason,executedWrites:capture.toolCalls.filter(t=>t.tool==='Write').length});
 }
 console.log(JSON.stringify(results));
@@ -63,7 +63,7 @@ console.log(JSON.stringify(results));
       ['timeout-partial', 'timeout', true, false, 0],
       ['synthetic-success', 'success', true, true, 0],
     ]);
-    for (const result of results) expect(result.reads).toEqual(['review-sections.md']);
+    for (const result of results) expect(result.reads).toEqual(['proposal-and-preview.md']);
     const launches = fs.readFileSync(path.join(dir, 'observed.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(launches).toHaveLength(4);
     for (const launch of launches) {
@@ -157,40 +157,40 @@ console.log(JSON.stringify({plain:plain.exitReason,literal:literal.exitReason,se
 
 test('section detection credits a complete Bash print of the section, never a partial one', async () => {
   const { detectSectionReads } = await import('./helpers/auq-sdk-capture');
-  const file = path.resolve(import.meta.dir, '..', 'plan-design-review/sections/review-sections.md');
+  const file = path.resolve(import.meta.dir, '..', 'design-consultation/sections/proposal-and-preview.md');
   const content = fs.readFileSync(file, 'utf-8'), lines = content.split('\n');
   const sed = (from: number, to: number, extra = '') => ({ tool: 'Bash',
-    input: { command: `sed -n ${from},${to}p /fixture/plan-design-review/sections/review-sections.md${extra}` },
+    input: { command: `sed -n ${from},${to}p /fixture/design-consultation/sections/proposal-and-preview.md${extra}` },
     output: lines.slice(from - 1, to).join('\n') });
-  const sections = new Map([['review-sections.md', content]]);
-  const ranges = [[1, 330], [330, 660], [660, 1100], [1100, lines.length]].map(([a, b]) => sed(a!, b!));
+  const sections = new Map([['proposal-and-preview.md', content]]);
+  const ranges = [[1, 180], [180, 360], [360, 500], [500, lines.length]].map(([a, b]) => sed(a!, b!));
   const read = (calls: Array<{ tool: string; input: any; output: string }>) => [...detectSectionReads(calls, sections)];
-  expect(read(ranges)).toEqual(['review-sections.md']);
-  expect(read([{ tool: 'Bash', input: { command: 'cat sections/review-sections.md' }, output: content }])).toEqual(['review-sections.md']);
+  expect(read(ranges)).toEqual(['proposal-and-preview.md']);
+  expect(read([{ tool: 'Bash', input: { command: 'cat sections/proposal-and-preview.md' }, output: content }])).toEqual(['proposal-and-preview.md']);
   expect(read(ranges.filter((_, i) => i !== 2))).toEqual([]);
-  expect(read([{ ...ranges[0]!, input: { command: 'head -330 PLAN.md' } }, ...ranges.slice(1)])).toEqual([]);
-  expect(read([{ tool: 'Bash', input: { command: 'cat sections/review-sections.md' }, output: '' }])).toEqual([]);
+  expect(read([{ ...ranges[0]!, input: { command: 'head -180 PLAN.md' } }, ...ranges.slice(1)])).toEqual([]);
+  expect(read([{ tool: 'Bash', input: { command: 'cat sections/proposal-and-preview.md' }, output: '' }])).toEqual([]);
   expect(read(ranges.map(call => ({ ...call, tool: 'Grep' })))).toEqual([]);
-  expect(read([{ tool: 'Read', input: { file_path: '/fixture/plan-design-review/sections/review-sections.md' }, output: '' }])).toEqual(['review-sections.md']);
+  expect(read([{ tool: 'Read', input: { file_path: '/fixture/design-consultation/sections/proposal-and-preview.md' }, output: '' }])).toEqual(['proposal-and-preview.md']);
 });
 
 // Census 37178143007: the agent printed the section in byte ranges that split
 // lines at their edges (head -c, then tail -c +N | head -c, one-byte overlaps).
 test('section detection credits complete byte-range prints and still refuses a gap', async () => {
   const { detectSectionReads } = await import('./helpers/auq-sdk-capture');
-  const file = path.resolve(import.meta.dir, '..', 'plan-design-review/sections/review-sections.md');
+  const file = path.resolve(import.meta.dir, '..', 'design-consultation/sections/proposal-and-preview.md');
   const content = fs.readFileSync(file, 'utf-8'), bytes = Buffer.from(content);
-  const sections = new Map([['review-sections.md', content]]);
+  const sections = new Map([['proposal-and-preview.md', content]]);
   const chunk = (command: string, from: number, length?: number) => ({ tool: 'Bash', input: { command },
     output: bytes.subarray(from, length === undefined ? undefined : from + length).toString('utf8') });
   const calls = [
-    chunk('wc -c plan-design-review/sections/review-sections.md && head -c 16000 plan-design-review/sections/review-sections.md', 0, 16000),
-    ...[16000, 31500].map(start => chunk(`tail -c +${start} plan-design-review/sections/review-sections.md | head -c 15500`, start - 1, 15500)),
-    chunk('tail -c +47000 plan-design-review/sections/review-sections.md', 46999),
+    chunk('wc -c design-consultation/sections/proposal-and-preview.md && head -c 14000 design-consultation/sections/proposal-and-preview.md', 0, 14000),
+    ...[14000, 27500].map(start => chunk(`tail -c +${start} design-consultation/sections/proposal-and-preview.md | head -c 13500`, start - 1, 13500)),
+    chunk('tail -c +41000 design-consultation/sections/proposal-and-preview.md', 40999),
   ];
   const read = (list: typeof calls) => [...detectSectionReads(list, sections)];
-  expect(bytes.length).toBeGreaterThan(47000);
-  expect(read(calls)).toEqual(['review-sections.md']);
+  expect(bytes.length).toBeGreaterThan(41000);
+  expect(read(calls)).toEqual(['proposal-and-preview.md']);
   expect(read(calls.filter((_, i) => i !== 2))).toEqual([]);
   expect(read(calls.slice(0, -1))).toEqual([]);
 });

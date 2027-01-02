@@ -203,17 +203,16 @@ describe('skill file bundle', () => {
     }
   });
 
-  test('generated plan-design passes retain their full section without duplicating Pass 1', () => {
+  test('a one-page skill with read-on-demand sections keeps its own steps and each section once', () => {
     const input = readWorkflowJudgeInput({
-      root: ROOT, skillPath: 'plan-design-review/SKILL.md', startMarker: '## Review Sections', endMarker: ASK_QUESTIONS_HEADING,
+      root: ROOT, skillPath: 'plan-design-review/SKILL.md', startMarker: '## Review Sections', endMarker: '## Finish',
     });
-    expect(input.files.filter(file => file.kind === 'entrypoint')).toHaveLength(0);
-    expect(input.files.map(file => file.path)).toEqual(sectionPaths('plan-design-review'));
-    const section = input.files.find(file => file.path === 'plan-design-review/sections/review-sections.md');
-    expect(section?.content).toBe(readFileSync(join(ROOT, 'plan-design-review/sections/review-sections.md'), 'utf8'));
+    expect(input.files.filter(file => file.kind === 'entrypoint')).toHaveLength(1);
+    expect(input.files.filter(file => file.kind === 'section').map(file => file.path)).toEqual(sectionPaths('plan-design-review'));
+    const section = input.files.find(file => file.path === 'plan-design-review/sections/new-look.md');
+    expect(section?.content).toBe(readFileSync(join(ROOT, 'plan-design-review/sections/new-look.md'), 'utf8'));
     expect(section?.content).toStartWith('<!-- AUTO-GENERATED');
-    expect(section?.content).toMatch(ASK_QUESTIONS_HEADING);
-    expect(section?.content).toContain('## Formatting Rules');
-    expect(occurrences(input.text, '### Pass 1: Information Architecture')).toBe(1);
+    expect(occurrences(input.text, '#### Design Hard Rules')).toBe(1);
+    expect(occurrences(input.text, "### 1. See what's there")).toBe(1);
   });
 });

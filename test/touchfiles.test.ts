@@ -74,20 +74,18 @@ describe('matchGlob', () => {
 // --- selectTests ---
 
 describe('selectTests', () => {
-  test.each(['bin/gstack-paths', 'bin/gstack-slug', 'scripts/resolvers/design.ts'])(
-    'Design artifact dependencies select their native consumers: %s', (file) => {
-      const result = selectTests([file], E2E_TOUCHFILES);
-      expect(result.reason).toBe('diff');
-      expect(result.selected).toContain('plan-design-with-ui-scope');
-      expect(E2E_TIERS['plan-design-with-ui-scope']).toBe('gate');
-    },
-  );
+  test('the design resolver selects the cases of the pages it writes', () => {
+    const result = selectTests(['scripts/resolvers/design.ts'], E2E_TOUCHFILES);
+    expect(result.reason).toBe('diff');
+    expect(result.selected).toContain('plan-design-review-plan-mode');
+    expect(result.selected).toContain('design-consultation-core');
+  });
 
   test.each(['test/helpers/owned-claude-transcript.ts'])(
-    'native completion changes select the Design UI gate: %s', (file) => {
+    'native completion changes select the office-hours gate: %s', (file) => {
       const result = selectTests([file], E2E_TOUCHFILES);
-      expect(result.selected).toContain('plan-design-with-ui-scope');
-      expect(E2E_TIERS['plan-design-with-ui-scope']).toBe('gate');
+      expect(result.selected).toContain('office-hours-auto-mode');
+      expect(E2E_TIERS['office-hours-auto-mode']).toBe('gate');
     },
   );
 
@@ -150,7 +148,7 @@ describe('selectTests', () => {
   ])('live runtime dependency selects PTY consumers: %s', (file) => {
     const result = selectTests([file], E2E_TOUCHFILES);
     expect(result.reason).toBe('diff');
-    expect(result.selected).toContain('plan-mode-no-op');
+    expect(result.selected).toContain('office-hours-auto-mode');
     expect(result.selected).not.toContain('retro');
   });
 
@@ -167,12 +165,6 @@ describe('selectTests', () => {
     expect(result.selected).toContain('journey-ideation');
     // Should NOT include tests that don't depend on it
     expect(result.selected).not.toContain('retro');
-  });
-
-  test.each(['test/helpers/ceo-finding-fixture.ts'])('finding input dependency selects its periodic eval: %s', file => {
-    const result = selectTests([file], E2E_TOUCHFILES);
-    expect(result.selected).toContain('plan-design-finding-floor');
-    expect(result.reason).toBe('diff');
   });
 
   test('unrelated file selects nothing', () => {

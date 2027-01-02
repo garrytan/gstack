@@ -1,1 +1,1 @@
-{"blob":"61727716a8da4b1d9ba7d234c8ca4cac746022bb","since":11,"nonBehavioral":"cases of retired page workflows removed; no remaining case's budget, prompt or check changed except the no-op case, which lost the two pages that are one short page now"}
+{"blob":"5904337fba78b7ed0094c9c0ac684e2ff2b98fd9","since":11,"nonBehavioral":"Removes two budgets that only deleted /plan-design-review cases used."}

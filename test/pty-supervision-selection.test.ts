@@ -2,12 +2,9 @@ import { expect, test } from 'bun:test';
 import { E2E_TOUCHFILES, selectTests } from './helpers/touchfiles';
 
 const ptyIds = [
-  'plan-design-review-plan-mode-smoke',
-  'plan-mode-no-op', 'office-hours-auto-mode',
-  'plan-design-with-ui-scope',
+  'office-hours-auto-mode',
   'auq-format-gate', ...['benchmark', 'browse', 'codex', 'context-restore', 'design-consultation', 'design-shotgun', 'learn',
-    'office-hours', 'plan-design-review', 'review', 'setup-gbrain', 'spec'].map(skill => `carve-section-loading-${skill}`),
-  'plan-design-finding-floor',
+    'office-hours', 'review', 'setup-gbrain', 'spec'].map(skill => `carve-section-loading-${skill}`),
   // The /autoplan guard's live cases drive the same PTY runner (Oct 7 wave).
 ].sort();
 

@@ -307,15 +307,4 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     }
   });
 
-  test('review readiness dashboard accepts edge-case-audit rows', () => {
-    for (const rel of [
-      'scripts/resolvers/review-dashboard.ts',
-      'plan-design-review/sections/review-sections.md',
-    ]) {
-      const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
-      expect(text, rel).toContain('edge-case-audit');
-      expect(text, rel).toContain('adversarial-review');
-    }
-  });
-
 });

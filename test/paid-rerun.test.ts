@@ -21,13 +21,13 @@ import { buildTrainRecord } from '../crew/scripts/train-gate';
 import { classifyGate } from '../crew/lib/ship-queue-train-verdict';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const CASE = 'plan-mode-no-op';
-const SHARD = 'test/skill-e2e-plan-mode-no-op.test.ts';
+const CASE = 'office-hours-auto-mode';
+const SHARD = 'test/skill-e2e-office-hours-auto-mode.test.ts';
 const FAIL = 'paid-slice-1-a1';
 const PASS = 'paid-slice-1-a2';
 
 const selection = { e2e: [CASE], judges: [] };
-const budget = { timeoutMs: 1320000, source: 'registered', policyId: 'skill-e2e-plan-mode-no-op-existing-retry-v1' };
+const budget = { timeoutMs: 1320000, source: 'registered', policyId: 'skill-e2e-office-hours-auto-mode-existing-retry-v1' };
 const MANIFEST = { version: 1, tier: 'gate', evalsAll: false, sliceCount: 1, selectionReason: 'trimmed replay of run 39293281037 (slice 6 -> 1)', profile: 'pr', selection,
   prCoverage: { mode: 'dependents', e2e: [CASE], judges: [], deferred: [], unknownFiles: [], unknownFileLabels: [], directCases: [], derivedFiles: [], noConsumerFiles: [],
     deferredPromptFiles: [], missingCoverage: [], needsFullValidation: false, reasons: [] },
@@ -66,7 +66,7 @@ afterAll(() => { fs.rmSync(base, { recursive: true, force: true }); });
 type Placement = { from: string; to: string; attempt: number; edit?: (slice: any) => void };
 function place(dir: string, p: Placement, extra: Record<string, unknown> = {}) {
   const capture = CAPTURE[p.from]!;
-  const shard = path.join(dir, p.to, 'shards', 'skill-e2e-plan-mode-no-op');
+  const shard = path.join(dir, p.to, 'shards', 'skill-e2e-office-hours-auto-mode');
   fs.mkdirSync(shard, { recursive: true });
   fs.writeFileSync(path.join(shard, 'junit.xml'), capture.junit);
   fs.writeFileSync(path.join(shard, 'session-ledger.jsonl'), JSON.stringify(capture.ledger) + '\n');
