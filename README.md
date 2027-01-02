@@ -14,6 +14,11 @@ Install gstack from https://github.com/garrytan/gstack
 
 Then go to a branch with changes you haven't pushed and run `/review`. In Codex CLI, type `$` instead of `/`.
 
+> [!TIP]
+> **Get Garry's default software factory.** Agents take your idea to a tested, released feature, and you decide what's worth building, what it may cost and what they may do alone. One agent is enough to start.
+>
+> **[Build my software factory →](docs/garrys-software-factory.md)**
+
 ## Three commands to start with
 
 These commands are called skills. gstack has more, but these three are enough to begin.

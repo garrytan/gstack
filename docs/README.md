@@ -11,6 +11,7 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | Page | Type | What it covers |
 |---|---|---|
 | [Tutorial: your first sprint with gstack](tutorial-first-sprint.md) | tutorial | End-to-end walkthrough from `./setup` (core default) through `/office-hours` → `/review` → `/gstack-ship`. |
+| [Garry's default software factory](garrys-software-factory.md) | how-to | Set up agents that take an idea to a live feature in your own repository: one agent, a Captain with workers, or the full factory. Written so that your agent can follow it. |
 | [Tutorial: generate docs for a feature in 90 seconds](tutorial-document-generate.md) | tutorial | Guided walkthrough of `/document-generate` to produce a four-quadrant doc set and coverage map. |
 | [Why gstack, and how it works](why-gstack.md) | explanation | The story behind gstack, measured results with caveats, and how the skills map onto engineering failure modes. |
 | [Skills we deleted because a plain prompt beat them](cut-skills.md) | reference | Skills removed on eval evidence (`/qa`, `/qa-only`, `/design-review`, `/cso`, `/investigate`), what the tests found with caveats, and what to use instead. |

@@ -1,0 +1,1 @@
+**Get a software factory like Garry's in your own repository.** Give your agent the address of [Garry's default software factory](docs/garrys-software-factory.md) and it sets up the first of three ways: one agent, a Captain with workers, or the full factory. It keeps your settings, and asks before it spends, merges or releases anything.
