@@ -9,7 +9,7 @@ import * as path from 'node:path';
 import { release, reserve, settle } from '../../lib/spend-ledger';
 import { spawnSync } from '../../lib/spawn-sync';
 import { buildLaunchSpec, type LaunchSpec } from './crew-local-policy';
-import { laneLedgerLabel, laneWorstCaseSpendUsd, SpendTracker } from './crew-local-spend';
+import { CodexAnswers, laneLedgerLabel, laneWorstCaseSpendUsd, SpendTracker } from './crew-local-spend';
 import {
   attemptKey,
   captureProcessIdentity,
@@ -33,6 +33,7 @@ const DEFAULT_GRACE_MS = 2_000;
 export const SUPERVISOR_SIGNALS: readonly NodeJS.Signals[] =
   process.platform === 'win32' ? ['SIGTERM', 'SIGINT'] : ['SIGTERM', 'SIGINT', 'SIGHUP', 'SIGQUIT'];
 const PIPE_DRAIN_MS = 250;
+const CODEX_LOOK_MS = 1_000;
 const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
 
 function sendSignal(pid: number | null, pgid: number | null, signal: NodeJS.Signals): void {
@@ -90,7 +91,8 @@ function attachStreamSupervision(
   spendCapUsd: number,
   remainingUsd: number,
   triggerStop: (reason: StopReason, detail: string) => void,
-): void {
+  answers: CodexAnswers | null,
+): () => void {
   let stdoutBuf = '';
   const handleLine = (line: string) => {
     logStream.write(line + '\n');
@@ -120,6 +122,14 @@ function attachStreamSupervision(
   child.stderr?.on('data', (chunk: Buffer) => {
     stderrStream.write(chunk);
   });
+  if (!answers) return () => {};
+  const look = () => {
+    let usd = 0;
+    try { if (run.tracker.sessionId) usd = answers.next(run.tracker.sessionId); } catch { /* looked at again a second later */ }
+    if (usd > 0) handleLine(JSON.stringify({ type: 'gstack_codex_answers', cost_usd: usd }));
+  };
+  const timer = setInterval(look, CODEX_LOOK_MS);
+  return () => { clearInterval(timer); look(); };
 }
 
 function claimLaneForAttempt(
@@ -477,6 +487,7 @@ export async function executePreparedLane(opts: {
     if (run.stopReason) {
       neverSpawned = true;
     } else {
+      const startedAt = Date.now();
       const child = spawn(spec.command, spec.args, {
         cwd: spec.cwd,
         env: { ...(opts.env ?? process.env), GSTACK_CREW_WORKER: lane.id },
@@ -501,10 +512,11 @@ export async function executePreparedLane(opts: {
           rec.starting_owner_identity = null;
           rec.updated_at = new Date().toISOString();
         });
-        attachStreamSupervision(child, logStream, stderrStream, run, lane.spend_cap_usd, remainingUsd, triggerStop);
+        const answers = lane.harness === 'codex' ? new CodexAnswers(opts.env ?? process.env, startedAt, lane.model) : null;
+        const lastLook = attachStreamSupervision(child, logStream, stderrStream, run, lane.spend_cap_usd, remainingUsd, triggerStop, answers);
         child.stdin?.on('error', () => { /* child closed stdin early */ });
         child.stdin?.end(spec.stdinPrompt);
-        ({ exitCode, spawnErr } = await awaitChildCompletion(child, run, graceMs));
+        try { ({ exitCode, spawnErr } = await awaitChildCompletion(child, run, graceMs)); } finally { lastLook(); }
       } catch (postSpawnErr) {
         spawnErr = postSpawnErr instanceof Error ? postSpawnErr : new Error(String(postSpawnErr));
         if (child.pid) await terminateProcessGroup(child.pid, run.pgid, graceMs);

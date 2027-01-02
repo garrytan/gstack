@@ -257,7 +257,7 @@ describe.skipIf(process.platform === 'win32')('someone an earlier upgrade alread
       lostSkills(w, '2026-11-01T00:00:00Z');
 
       const out = w.setup('--refresh-registered');
-      expect(w.skills()).toEqual([...CORE, 'gstack-upgrade'].sort());
+      expect(w.skills()).toEqual([...CORE, 'gstack-upgrade', ...(host === 'codex' ? ['use-when-goal-has-budget-or-spending-limit'] : [])].sort());
       expect(out).not.toMatch(/kept the|removed \/|earlier gstack upgrade/);
 
       expect(w.start({ GSTACK_SESSION_KIND: 'spawned' })).toBe('');

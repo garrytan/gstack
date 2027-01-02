@@ -2,9 +2,9 @@
 name: captain
 version: 2.0.0
 description: |
-  Run a crew of coding agents (/crew): one Captain starts workers under a daily
-  spending limit, and each worker lands its own change. Use when asked to "run
-  the crew", "set up a captain", "start workers" or "run agents in parallel". (gstack)
+  Use when given a goal and its budget, or asked for a crew of agents (/crew): takes
+  it live within that limit; not for one small change. (gstack)
+codex_name: use-when-goal-has-budget-or-spending-limit
 triggers:
   - captain
   - crew
@@ -23,20 +23,22 @@ sensitive: false
 
 # /captain: run a crew of agents
 
-One agent, the Captain, starts workers and answers to one person, the owner. Each worker has its own thread and branch. `/crew` is the same skill. Read only this page. When two rules pull apart, the earlier one wins.
+One agent, the Captain, takes a goal to the live, tried result and answers to the owner. For more than one piece it starts workers, each on its own branch. When two rules pull apart, the earlier one wins.
 
-**Not on Capy** (no `tools.capy`)? Run this now, and follow what it prints instead of "Start a worker":
+**Not on Capy** (no `tools.capy`)? Run this before anything else, for one small piece too. It says when you're done; follow it instead of "Start a worker":
 
 ```bash
 ~/.claude/skills/gstack/crew/bin/gstack-crew captain
 ```
 
-**Before the first worker,** ask the owner two things and write the answers, with the date and their words, in `CREW.md`:
+More than three tickets, or several machines: run it with `backlog` too, also on Capy.
+
+**Before the first worker,** write what the owner allows in `CREW.md`, dated, in their words. Ask only for what they haven't said:
 
 - What may the crew spend in a day, in dollars? No answer, no workers.
-- May workers merge their own green changes? Until they say yes, the owner merges.
+- May workers merge their own green changes? Until then the owner merges.
 
-Then copy rules 1, 4, 5 and 6 into `CREW.md` with the repository, the base branch and the required checks. Workers read that file, not this page.
+Then copy rules 1, 4, 5 and 6 into `CREW.md` with the repository, the base branch and the required checks. Workers read only that file.
 
 ## The rules
 
@@ -46,15 +48,15 @@ Then copy rules 1, 4, 5 and 6 into `CREW.md` with the repository, the base branc
 
 3. **The daily limit comes first, and the number of workers follows from it.** What's left of today's money, divided by what a worker usually costs, is how many can run. Start every worker with the program below, never any other way.
 
-4. **Fix what hits a real user.** Before you open a bug, write down who hit it and what it cost them. If nobody did, note it in one line and move on. Upkeep work gets a number to reach and an end, or it isn't started.
+4. **Fix what hits a real user.** Before you open a bug, write down who hit it and what it cost them. Nobody? One line, then move on. Upkeep work gets a number to reach and an end, or it isn't started.
 
 5. **Review only what can't be undone:** data lost for good, private data or access given away, money spent, something sent or published, someone hurt. Name the harm, and have a model from another company read the change before it lands. Everything else gets tests and CI, and the pull request says how to undo it.
 
 6. **Long conversations don't wait.** Each time a thread wakes, it pays for its whole conversation again. So end the turn and let the result wake you; a timer is only the alarm for a message that never comes. New work starts in a fresh thread with a short brief: the goal, the files it owns, and what done means. Two changes to the same file go to one worker, or one after the other.
 
-7. **Rules fit on one page.** A new rule replaces an old one. Save shared rules at most once a day, because every thread reads them again after each save.
+7. **Rules fit on one page.** A new rule replaces an old one. Save shared rules at most once a day, because every thread rereads them after a save.
 
-8. **One coordinator, few managers.** One Captain per goal, and workers don't run workers. A worker writes to the Captain with a decision it needs, a blocker or its result, and nothing else. The Captain brings the owner only what the owner alone can decide: what's on the table, your pick, what it costs and how to undo it. Ask early, in your message, and go on with everything the answer doesn't touch: a question box would hold all of it up until the owner is back. Never archive a thread that still has an open pull request.
+8. **One coordinator, few managers.** One Captain per goal, and workers don't run workers. A worker writes to the Captain only with a decision it needs, a blocker or its result. The Captain brings the owner only what the owner alone can decide: what's on the table, your pick, what it costs and how to undo it. Ask early, in your message, and go on with everything the answer doesn't touch: a question box would hold all of it up. Never archive a thread that still has an open pull request.
 
 ## Start a worker
 
@@ -72,4 +74,4 @@ return await new (async () => {}).constructor("tools", "now", "args", output)(to
 
 **What it stops:** a new worker, when there's no limit, when today's spending can't be read, when what's left doesn't cover this one plus what the unfinished workers usually still cost, or when money still goes to waste an hour after it told you; the owner hears of that too. It counts the Captain, its crew, their helpers and their machines at list price. Capy's "charged" amount leaves out what runs on your own API keys, so don't use that one. The day starts at midnight UTC, or at the hour in `"day_starts"`. The first start also starts "Hourly money check", a small thread that runs the same check without you (`/runaway-stopper`).
 
-**What it doesn't stop:** workers already running, which can take the day over the limit, paid model calls outside Capy, which it can't see, and any thread started without this program. For a wall nobody can go around, the owner sets a **Budget** (the Captain's New tab → Limits), well above the daily limit: it doesn't start afresh each day, and once it's used up Capy refuses new threads and cuts off running work, the Captain included, until the owner raises it.
+**What it doesn't stop:** workers already running, which can take the day over the limit, paid model calls outside Capy, and any thread started without this program. For a wall nobody can go around, the owner sets a **Budget** (the Captain's New tab → Limits), well above the daily limit: it doesn't start afresh each day, and once it's used up Capy cuts off running work too, the Captain included, until the owner raises it.

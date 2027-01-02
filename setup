@@ -122,7 +122,7 @@ Skill packs (packs/skill-packs.json):
                     and skill_includes without replacing them.
 
 Examples:
-  ./setup                          # install Core pack (11 skills) for Claude Code
+  ./setup                          # install Core pack (12 skills) for Claude Code
   ./setup --pack design,ios        # Core + Design + iOS packs
   ./setup --pack full              # install all gstack skills
   ./setup --add-include digital-twin         # add one opt-in skill without wiping packs
@@ -1391,7 +1391,7 @@ _resolve_active_skill_packs() {
   GSTACK_ENABLED_SKILLS=""
   GSTACK_SELECTED_PACKS="core"
   GSTACK_SELECTED_INCLUDES=""
-  GSTACK_ENABLED_COUNT=12
+  GSTACK_ENABLED_COUNT=13
   GSTACK_PACKS_IS_CORE_ONLY=1
   GSTACK_PACKS_IS_FULL=0
   _EFFECTIVE_SKILL_PACKS=""
@@ -1412,8 +1412,8 @@ _resolve_active_skill_packs() {
     _EFFECTIVE_SKILL_INCLUDES="$(_saved_skill_includes)"
   fi
   if ! gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "$_EFFECTIVE_SKILL_PACKS" "$_EFFECTIVE_SKILL_INCLUDES"; then
-    echo "  warning: stored skill_packs/skill_includes invalid; falling back to Core pack (11 skills)." >&2
-    gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review ship captain benchmark careful freeze unfreeze "
+    echo "  warning: stored skill_packs/skill_includes invalid; falling back to Core pack (12 skills)." >&2
+    gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review ship land-and-deploy captain benchmark careful freeze unfreeze "
   fi
   _EFFECTIVE_SKILL_PACKS="$GSTACK_SELECTED_PACKS"
   _EFFECTIVE_SKILL_INCLUDES="$GSTACK_SELECTED_INCLUDES"
@@ -2222,7 +2222,7 @@ _skill_source_exists() {
   case " ${GSTACK_RETIRED_SKILLS:-} " in *" $base "*) return 1 ;; esac
   [ -f "$g/$base/SKILL.md.tmpl" ] && return 0
   [ -f "$g/$n/SKILL.md.tmpl" ] && return 0
-  grep -qsE "^name:[[:space:]]*(gstack-)?${base}[[:space:]]*$" "$g"/*/SKILL.md.tmpl 2>/dev/null && return 0
+  grep -qsE "^(codex_)?name:[[:space:]]*(gstack-)?${base}[[:space:]]*$" "$g"/*/SKILL.md.tmpl 2>/dev/null && return 0
   return 1
 }
 _prune_stale_generated() {
@@ -4609,8 +4609,11 @@ link_codex_skill_dirs() {
   for skill_dir in "$agents_dir"/gstack*/; do
     if [ -f "$skill_dir/SKILL.md" ]; then
       skill_name=${skill_dir%/}; skill_name=${skill_name##*/}
-      case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
-      if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
+      # A second name (codex_name:) comes and goes with the skill it stands for.
+      named_for="$(grep -lsE "^codex_name:[[:space:]]*${skill_name#gstack-}[[:space:]]*$" "$SOURCE_GSTACK_DIR"/*/SKILL.md.tmpl | head -1)"
+      named_for="${named_for%/SKILL.md.tmpl}"; named_for="${named_for##*/}"; named_for="${named_for:-$skill_name}"
+      case "${_DISABLED_SKILLS:- }" in *" ${named_for#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$named_for"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       # Skip the sidecar directory — it contains runtime asset symlinks (bin/,
       # browse/), not a skill. Linking it would overwrite the root gstack
       # symlink that Step 5 already pointed at the repo root.

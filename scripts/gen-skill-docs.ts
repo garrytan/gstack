@@ -537,13 +537,13 @@ export function extractCodexDefaultPrompt(tmplContent: string): string | undefin
   return value.length > 0 ? value : undefined;
 }
 
-export function generateOpenAIYaml(displayName: string, shortDescription: string, defaultPrompt?: string): string {
+export function generateOpenAIYaml(displayName: string, shortDescription: string, defaultPrompt?: string, typedOnly = false): string {
   return `interface:
   display_name: ${JSON.stringify(displayName)}
   short_description: ${JSON.stringify(shortDescription)}
   default_prompt: ${JSON.stringify(defaultPrompt ?? `Use ${displayName} for this task.`)}
 policy:
-  allow_implicit_invocation: true
+  allow_implicit_invocation: ${!typedOnly}
 `;
 }
 
@@ -918,6 +918,24 @@ function buildContext(
 }
 
 /**
+ * A template's `codex_name:` is a second name for its skill in Codex, which shows its model names and no descriptions.
+ * It gets a small page of its own that leads to the skill's page, so the first name keeps working.
+ */
+function renderCodexName(tmpl: string, outputPath: string, content: string): { outputPath: string; content: string; metadata: { outputPath: string; content: string } } | undefined {
+  const name = fs.readFileSync(path.join(ROOT, tmpl), 'utf-8').match(/^codex_name:[ \t]*([a-z0-9-]+)[ \t]*$/m)?.[1];
+  if (!name) return undefined;
+  const skill = path.basename(path.dirname(outputPath));
+  const folder = `gstack-${name}`;
+  const dir = path.join(path.dirname(path.dirname(outputPath)), folder);
+  const { name: first, description } = extractNameAndDescription(content);
+  return {
+    outputPath: path.join(dir, 'SKILL.md'),
+    content: `---\nname: ${name}\ndescription: |\n${description.replace(/^/gm, '  ')}\n---\n${GENERATED_HEADER.replace('{{SOURCE}}', tmpl)}\nRead \`../${skill}/SKILL.md\` (next to this page's folder) and follow it. \`$${first}\` is the same skill.\n`,
+    metadata: { outputPath: path.join(dir, 'agents', 'openai.yaml'), content: generateOpenAIYaml(folder, condenseOpenAIShortDescription(description)) },
+  };
+}
+
+/**
  * Process external host output: routing, frontmatter, path rewrites, metadata.
  * Shared between Codex and Factory (and future external hosts).
  */
@@ -971,7 +989,7 @@ function processExternalHost(
   // default_prompt comes from the template's codex_default_prompt: key when set.
   const metadata = hostConfig.generation.generateMetadata && !symlinkLoop ? {
     outputPath: path.join(outputDir, 'agents', 'openai.yaml'),
-    content: generateOpenAIYaml(name, condenseOpenAIShortDescription(extractedDescription), extractCodexDefaultPrompt(tmplContent)),
+    content: generateOpenAIYaml(name, condenseOpenAIShortDescription(extractedDescription), extractCodexDefaultPrompt(tmplContent), /^manual_only: true$/m.test(tmplContent)),
   } : undefined;
 
   return { content: result, outputPath, symlinkLoop, metadata };
@@ -1290,6 +1308,12 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
         if (host !== 'claude') renderedNames.add(path.basename(path.dirname(result.outputPath)));
         emit(result.outputPath, result.content, 'skill', host);
         if (result.metadata) emit(result.metadata.outputPath, result.metadata.content, 'metadata', host);
+        const second = host === 'codex' ? renderCodexName(template.tmpl, result.outputPath, result.content) : undefined;
+        if (second) {
+          renderedNames.add(path.basename(path.dirname(second.outputPath)));
+          emit(second.outputPath, second.content, 'skill', host);
+          emit(second.metadata.outputPath, second.metadata.content, 'metadata', host);
+        }
         if (result.preamble) emit(result.preamble.outputPath, result.preamble.content, 'preamble', host);
         const assetsDir = path.join(ROOT, skillDir, 'assets');
         if (host !== 'claude' && fs.existsSync(assetsDir)) {
