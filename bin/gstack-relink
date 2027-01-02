@@ -588,7 +588,7 @@ for skill_dir in "$INSTALL_DIR"/*/; do
   # name and collide in Claude Code's skill registry (#2201). setup owns the
   # rewritten-copy alias for those.
   [ -L "${skill_dir%/}" ] && continue
-  skill=$(basename "$skill_dir")
+  skill="${skill_dir%/}"; skill="${skill##*/}"
   # A directory is a skill iff it carries a SKILL.md (#2263): a name list
   # dropped the real browse skill. Support dirs have no SKILL.md.
   [ -f "$skill_dir/SKILL.md" ] || continue
