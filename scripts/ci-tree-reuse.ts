@@ -92,7 +92,7 @@ export function findReuse(deps: ReuseDeps, o: { repo: string; base: string; push
 
 /** tree.json for the `tested-tree` artifact; throws on any missing or malformed input, so a broken record fails the aggregate instead of uploading. */
 type FileCounts = { tests: number; pass: number; fail: number };
-export function treeRecord(env: NodeJS.ProcessEnv, o: { plan: { shards: Array<{ files: string[] }> }; results: Array<{ outcome?: { summary?: { testsRan?: number }; counts?: { complete?: boolean; files?: Record<string, FileCounts> } } }>; os: string[]; tree: string }) {
+export function treeRecord(env: NodeJS.ProcessEnv, o: { plan: { shards: Array<{ files: string[] }>; passedBefore?: { commit: string; files: string[] } }; results: Array<{ outcome?: { summary?: { testsRan?: number }; counts?: { complete?: boolean; files?: Record<string, FileCounts> } } }>; os: string[]; tree: string }) {
   const int = (name: string) => { const v = Number(env[name]); if (!Number.isSafeInteger(v) || v < 1) throw new Error(`${name} is not a positive integer`); return v; };
   const sha = env.GITHUB_SHA ?? '';
   const event = env.GITHUB_EVENT_NAME ?? '';
@@ -103,7 +103,8 @@ export function treeRecord(env: NodeJS.ProcessEnv, o: { plan: { shards: Array<{ 
   if (!workflow) throw new Error(`GITHUB_WORKFLOW_REF ${JSON.stringify(env.GITHUB_WORKFLOW_REF)} names no workflow file`);
   if (!/^[0-9a-f]{40,64}$/.test(o.tree)) throw new Error(`${JSON.stringify(o.tree)} is not a tree id`);
   if (!o.os.length || o.os.some(x => !OSES.includes(x))) throw new Error(`--os must list some of ${OSES.join(', ')}`);
-  const files = testFilesOf(o.plan.shards.flatMap(s => s.files)).sort();
+  // Files the plan left out passed at an earlier commit that differs from this tree only in files they never read.
+  const files = testFilesOf([...o.plan.shards.flatMap(s => s.files), ...o.plan.passedBefore?.files ?? []]).sort();
   if (!files.length) throw new Error('the plan lists no test files');
   const counts = o.results.map(r => r.outcome?.summary?.testsRan);
   const tests = o.results.length && counts.every(n => Number.isSafeInteger(n) && n! >= 0) ? counts.reduce((a, b) => a! + b!, 0)! : files.length;
@@ -113,7 +114,7 @@ export function treeRecord(env: NodeJS.ProcessEnv, o: { plan: { shards: Array<{ 
   const ran = new Map<string, boolean>();
   if (counted) for (const [name, c] of o.results.flatMap(r => Object.entries(r.outcome!.counts!.files!))) if (c.tests > 0) ran.set(testFileOf(name), ran.get(testFileOf(name)) === true || c.pass > 0 || c.fail > 0);
   const skipped_files = counted ? files.filter(f => ran.get(f) === false) : undefined;
-  return { run_id: int('GITHUB_RUN_ID'), run_attempt: int('GITHUB_RUN_ATTEMPT'), event, sha, head_sha: head, tree: o.tree, workflow, os: o.os, files, tests, ...(skipped_files ? { skipped_files } : {}), ...(env.SIZING_OVERRIDE ? { sizing_experiment: true } : {}) };
+  return { run_id: int('GITHUB_RUN_ID'), run_attempt: int('GITHUB_RUN_ATTEMPT'), event, sha, head_sha: head, tree: o.tree, workflow, os: o.os, files, tests, ...(skipped_files ? { skipped_files } : {}), ...(o.plan.passedBefore ? { passed_before: o.plan.passedBefore } : {}), ...(env.SIZING_OVERRIDE ? { sizing_experiment: true } : {}) };
 }
 
 function flag(args: string[], name: string): string | undefined { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; }
@@ -128,7 +129,7 @@ function record(args: string[]): number {
   const out = need(args, '--out');
   fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
   fs.writeFileSync(out, JSON.stringify(rec, null, 2) + '\n');
-  console.log(`TESTED_TREE: run ${rec.run_id}/${rec.run_attempt} ${rec.event} head ${rec.head_sha.slice(0, 12)} tree ${rec.tree.slice(0, 12)} files=${rec.files.length} tests=${rec.tests} skipped_files=${rec.skipped_files?.length ?? 'unknown'} os=${rec.os.join(',')}`);
+  console.log(`TESTED_TREE: run ${rec.run_id}/${rec.run_attempt} ${rec.event} head ${rec.head_sha.slice(0, 12)} tree ${rec.tree.slice(0, 12)} files=${rec.files.length} tests=${rec.tests} skipped_files=${rec.skipped_files?.length ?? 'unknown'} passed_before=${rec.passed_before?.files.length ?? 0} os=${rec.os.join(',')}`);
   return 0;
 }
 

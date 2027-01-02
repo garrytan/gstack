@@ -688,7 +688,6 @@
     "test/free-home-guard.test.ts": 97,
     "test/free-parts.test.ts": 218,
     "test/free-seed-ratchet.test.ts": 88,
-    "test/free-test-shadow.test.ts": 371,
     "test/free-tests-workflow-wiring.test.ts": 4114,
     "test/freeze-owned-lifecycle.test.ts": 1918,
     "test/freeze-session-scope.test.ts": 7650,

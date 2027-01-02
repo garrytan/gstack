@@ -179,6 +179,7 @@ export class StraceReads {
 
   /** The path in this checkout, through links the run made itself; null outside of it. */
   private inside(file: string): string | null {
+    if (!file.startsWith('/')) return null;
     for (let hops = 0; hops < 8 && file !== this.root && !file.startsWith(this.prefix); hops += 1) {
       let at = file;
       while (at !== '/' && !this.links.has(at)) at = path.dirname(at);

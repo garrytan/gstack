@@ -1,8 +1,10 @@
 name: Free Tests
 
-# A single duration-balanced plan covers every free test exactly once. Each
-# shard runs serially on its own machine; the aggregate requires every receipt
-# and strict outcome. Tree-mutating files, when present, get a separate machine.
+# A single duration-balanced plan covers every free test exactly once: a shard
+# runs it, or the plan names it as one that passed on an earlier commit of main
+# and that this pull request's change can't affect
+# (docs/TESTING_INTERNALS.md#free-reads). The aggregate requires every shard's
+# receipt and strict outcome. Main, releases, forks and manual starts run all.
 #
 # Deliberately SECRETLESS: free tests make no API calls, so this lane gets no
 # provider keys at all — least privilege, and fork PRs get real test signal
@@ -64,11 +66,16 @@ on:
 # FREE_SUITE_JOBS is k in `--ci-plan --shard-jobs k`: each shard runs
 # min(k, its parallel files) sandboxed sub-shards side by side
 # (scripts/lib/shard-jobs.ts); the exclusive host-state shard stays one child.
-# 32 shards of 8 get the Linux suite done in about a minute: a file longer
-# than 30 s is planned in parts (scripts/lib/free-parts.ts), so no single file
-# sets the pace. On 4 processors a shard keeps them about 85% busy, on 8 it
-# left half idle, and all our pull requests share one processor limit. A fork's run gets the FORK pair instead, because GitHub's free
-# machines have 4 processors and GitHub runs 20 of them at once for us.
+# 26 shards of 8 start with the run and hold what an ordinary pull request
+# needs for about 50 seconds of tests; a file longer than 30 s is planned in
+# parts (scripts/lib/free-parts.ts), so no single file sets the pace. When the
+# plan holds more, up to FREE_SUITE_LATER_SHARDS further ones start as soon as
+# `later-shards` has read it. On 4 processors a shard keeps them about 85% busy,
+# on 8 it left half idle, and all our pull requests share one processor limit. A
+# fork's run gets the FORK pair instead and no later shards, because GitHub's
+# free machines have 4 processors and GitHub runs 20 of them at once for us.
+# FREE_SUITE_LEAVE_OUT is the switch for leaving out tests a change can't
+# affect: `false` here makes every run a complete one again.
 # FREE_SUITE_SETUP_SECONDS is a free-suite job's time outside the "Run free
 # suite" step. --ci-plan adds it to each shard's runner wall and flaky-retry
 # wall, and refuses a plan whose shard would need a job longer than 90 minutes,
@@ -76,12 +83,15 @@ on:
 # can name a hung file.
 env:
   FREE_SUITE_RUNNER: ubicloud-standard-4
-  FREE_SUITE_SHARDS: '32'
+  FREE_SUITE_SHARDS: '26'
+  FREE_SUITE_LATER_SHARDS: '36'
   FREE_SUITE_JOBS: '8'
   FREE_SUITE_FORK_SHARDS: '20'
   FREE_SUITE_FORK_JOBS: '4'
   FREE_SUITE_SETUP_SECONDS: '300'
   FREE_SUITE_FORK: ${{ !(github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+  FREE_SUITE_LEAVE_OUT: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/') }}
+  FREE_SUITE_PUSHED_AT: ${{ github.event.pull_request.updated_at }}
   FREE_SUITE_SHARDS_OVERRIDE: ${{ inputs.free_shards }}
   FREE_SUITE_JOBS_OVERRIDE: ${{ inputs.free_jobs }}
 
@@ -243,7 +253,7 @@ jobs:
         run: |
           set -euo pipefail
           matrix="$(bash scripts/ci-free-plan.sh "$RUNNER_TEMP/free-plan.json")"
-          echo "shards=$(jq -c '[.include[].shard]' <<< "$matrix")" >> "$GITHUB_OUTPUT"
+          echo "shards=$(jq -c '[.include[].shard | select(. <= ($first | tonumber))]' --arg first "${FREE_SUITE_SHARDS_OVERRIDE:-$FREE_SUITE_SHARDS}" <<< "$matrix")" >> "$GITHUB_OUTPUT"
           echo "- Runner-sizing experiment: ${FREE_SUITE_SHARDS_OVERRIDE:-$FREE_SUITE_SHARDS} shards on $RUNNER at ${FREE_SUITE_JOBS_OVERRIDE:-$FREE_SUITE_JOBS} sub-shards each (defaults $FREE_SUITE_SHARDS on $FREE_SUITE_RUNNER at $FREE_SUITE_JOBS); not a PR or train Free Tests result" >> "$GITHUB_STEP_SUMMARY"
 
   # Keeps the plan for whoever reads the run later, warns about files without a
@@ -401,6 +411,31 @@ jobs:
           printf '%s\n' test/bun-isolation-launch.test.ts test/hook-fast-paths.test.ts > "$RUNNER_TEMP/minimum-bun-files.txt"
           bun run scripts/test-free-shards.ts --files-from "$RUNNER_TEMP/minimum-bun-files.txt"
 
+  # The shards beyond the ones that start with the run. Only a change that
+  # reaches much of the suite has any, and a complete run.
+  later-shards:
+    needs: reuse
+    if: ${{ !cancelled() && (needs.reuse.result != 'success' || needs.reuse.outputs.reused != 'true') }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    outputs:
+      shards: ${{ steps.later.outputs.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - id: later
+        name: List the shards that start later
+        run: |
+          set -euo pipefail
+          first="${FREE_SUITE_SHARDS_OVERRIDE:-$FREE_SUITE_SHARDS}"
+          if [ "$FREE_SUITE_FORK" != false ]; then first="$FREE_SUITE_FORK_SHARDS"; fi
+          matrix="$(GITHUB_STEP_SUMMARY='' bash scripts/ci-free-plan.sh "$RUNNER_TEMP/free-plan.json")"
+          echo "shards=$(jq -c --argjson first "$first" '[.include[].shard | select(. > $first)]' <<< "$matrix")" >> "$GITHUB_OUTPUT"
+
   free-suite:
     name: free-suite (${{ matrix.shard }})
     needs: [reuse, sizing]
@@ -412,10 +447,9 @@ jobs:
       fail-fast: false
       max-parallel: 41
       matrix:
-        # FREE_SUITE_SHARDS and one for the files that change the checkout, or
-        # FREE_SUITE_FORK_SHARDS and that one.
-        shard: ${{ fromJSON(needs.sizing.outputs.shards || (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33]' || '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21]') }}
-    steps:
+        # FREE_SUITE_SHARDS or FREE_SUITE_FORK_SHARDS.
+        shard: ${{ fromJSON(needs.sizing.outputs.shards || (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26]' || '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]') }}
+    steps: &free_suite_steps
       # On the machines Ubicloud rents from AWS when its own are full, the first
       # read of every file comes over the network, and dpkg spent 26 seconds
       # reading its package list one file after the other. This reads it with 64
@@ -751,71 +785,19 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
 
-  # RECORD ONLY: predicts which free test files this pull request needed and
-  # writes down whether a file that failed was left out
-  # (scripts/free-test-shadow.ts). When the suite passed, `free-tests` records it
-  # in its last steps: land waits for every check on the commit, and a job that
-  # starts after the suite kept a green pull request waiting for half a minute.
-  # A red suite is recorded here, in a job of its own, which nothing needs and
-  # whose artifact nothing downloads. Every step may fail or time out, and the
-  # job's limit is longer than all of theirs together, so it ends green: land
-  # reads every check on the commit. It gets no secrets and writes nothing to
-  # the repository, so a fork's pull request runs it the same way.
-  free-test-shadow:
-    needs: free-suite
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.free-suite.result != 'skipped' && needs.free-suite.result != 'success' }}
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
-    timeout-minutes: 15
-    continue-on-error: true
-    steps:
-      # The merge commit and its two parents: its first parent is the main it
-      # was tested on, so the difference is this pull request's own changes.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        continue-on-error: true
-        timeout-minutes: 2
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.4
-        continue-on-error: true
-        timeout-minutes: 2
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        continue-on-error: true
-        timeout-minutes: 2
-        with:
-          name: free-plan
-          path: ${{ runner.temp }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        continue-on-error: true
-        timeout-minutes: 2
-        with:
-          pattern: free-result-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/free-results
-      - id: record
-        name: Record which free test files this pull request needed
-        continue-on-error: true
-        timeout-minutes: 3
-        run: |
-          bun run scripts/free-test-shadow.ts --merge "$GITHUB_SHA" \
-            --plan "$RUNNER_TEMP/free-plan.json" --results "$RUNNER_TEMP/free-results" \
-            --out "$RUNNER_TEMP/free-test-prediction/prediction.json"
-      - name: Say so when the recorder did not finish
-        if: steps.record.outcome != 'success'
-        continue-on-error: true
-        timeout-minutes: 1
-        run: |
-          echo '### Free test prediction (record only): NOT RECORDED, the recorder did not finish. The free-tests check does not depend on it.' >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        continue-on-error: true
-        timeout-minutes: 2
-        with:
-          name: free-test-prediction
-          path: ${{ runner.temp }}/free-test-prediction/prediction.json
-          if-no-files-found: ignore
-          retention-days: 30
+  # The same job for the shards `later-shards` lists, under the same names, so
+  # whoever reads the run finds every shard of the plan as free-suite (N).
+  free-suite-later:
+    name: free-suite (${{ matrix.shard }})
+    needs: [reuse, sizing, later-shards]
+    if: ${{ !cancelled() && needs.later-shards.result == 'success' && needs.later-shards.outputs.shards != '[]' }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && (needs.sizing.outputs.runner || 'ubicloud-standard-4') || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.later-shards.outputs.shards) }}
+    steps: *free_suite_steps
 
   # Branch protection already requires the `free-tests` context. Keep that
   # stable name as an always-running aggregate so every platform-specific
@@ -856,13 +838,10 @@ jobs:
           test "$REUSE_RUN_URL" = "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$REUSE_RUN_ID"
           echo "Reused $REUSE_RUN_URL, which passed on tree $REUSE_TREE; this push ran no suite of its own." >> "$GITHUB_STEP_SUMMARY"
           echo 'reused=true' >> "$GITHUB_OUTPUT"
-      # Two commits deep: the prediction below compares the merge commit with the
-      # main it was tested on.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: steps.route.outputs.reused != 'true'
         with:
           persist-credentials: false
-          fetch-depth: 2
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         if: steps.route.outputs.reused != 'true'
         with:
@@ -922,24 +901,3 @@ jobs:
           name: tested-tree
           path: ${{ runner.temp }}/tested-tree/tree.json
           if-no-files-found: error
-      # Record only (see free-test-shadow): it may fail or time out, and no later
-      # step reads what it writes.
-      - name: Record which free test files this pull request needed
-        id: prediction
-        if: steps.watch.outputs.route == 'tested' && github.event_name == 'pull_request'
-        continue-on-error: true
-        timeout-minutes: 1
-        run: |
-          bun run scripts/free-test-shadow.ts --merge "$GITHUB_SHA" \
-            --plan "$RUNNER_TEMP/free-plan.json" --results "$RUNNER_TEMP/free-results" \
-            --out "$RUNNER_TEMP/free-test-prediction/prediction.json"
-      - name: Keep the prediction
-        if: steps.prediction.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 1
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: free-test-prediction
-          path: ${{ runner.temp }}/free-test-prediction/prediction.json
-          if-no-files-found: ignore
-          retention-days: 30

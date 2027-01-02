@@ -8,12 +8,13 @@
  *       On a fresh Linux checkout with its packages installed and nothing generated yet: runs the setup steps and then
  *       this part's test files under strace. Files the newest record already holds and nothing reached are skipped.
  *   bun run scripts/free-reads.ts publish --traces <dir>
- *       Joins the parts with the newest record and pushes the result as refs/gstack/free-reads/<time>-<commit>.
+ *       Joins the parts with the newest record and pushes the result as refs/gstack/free-reads/<unix seconds>-<commit>.
  *   bun run scripts/free-reads.ts fetch --before <ISO time> --out <file>
  *       The newest record pushed a minute or more before that time, so every machine of one run gets the same one.
  *       Writes nothing when there is none, and every test then runs; fails when GitHub can't be read.
- *   bun run scripts/free-reads.ts verdict --run <url> --passed <true|false>
- *       After a complete run on main: a red one pauses the selection, a green one ends the pause.
+ *   bun run scripts/free-reads.ts verdict --run <run id> --passed <true|false>
+ *       After a complete run on main: a red one pauses the selection, a green one ends the pause. Kept as refs beside the
+ *       records (<unix seconds>-paused-<run id>, -resumed-<run id>), so a record pushed at the same time can't undo it.
  */
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -119,28 +120,42 @@ async function trace(part: number, parts: number, out: string): Promise<void> {
 }
 
 const remote = () => git(['remote', 'get-url', 'origin']).trim();
-interface KeptRecord { ref: string; at: number }
+interface KeptRef { ref: string; at: number; what: string; run?: string }
 
-export function recordTimes(listed: string): KeptRecord[] {
+/** The records and pauses GitHub lists, newest first. */
+export function keptRefs(listed: string): KeptRef[] {
   return listed.split('\n').flatMap(line => {
     const ref = line.split('\t')[1] ?? '';
-    const ms = ref.startsWith(`${FREE_READS_REF}/`) ? Number(ref.slice(FREE_READS_REF.length + 1).split('-')[0]) * 1000 : NaN;
-    return Number.isSafeInteger(ms) ? [{ ref, at: ms }] : [];
+    const named = ref.startsWith(`${FREE_READS_REF}/`) ? /^(\d+)-([0-9a-f]{12}|paused|resumed)(?:-(\d+))?$/.exec(ref.slice(FREE_READS_REF.length + 1)) : null;
+    return named ? [{ ref, at: Number(named[1]) * 1000, what: named[2]!, ...(named[3] ? { run: named[3] } : {}) }] : [];
   }).sort((a, b) => b.at - a.at || (a.ref < b.ref ? 1 : -1));
 }
+const isRecord = (entry: KeptRef) => /^[0-9a-f]{12}$/.test(entry.what);
+/** The run whose failure paused the selection, as of `before`. */
+export function pausedBy(refs: readonly KeptRef[], before = Infinity): string | null {
+  const last = refs.find(entry => !isRecord(entry) && entry.at <= before);
+  return last?.what === 'paused' ? last.run ?? 'unknown' : null;
+}
+/** Old refs nobody needs: a run asks for the newest as of its push, which is at most days ago. */
+export const outdated = (refs: readonly KeptRef[], now: number) => {
+  const newest = [refs.find(isRecord), refs.find(entry => !isRecord(entry))];
+  return refs.filter(entry => entry.at < now - KEEP_DAYS * 86_400_000 && !newest.includes(entry));
+};
 
 /** Three tries: a run whose machines can't all read the same record must not go on with different plans. */
 function fetchRecord(before: Date): FreeReads | null {
   for (let attempt = 1; ; attempt += 1) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-free-reads-git-'));
     try {
-      const chosen = recordTimes(git(['ls-remote', remote(), `${FREE_READS_REF}/*`])).find(entry => entry.at <= before.getTime());
+      const refs = keptRefs(git(['ls-remote', remote(), `${FREE_READS_REF}/*`]));
+      const chosen = refs.find(entry => isRecord(entry) && entry.at <= before.getTime());
+      const paused = pausedBy(refs, before.getTime());
       if (!chosen) return null;
       git(['init', '-q', '--bare', dir]);
       git(['fetch', '-q', '--depth=1', remote(), chosen.ref], dir);
       const file = path.join(dir, FREE_READS_FILE);
       fs.writeFileSync(file, spawnSync('git', ['show', `FETCH_HEAD:${FREE_READS_FILE}`], { cwd: dir, maxBuffer: 1 << 28, timeout: 60_000 }).stdout);
-      return readFreeReads(file);
+      return { ...readFreeReads(file), ...(paused ? { paused: `a complete run on main failed: run ${paused}` } : {}) };
     } catch (error) {
       if (attempt === 3) throw error;
       Bun.sleepSync(attempt * 2_000);
@@ -150,13 +165,13 @@ function fetchRecord(before: Date): FreeReads | null {
   }
 }
 
-function push(record: FreeReads): void {
-  const blob = git(['hash-object', '-w', '--stdin'], ROOT, packFreeReads(record)).trim();
-  const tree = git(['mktree'], ROOT, `100644 blob ${blob}\t${FREE_READS_FILE}\n`).trim();
-  const commit = git(['-c', 'user.name=github-actions[bot]', '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com', 'commit-tree', tree, '-m', `What each free test reads at ${record.commit}`]).trim();
+function push(name: string, message: string, file?: Uint8Array): void {
+  const entry = file ? `100644 blob ${git(['hash-object', '-w', '--stdin'], ROOT, file).trim()}\t${FREE_READS_FILE}\n` : '';
+  const tree = git(['mktree'], ROOT, entry).trim();
+  const commit = git(['-c', 'user.name=github-actions[bot]', '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com', 'commit-tree', tree, '-m', message]).trim();
   const now = Date.now();
-  const old = recordTimes(git(['ls-remote', 'origin', `${FREE_READS_REF}/*`])).slice(1).filter(entry => entry.at < now - KEEP_DAYS * 86_400_000);
-  git(['push', '-q', 'origin', `${commit}:${FREE_READS_REF}/${Math.floor(now / 1000)}-${record.commit.slice(0, 12)}`, ...old.map(entry => `:${entry.ref}`)]);
+  const old = outdated(keptRefs(git(['ls-remote', 'origin', `${FREE_READS_REF}/*`])), now);
+  git(['push', '-q', 'origin', `${commit}:${FREE_READS_REF}/${Math.floor(now / 1000)}-${name}`, ...old.map(entry => `:${entry.ref}`)]);
 }
 
 /** The newest record moved to the traced commit, with the traces of every part in it. */
@@ -164,26 +179,25 @@ export function joinTraces(record: FreeReads | null, parts: Traces[], files: Fil
   const commit = parts[0]?.commit;
   if (!commit || parts.some(part => part.commit !== commit)) throw new Error('the parts traced different commits');
   const moved = record ? carryForward(record, commit, files, tests) : { version: 1 as const, commit, files, steps: {}, tests: {} };
-  return { ...moved, steps: parts[0]!.steps, tests: Object.assign({}, moved.tests, ...parts.map(part => part.tests)), ...(record?.paused ? { paused: record.paused } : {}) };
+  return { ...moved, steps: parts[0]!.steps, tests: Object.assign({}, moved.tests, ...parts.map(part => part.tests)) };
 }
 
 function publish(dir: string): void {
   const parts = fs.readdirSync(dir).filter(name => name.endsWith('.json')).map(name => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')) as Traces);
   const record = joinTraces(fetchRecord(new Date()), parts, checkedOutFiles(ROOT, parts[0]?.commit), collectFreeTestFiles());
-  push(record);
+  push(record.commit.slice(0, 12), `What each free test reads at ${record.commit}`, packFreeReads(record));
   const always = Object.entries(record.tests).filter(([, reads]) => reads.always);
-  const line = `FREE_READS: recorded ${Object.keys(record.tests).length} files at ${record.commit.slice(0, 12)}, ${parts.reduce((sum, part) => sum + Object.keys(part.tests).length, 0)} traced now, ${always.length} always run${record.paused ? `; paused: ${record.paused}` : ''}`;
+  const line = `FREE_READS: recorded ${Object.keys(record.tests).length} files at ${record.commit.slice(0, 12)}, ${parts.reduce((sum, part) => sum + Object.keys(part.tests).length, 0)} traced now, ${always.length} always run`;
   console.log(line);
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n\n${always.map(([file, reads]) => `- ${file}: ${reads.always}`).join('\n')}\n`);
 }
 
-function verdict(url: string, passed: boolean): void {
-  const record = fetchRecord(new Date());
-  if (!record) { console.log('FREE_READS: no record yet, nothing to pause'); return; }
-  const { paused, ...running } = record;
-  if (passed === !paused) { console.log(`FREE_READS: ${paused ? 'stays paused' : 'nothing to change'}`); return; }
-  push(passed ? running : { ...running, paused: `a complete run on main failed (${url})` });
-  console.log(`FREE_READS: ${passed ? 'pull requests leave tests out again' : 'paused, every pull request runs every test'} (${url})`);
+function verdict(run: string, passed: boolean): void {
+  if (!/^\d+$/.test(run)) throw new Error('--run must be a run id');
+  const paused = pausedBy(keptRefs(git(['ls-remote', remote(), `${FREE_READS_REF}/*`])));
+  if (passed === (paused === null)) { console.log(`FREE_READS: ${paused ? `stays paused since run ${paused}` : 'nothing to change'}`); return; }
+  push(`${passed ? 'resumed' : 'paused'}-${run}`, `Run ${run} on main ${passed ? 'passed' : 'failed'}`);
+  console.log(`FREE_READS: ${passed ? 'pull requests leave tests out again' : 'paused, every pull request runs every test until a complete run on main passes'} (run ${run})`);
 }
 
 async function reduce(root: string, out: string): Promise<void> {

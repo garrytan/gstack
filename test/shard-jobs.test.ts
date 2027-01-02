@@ -100,18 +100,23 @@ describe('per-shard k in the plan (--ci-plan --shard-jobs)', () => {
     expect(() => parseCliOptions(['--ci-run', 'p.json', '--shard', '1', '--result', 'r.json', '--shard-jobs', '2'])).toThrow(FREE_JOBS_INVALID);
   });
 
-  test('each shard plans min(k, its parallel files); the exclusive shard and one-file shards stay one child, and k = 1 keeps the plan id', () => {
+  test('each shard plans min(k, its parallel files); the exclusive file runs last and alone in one of them, and k = 1 keeps the plan id', () => {
     const withExclusive = [...files, EXCLUSIVE];
     const plain = createFreeCiPlan(withExclusive, 3, durations, 'revision-a');
     expect(createFreeCiPlan(withExclusive, 3, durations, 'revision-a', 1)).toEqual(plain);
     expect(plain.shards.every(shard => !('jobs' in shard))).toBe(true);
+    expect(plain.shards.at(-1)!.files).toEqual([EXCLUSIVE]);
     const planned = createFreeCiPlan(withExclusive, 3, durations, 'revision-a', 4);
     expect(planned.id).not.toBe(plain.id);
-    expect(planned.shards.map(shard => shard.files)).toEqual(plain.shards.map(shard => shard.files));
-    const exclusiveShard = planned.shards.at(-1)!;
-    expect(exclusiveShard.files).toEqual([EXCLUSIVE]);
-    expect('jobs' in exclusiveShard).toBe(false);
-    for (const shard of planned.shards.slice(0, -1)) expect(shard.jobs).toBe(Math.min(4, shard.files.length) > 1 ? Math.min(4, shard.files.length) : undefined);
+    expect(planned.shards).toHaveLength(3);
+    for (const shard of planned.shards) {
+      const parallel = shard.files.filter(file => file !== EXCLUSIVE).length;
+      expect(shard.jobs).toBe(Math.min(4, parallel) > 1 ? Math.min(4, parallel) : undefined);
+    }
+    const host = planned.shards.find(shard => shard.files.includes(EXCLUSIVE))!;
+    const assigned = assignSubShards(planned.id, host, 4, file => file === EXCLUSIVE, (list, count) => Array.from({ length: count }, (_, i) => list.filter((_, n) => n % count === i)));
+    expect(assigned.at(-1)).toMatchObject({ phase: 'serial', files: [EXCLUSIVE] });
+    expect(assigned.slice(0, -1).every(entry => entry.phase === 'parallel' && !entry.files.includes(EXCLUSIVE))).toBe(true);
     expect(() => validateFreeCiPlan(planned, withExclusive, 'revision-a')).not.toThrow();
     expect(plannedShardJobs(['a', 'b', 'c'], 2, file => file === 'a')).toBe(2);
     expect(plannedShardJobs(['a', 'b'], 4, file => file === 'a')).toBeUndefined();

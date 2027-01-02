@@ -35,7 +35,7 @@ export interface FreeReads {
   files: FileList;
   steps: Record<string, SetupStep>;
   tests: Record<string, TestReads>;
-  /** Set when a complete run on main failed: until one passes again, nothing is left out. */
+  /** Set on reading, when a complete run on main failed: until one passes again, nothing is left out. */
   paused?: string;
 }
 export interface PassedBefore { commit: string; files: string[] }

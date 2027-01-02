@@ -237,7 +237,7 @@ function readRunFailures(deps: RunDeps, art: FailureDeps, o: { repo: string; id:
     }
     const again = deps.run(id);
     if (again.run_attempt !== run.run_attempt || again.status !== 'completed' || again.conclusion !== run.conclusion) return fail('run_changed', `run ${id} moved to attempt ${again.run_attempt} (${again.status === 'completed' ? again.conclusion : again.status}) while it was being verified`);
-    return { ok: true, evidence: { run_id: id, run_attempt: run.run_attempt, head_sha: run.head_sha, tree: headTree, profile: o.profileName, event: run.event, finished_at: finishedAt!, files: testFilesOf(plan.shards.flatMap(s => s.files)), tests }, failures: [...new Set(failures)] };
+    return { ok: true, evidence: { run_id: id, run_attempt: run.run_attempt, head_sha: run.head_sha, tree: headTree, profile: o.profileName, event: run.event, finished_at: finishedAt!, files: testFilesOf([...plan.shards.flatMap(s => s.files), ...plan.passedBefore?.files ?? []]), tests }, failures: [...new Set(failures)] };
   } catch (e) {
     return fail('api_error', `reading run ${id} failed: ${errText(e)}`);
   }

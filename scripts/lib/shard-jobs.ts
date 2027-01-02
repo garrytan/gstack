@@ -512,6 +512,8 @@ export function p99DurationFallback(durations: Record<string, number>): number {
  * weights never starve sibling shards or sub-shards of real work. Pass
  * `stratifyUnseeded = false` for budget-bounded joint LPT (e.g. Windows
  * hard-budget plans where unseeded files should displace seeded work).
+ * `startMs` is what a shard counts as holding before the first file, for shards
+ * that begin later than the others; predictions don't include it.
  */
 export function packShardsByDurationStratified(
   files: string[],
@@ -519,6 +521,7 @@ export function packShardsByDurationStratified(
   durations: Record<string, number>,
   fallbackMs?: number,
   stratifyUnseeded = true,
+  startMs: readonly number[] = [],
 ): PackedShards {
   if (!Number.isInteger(shardCount) || shardCount <= 0) {
     throw new Error(`Shard count must be a positive integer. Received: ${shardCount}`);
@@ -536,7 +539,7 @@ export function packShardsByDurationStratified(
     : (known.length > 0 ? Math.max(1, known[Math.min(known.length - 1, Math.floor(known.length * 0.99))]) : 1);
 
   const shards = Array.from({ length: shardCount }, () => [] as string[]);
-  const loads = new Array<number>(shardCount).fill(0);
+  const loads = Array.from({ length: shardCount }, (_, index) => startMs[index] ?? 0);
   const place = (file: string, weight: number) => {
     let lightest = 0;
     for (let i = 1; i < shardCount; i += 1) {
@@ -555,7 +558,7 @@ export function packShardsByDurationStratified(
     for (const { file, ms } of seeded) place(file, ms);
     for (const file of unseeded) place(file, fallback);
   }
-  return { shards: shards.map(s => s.sort()), predictedMs: loads };
+  return { shards: shards.map(s => s.sort()), predictedMs: loads.map((ms, index) => ms - (startMs[index] ?? 0)) };
 }
 
 /** The duration seed takes only one-file children's walls, never a sub-shard's or a shard's. */

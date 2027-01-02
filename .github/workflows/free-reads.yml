@@ -1,0 +1,133 @@
+name: Free reads
+
+# Keeps the record of which files each longer free test reads, so that a pull
+# request runs only the tests its change can affect (scripts/free-reads.ts,
+# docs/TESTING_INTERNALS.md#free-reads). After a push to main the tests that
+# commit could have changed run once more under strace, on GitHub's own machines:
+# it takes about 15 minutes and nobody waits for it. Until the new record is
+# there, pull requests use the one before, and run a little more.
+#
+# Once a day the whole suite runs on main. When a complete run on main fails,
+# `verdict` pauses the selection for every pull request until one passes.
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '30 7 * * *'
+  workflow_run:
+    workflows: [Free Tests]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+# One recording at a time; a newer push replaces the one that waits.
+concurrency:
+  group: free-reads-${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'record' || github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # Runs the tests, so its token can only read.
+  trace:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Prepare the same inputs as a free-suite shard, without the files it generates
+        env:
+          FREE_SUITE_GENERATED: 'no'
+        run: |
+          bash scripts/ubicloud/setup-free-suite.sh
+          sudo apt-get install -y -qq --no-install-recommends strace
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+      - name: Trace this part's test files
+        env:
+          GSTACK_EXPECT_BINARIES: '1'
+        run: xvfb-run -a bun run scripts/free-reads.ts trace --part ${{ matrix.part }}/4 --out "$RUNNER_TEMP/traces/part-${{ matrix.part }}.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: free-reads-${{ matrix.part }}
+          path: ${{ runner.temp }}/traces/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Runs no test: its token can push the record.
+  publish:
+    needs: trace
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: free-reads-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/traces
+      - name: Publish the record
+        run: bun run scripts/free-reads.ts publish --traces "$RUNNER_TEMP/traces"
+
+  complete-run:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start the whole free suite on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run free-tests.yml --repo "$GITHUB_REPOSITORY" --ref main
+
+  verdict:
+    if: >-
+      github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main'
+      && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
+      && (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      # A push that reused its pull request's run ran no shard, and a run that
+      # failed elsewhere says nothing about a test that was left out.
+      - id: shards
+        name: Did every shard pass, or did one fail
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          ended="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '.jobs[] | select(.name | test("^free-suite \\([0-9]+\\)$")) | .conclusion')"
+          if [ -z "$ended" ]; then echo 'this run ran no shard'; exit 0; fi
+          if grep -qx failure <<< "$ended"; then echo 'passed=false' >> "$GITHUB_OUTPUT"
+          elif [ "$(sort -u <<< "$ended")" = success ]; then echo 'passed=true' >> "$GITHUB_OUTPUT"
+          else echo 'some shards were skipped or stopped, so this run says nothing'; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: steps.shards.outputs.passed != ''
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        if: steps.shards.outputs.passed != ''
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+      - name: Pause or resume the selection
+        if: steps.shards.outputs.passed != ''
+        env:
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          PASSED: ${{ steps.shards.outputs.passed }}
+        run: bun run scripts/free-reads.ts verdict --run "$RUN_ID" --passed "$PASSED"

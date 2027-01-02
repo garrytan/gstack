@@ -107,6 +107,9 @@ import { resolveStateRoot } from '../lib/state-root';
 import { attributeFreeHomeWriters, guardFreeHome, sharedFreeHome, type FreeHomeGuardFactory } from './lib/free-home-guard';
 import { appendStepSummary, ciHealthSummary, SEED_REFRESH_COMMAND, unseededWarning, windowsCurationLine } from './lib/free-ci-health';
 import { FREE_TEST_TIMES_FILE, LONG_FILE_MS, mergeFileTimes, partCoverageProblems, partFailureHint, planCoverageProblem, planNames, plannedNamesRunner, readFreeTestTimes, recordedAt, settleEmptiedPart, slowFileWarnings, slowTests, testFileOf, writeFreeTestTimes, type FilePart, type FreeTestTimes } from './lib/free-parts';
+import { ciPlanMatrix, createFreeCiPlan, createWindowsCiPlan, maxPredictedMsUnderJobCap, runsSerialUnderJobs, sayPassedBefore, validateFreeCiPlan, type FreeCiPlan } from './lib/free-ci-plan';
+import { checkedOutFiles, passedBefore, readFreeReads } from './lib/free-reads';
+export { ciPlanMatrix, createFreeCiPlan, createWindowsCiPlan, maxPredictedMsUnderJobCap, validateFreeCiPlan, type FreeCiPlan };
 import { curateWindowsSafe, type CurationResult } from './lib/windows-curation';
 import {
   assertSoloSeedSample, ciRunContext, junitFileTimes, junitTestTimes, p99DurationFallback, packShardsByDurationStratified, parseJobsFlag, parseJunitCounts, plannedShardJobs,
@@ -440,91 +443,6 @@ function warnUnseededFreeFiles(files: string[], durations: Record<string, number
   }
 }
 
-export interface FreeCiPlan {
-  version: 1;
-  revision: string;
-  id: string;
-  /** `jobs` is the shard's k from --shard-jobs, present only when above 1. */
-  shards: Array<{ shard: number; files: string[]; predictedMs: number; jobs?: number }>;
-}
-
-/** Files that run in the trailing serial sub-shard under k > 1, never beside another child. */
-const runsSerialUnderJobs = (name: string) => testFileOf(name) in TREE_MUTATING || testFileOf(name) in SLOW_UNDER_LOAD;
-
-const planDigest = (plan: Omit<FreeCiPlan, 'id'>): string =>
-  createHash('sha256').update(JSON.stringify(plan)).digest('hex');
-
-/**
- * The largest packed prediction whose CI job still fits MAX_CI_JOB_TIMEOUT_MINUTES
- * (inverse of ciShardJobTimeoutMinutes's prediction term).
- */
-export function maxPredictedMsUnderJobCap(setupSeconds: number): number {
-  return Math.floor(((MAX_CI_JOB_TIMEOUT_MINUTES * 60 - setupSeconds) * 1000 - wallTimeoutForShard(FLAKY_RETRY_CAP)) / 3);
-}
-
-/**
- * One immutable plan is shared by isolated CI machines; never repack per job.
- * With setupSeconds (--ci-plan --job-setup-seconds), a shard whose 99th-percentile
- * estimates for unseeded files would push its job past the cap has its prediction
- * cut back to the cap (GST-2193): a stale seed lengthens the job up to the cap and
- * never fails the plan. Recorded durations are never cut, so a shard whose seeded
- * files alone pass the cap still fails it.
- */
-export function createFreeCiPlan(files: string[], count: number, durations: Record<string, number>, revision: string, shardJobs = 1, setupSeconds?: number, stratifyUnseeded = true): FreeCiPlan {
-  const readers = files.filter(file => !(testFileOf(file) in TREE_MUTATING));
-  const exclusive = files.filter(file => testFileOf(file) in TREE_MUTATING).sort();
-  const packed = packShardsByDuration(readers, count, durations, undefined, stratifyUnseeded);
-  const planned = packed.shards.map((files, index) => ({ files, predictedMs: packed.predictedMs[index] }));
-  if (exclusive.length) planned.push({ files: exclusive, predictedMs: exclusive.reduce((ms, file) => ms + (durations[file] ?? 0), 0) });
-  const limitMs = setupSeconds === undefined ? Infinity : maxPredictedMsUnderJobCap(setupSeconds);
-  const seededMs = (shardFiles: string[]) => shardFiles.reduce((ms, file) => ms + (durations[normalizeRelativePath(file)] ?? 0), 0);
-  const shards = planned.map(({ files, predictedMs }, index) => {
-    const jobs = plannedShardJobs(files, shardJobs, runsSerialUnderJobs);
-    const capped = predictedMs > limitMs && seededMs(files) <= limitMs ? limitMs : predictedMs;
-    return { shard: index + 1, files, predictedMs: capped, ...(jobs ? { jobs } : {}) };
-  });
-  const body = { version: 1 as const, revision, shards };
-  return { ...body, id: planDigest(body) };
-}
-
-/**
- * The Windows plan with the fewest shards, from `minimum` up to twice it, whose
- * every shard predicts at most `budgetMs` (--shard-budget-seconds). Needing more
- * than that means a stale Windows seed, so the plan fails instead of growing further.
- */
-export function createWindowsCiPlan(files: string[], minimum: number, budgetMs: number, durations: Record<string, number>, revision: string, shardJobs = 1): FreeCiPlan {
-  for (let count = minimum; count <= minimum * 2; count += 1) {
-    // Joint LPT lets unseeded p99 estimates displace seeded work under hard budget caps.
-    const plan = createFreeCiPlan(files, count, durations, revision, shardJobs, undefined, false);
-    if (plan.shards.every(shard => shard.predictedMs <= budgetMs)) return plan;
-  }
-  throw new Error(`No Windows plan of ${minimum} to ${minimum * 2} shards keeps every shard within ${budgetMs / 1000} s.`
-    + ` Refresh ${WINDOWS_FREE_TEST_DURATIONS_FILE} with a record_durations dispatch of windows-free-tests.yml.`);
-}
-
-/**
- * --ci-plan's stdout, the GitHub matrix. With --job-setup-seconds each entry
- * carries the shard's job timeout (ciShardJobTimeoutMinutes); without it, the
- * bare shard list the Windows lane reads.
- */
-export function ciPlanMatrix(plan: FreeCiPlan, setupSeconds?: number): { shard: number[] } | { include: Array<{ shard: number; timeout_minutes: number }> } {
-  if (setupSeconds === undefined) return { shard: plan.shards.map(shard => shard.shard) };
-  return { include: plan.shards.map(shard => ({ shard: shard.shard, timeout_minutes: ciShardJobTimeoutMinutes(shard, setupSeconds) })) };
-}
-
-export function validateFreeCiPlan(plan: FreeCiPlan, files: string[], revision: string): void {
-  const { id, version, shards } = plan;
-  if (version !== 1 || plan.revision !== revision || !Array.isArray(shards) || !shards.length
-    || id !== planDigest({ version, revision: plan.revision, shards })) throw new Error('CI plan identity or revision mismatch');
-  if (shards.some((shard, index) => shard.shard !== index + 1 || !Array.isArray(shard.files)
-    || !Number.isFinite(shard.predictedMs) || shard.predictedMs < 0)) throw new Error('Invalid CI shard plan');
-  const jobsProblems = shards.map(shard => plannedShardJobsProblem(shard, runsSerialUnderJobs)).filter(Boolean);
-  if (jobsProblems.length) throw new Error(`Invalid CI shard plan: ${jobsProblems.join('; ')}`);
-  const planned = shards.flatMap(shard => shard.files).sort();
-  const coverage = planCoverageProblem(planned, files);
-  if (coverage) throw new Error(`CI plan must cover every free file exactly once: ${coverage}`);
-}
-
 export interface FreeCiResult {
   planId: string;
   revision: string;
@@ -641,7 +559,7 @@ type CliOptions = {
   /** Set only by --job-setup-seconds (with --ci-plan): the matrix then carries each shard's job timeout. */
   jobSetupSeconds?: number;
   /** Set only by --shard-budget-seconds (with --windows-only --ci-plan): --shards is then a floor. */
-  shardBudgetSeconds?: number;
+  shardBudgetSeconds?: number; laterShards?: number; passedBefore: string | null;
 };
 
 export function parseCliOptions(argv: string[]): CliOptions {
@@ -659,10 +577,10 @@ export function parseCliOptions(argv: string[]): CliOptions {
   let jobs: number | undefined;
   let shardJobs: number | undefined;
   let jobSetupSeconds: number | undefined;
-  let shardBudgetSeconds: number | undefined;
+  let shardBudgetSeconds: number | undefined, laterShards: number | undefined;
   let junitDir: string | undefined, recordFile: string | undefined;
-  const paths: Record<'ciPlan' | 'ciRun' | 'ciVerify' | 'result' | 'results' | 'filesFrom', string | null> = {
-    ciPlan: null, ciRun: null, ciVerify: null, result: null, results: null, filesFrom: null,
+  const paths: Record<'ciPlan' | 'ciRun' | 'ciVerify' | 'result' | 'results' | 'filesFrom' | 'passedBefore', string | null> = {
+    passedBefore: null, ciPlan: null, ciRun: null, ciVerify: null, result: null, results: null, filesFrom: null,
   };
   const pathFlag = (flag: string, key: keyof typeof paths) => (next: () => string | undefined) => {
     const value = next();
@@ -679,6 +597,12 @@ export function parseCliOptions(argv: string[]): CliOptions {
     '--quick': () => { quick = true; },
     '--attribute-home': () => { attributeHome = true; },
     '--ci-plan': pathFlag('--ci-plan', 'ciPlan'),
+    '--passed-before': pathFlag('--passed-before', 'passedBefore'),
+    '--later-shards': (next) => {
+      const value = next() ?? '';
+      laterShards = /^\d+$/.test(value) ? Number(value) : NaN;
+      if (!(laterShards <= 40)) throw new Error('--later-shards needs a whole number from 0 to 40');
+    },
     '--ci-run': pathFlag('--ci-run', 'ciRun'),
     '--ci-verify': pathFlag('--ci-verify', 'ciVerify'),
     '--result': pathFlag('--result', 'result'),
@@ -728,9 +652,10 @@ export function parseCliOptions(argv: string[]): CliOptions {
   if (jobs !== undefined && !paths.ciRun) rejectJobsWithoutCiRun();
   if (shardJobs !== undefined && !paths.ciPlan) rejectShardJobsWithoutCiPlan();
   if (jobSetupSeconds !== undefined && !paths.ciPlan) throw new Error('--job-setup-seconds applies only to --ci-plan');
+  if ((paths.passedBefore || laterShards !== undefined) && !(paths.ciPlan && !windowsOnly)) throw new Error('--passed-before and --later-shards apply only to --ci-plan without --windows-only');
   if (shardBudgetSeconds !== undefined && !(paths.ciPlan && windowsOnly)) throw new Error('--shard-budget-seconds applies only to --windows-only --ci-plan');
   if (quick && (recordDurations || windowsOnly || shardIndex !== null)) throw new Error('--quick cannot change recording, Windows or shard selection');
-  return { dryRun, listOnly, recordDurations, windowsOnly, verbose, shardCount, shardIndex, wallTimeoutMs, wallTimeoutExplicit, quick, attributeHome, ...paths, ...(jobs === undefined ? {} : { jobs }), ...(shardJobs === undefined ? {} : { shardJobs }), ...(jobSetupSeconds === undefined ? {} : { jobSetupSeconds }), ...(shardBudgetSeconds === undefined ? {} : { shardBudgetSeconds }), ...(junitDir === undefined ? {} : { junitDir }), ...(recordFile === undefined ? {} : { recordFile }) };
+  return { dryRun, listOnly, recordDurations, windowsOnly, verbose, shardCount, shardIndex, wallTimeoutMs, wallTimeoutExplicit, quick, attributeHome, ...paths, ...(jobs === undefined ? {} : { jobs }), ...(shardJobs === undefined ? {} : { shardJobs }), ...(jobSetupSeconds === undefined ? {} : { jobSetupSeconds }), ...(shardBudgetSeconds === undefined ? {} : { shardBudgetSeconds }), ...(laterShards === undefined ? {} : { laterShards }), ...(junitDir === undefined ? {} : { junitDir }), ...(recordFile === undefined ? {} : { recordFile }) };
 }
 
 const describeLines = (lines: string[]) => `${lines.slice(0, 5).join(', ')}${lines.length > 5 ? ` (+${lines.length - 5} more)` : ''}`;
@@ -2137,10 +2062,12 @@ async function main(): Promise<number> {
       }
       warnUnseededFreeFiles(ciFiles, durations);
       const budgetSeconds = options.shardBudgetSeconds;
-      const divided = planNames(curation ? [] : ciFiles, durations, readFreeTestTimes(ROOT));
+      const selected = options.passedBefore ? passedBefore(readFreeReads(options.passedBefore), ciFiles, checkedOutFiles(ROOT)) : null;
+      if (selected) sayPassedBefore(selected, durations);
+      const divided = planNames(curation ? [] : ciFiles.filter(file => !selected?.passed.files.includes(file)), durations, readFreeTestTimes(ROOT));
       const plan = budgetSeconds !== undefined
         ? createWindowsCiPlan(ciFiles, options.shardCount, budgetSeconds * 1000, durations, revision, options.shardJobs)
-        : createFreeCiPlan(curation ? ciFiles : divided.names, options.shardCount, curation ? durations : divided.durations, revision, options.shardJobs, options.jobSetupSeconds);
+        : createFreeCiPlan(curation ? ciFiles : divided.names, options.shardCount, curation ? durations : divided.durations, revision, options.shardJobs, options.jobSetupSeconds, true, { shards: options.laterShards, ...(selected?.passed.files.length ? { passedBefore: selected.passed } : {}) });
       if (budgetSeconds !== undefined) {
         const line = `Windows plan: ${plan.shards.length} shards, heaviest ${Math.round(Math.max(...plan.shards.map(shard => shard.predictedMs)) / 1000)} s of a ${budgetSeconds} s budget`;
         console.error(`[test:free] ${line}`);
@@ -2167,7 +2094,7 @@ async function main(): Promise<number> {
         appendStepSummary(section);
       }
       verifyFreeCiResults(plan, results);
-      console.log(`[test:free] CI PASS: ${ciFiles.length} files across ${results.length} isolated shards; slowest ${Math.round(Math.max(...results.map(result => result.outcome.elapsedMs + (result.retry?.elapsedMs ?? 0))) / 1000)}s including retries`);
+      console.log(`[test:free] CI PASS: ${ciFiles.length - (plan.passedBefore?.files.length ?? 0)} files${plan.passedBefore ? ` (and ${plan.passedBefore.files.length} that passed at ${plan.passedBefore.commit.slice(0, 12)})` : ''} across ${results.length} isolated shards; slowest ${Math.round(Math.max(...results.map(result => result.outcome.elapsedMs + (result.retry?.elapsedMs ?? 0))) / 1000)}s including retries`);
       return 0;
     }
     const shard = plan.shards[options.shardIndex! - 1];
