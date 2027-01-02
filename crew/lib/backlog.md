@@ -17,7 +17,7 @@ Make a folder beside your CREW.md (on Capy: in your Captain Drive) and write `bo
 ```
 
 - `usd` on top: what the owner gives for the whole backlog, less what you will spend yourself. On a ticket: the most its worker may cost.
-- `machines`: only those the owner lets you use. `slots`: how many workers at once. Without Capy it is this machine alone; on Capy it can be one the worker attaches itself, like a cloud Mac: say so in its prompt.
+- `machines`: only those the owner lets you use. `slots`: how many workers at once. On Capy it can be one the worker attaches itself, like a cloud Mac: say so in its prompt. Without Capy, one you reach with `ssh` needs gstack-crew, a clone and a daily limit of its own there: take that amount off the limit here, because neither counts what the other spends.
 - `after`: only what it can't do without. `files`: everything it may change. Tickets that share a file run one after the other.
 - `check`: the command that proves it in a fresh copy of the base branch, installing included. It must fail without the change.
 
@@ -33,4 +33,4 @@ You may add tickets and correct the board later. Don't write `started.json` or `
 
 `--take` is refused when the ticket was taken before. So after a crash, a restart or a start that never answered, look for the worker with that name and go on with it. Only when there is surely none: `--give-back <id>`.
 
-"Check it again" means that the ticket's files have changed since. When nothing runs and nothing may start, tell the owner what is in the way. At the end every ticket says "done and checked"; then go live as your other rules say, once for all.
+"Check it again" means that the ticket's files have changed since. When nothing runs and nothing may start, tell the owner what is in the way. At the end every ticket says "done and checked"; then go live as your other rules say, once for all. gstack-crew doesn't know what a rented machine costs: name its rent in your last message, or say that it comes on top.

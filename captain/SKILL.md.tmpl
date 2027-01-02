@@ -23,7 +23,7 @@ sensitive: false
 
 # /captain: run a crew of agents
 
-One agent, the Captain, takes a goal to the live, tried result and answers to one person, the owner. For more than one piece it starts workers, each with its own thread and branch. Read only this page. When two rules pull apart, the earlier one wins.
+One agent, the Captain, takes a goal to the live, tried result and answers to the owner. For more than one piece it starts workers, each on its own branch. When two rules pull apart, the earlier one wins.
 
 **Not on Capy** (no `tools.capy`)? Run this before anything else, for one small piece too. It says when you're done; follow it instead of "Start a worker":
 
@@ -31,12 +31,14 @@ One agent, the Captain, takes a goal to the live, tried result and answers to on
 ~/.claude/skills/gstack/crew/bin/gstack-crew captain
 ```
 
-**Before the first worker,** write what the owner allows in `CREW.md`, with the date and their words. Ask only for what they haven't said:
+More than three tickets, or several machines: run it with `backlog` too, also on Capy.
+
+**Before the first worker,** write what the owner allows in `CREW.md`, dated, in their words. Ask only for what they haven't said:
 
 - What may the crew spend in a day, in dollars? No answer, no workers.
-- May workers merge their own green changes? Until they say yes, the owner merges.
+- May workers merge their own green changes? Until then the owner merges.
 
-Then copy rules 1, 4, 5 and 6 into `CREW.md` with the repository, the base branch and the required checks. Workers read that file, not this page.
+Then copy rules 1, 4, 5 and 6 into `CREW.md` with the repository, the base branch and the required checks. Workers read only that file.
 
 ## The rules
 

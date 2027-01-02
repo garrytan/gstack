@@ -9,6 +9,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { runScriptSync } from '../../lib/script-invocation';
 import { planBacklog, readBoard, type Started } from '../lib/backlog';
+import { mutateCrewState, readCrewState } from '../lib/crew-local-state';
+import { assertNoPlannedConflicts } from '../lib/crew-local-worktree';
 
 const CREW_BIN = path.join(import.meta.dir, '..', 'bin', 'gstack-crew');
 const t = (id: string, more: Record<string, unknown> = {}) => ({ id, after: [], files: [`${id}/**`], needs: [], usd: 2, check: `test -f ${id}/done`, ...more });
@@ -132,6 +134,21 @@ test('a ticket counts as done only after its check has passed on the base branch
   git('rm', '-q', 'a/done');
   git('commit', '-qm', 'take it back');
   expect(backlog('--take', 'b').stderr).toContain('its files changed on main since');
+}, 60_000);
+
+test('once a ticket is checked, its finished worker no longer keeps a new one off the same files', () => {
+  write(board([t('search'), t('mark', { after: ['search'], files: ['search/**'] })]));
+  const state = path.join(top, 'state');
+  const starts = () => assertNoPlannedConflicts(repo, 'main', ['search/**'], readCrewState(state, repo, 'main').lanes);
+  backlog('--take', 'search');
+  git('branch', 'crew-local/search');
+  mutateCrewState(state, repo, 'main', (s) => {
+    s.lanes.search = { id: 'search', harness: 'codex', status: 'completed', branch: 'crew-local/search', worktree: path.join(top, 'gone'), planned: ['search/**'], spend_cap_usd: 2, spent_usd: 1, attempts: 1, created_at: '2026-01-01', updated_at: '2026-01-01' } as never;
+  });
+  expect(starts).toThrow(/overlaps lane search/);
+  expect(backlog('--check', 'search', '--merged', commit('search/done')).stdout).toContain('CHECKED search');
+  expect(backlog('--take', 'mark').stdout).toContain('TAKEN mark');
+  expect(starts).not.toThrow();
 }, 60_000);
 
 test('with a remote, only what is on its base branch counts', () => {

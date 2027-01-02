@@ -133,7 +133,7 @@ function save(file: string, value: unknown): void {
   fs.renameSync(`${file}.new`, file);
 }
 
-export interface BacklogOptions { board: string; repoRoot: string; base: string; lanes?: () => Record<string, LaneRecord> }
+export interface BacklogOptions { board: string; repoRoot: string; base: string; lanes?: () => Record<string, LaneRecord>; landed?: (id: string) => void }
 
 /** The base branch as the others see it: the remote's, when there is one. */
 function baseTip(o: BacklogOptions, must: boolean): { ref: string; tip: string } {
@@ -250,6 +250,7 @@ export function backlogCommand(o: BacklogOptions, flags: Record<string, string>)
   }
   if (flags['--check'] !== undefined) {
     const c = checkTicket(o, flags['--check'], flags['--merged']!);
+    if (c.passed) o.landed?.(c.id);
     return { data: c, code: c.passed ? 0 : 1, said: `${c.passed ? 'CHECKED' : 'CHECK FAILED'} ${c.id} on ${c.ref} at ${c.commit}${c.passed || !c.said ? '' : `\n${c.said}`}` };
   }
   if (flags['--done'] !== undefined) ticketDone(o, flags['--done'], Number(flags['--cost']));

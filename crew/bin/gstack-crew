@@ -31,6 +31,7 @@ import {
   DEFAULT_CONCURRENCY,
   DEFAULT_SPEND_CAP_USD,
   DEFAULT_TIMEOUT_SECONDS,
+  isActiveStatus,
   parseCli,
   resolveCrewStateDir,
   validateHarness,
@@ -271,7 +272,10 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
 
     case 'backlog': {
       const base = detectBaseBranch(repoRoot);
-      const out = backlogCommand({ board: path.resolve(flags['--board']!), repoRoot, base, lanes: () => buildStatusViews(stateDir, repoRoot, base).state.lanes }, flags);
+      const out = backlogCommand({ board: path.resolve(flags['--board']!), repoRoot, base, lanes: () => buildStatusViews(stateDir, repoRoot, base).state.lanes, landed: (id) => mutateCrewState(stateDir, repoRoot, base, (s) => {
+        const lane = s.lanes[id];
+        if (lane && !isActiveStatus(lane.status)) Object.assign(lane, { status: 'landed', stop_reason: 'landed', stop_detail: 'its ticket is checked on the base branch', updated_at: new Date().toISOString() });
+      }) }, flags);
       printOut(asJson, out.data, out.said);
       return out.code;
     }
