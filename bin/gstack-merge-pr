@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# gstack-merge-pr — merge one GitHub pull request at the commit you read, or say what's missing
+set -uo pipefail
+BASH_COMPAT=50
+
+usage() {
+  cat <<'USAGE'
+gstack-merge-pr <n> <sha> --squash|--merge|--rebase [options]
+
+Merges pull request <n> at the full commit <sha>, once every check on it passed and
+gstack-land-check finds no hold, no open serious finding and no missing second look.
+Otherwise it merges nothing and prints what to do. It leaves the branch alone.
+
+  --repo <owner/name>    default: the repository of this checkout
+  --exclude <check>      leave out a red check the repository doesn't require, after the
+                         person's yes (repeatable; needs --override-head)
+  --override-head <sha>  the commit that yes was for
+  --no-ci-head <sha>     the commit that ran no CI and whose tests you ran yourself and
+                         saw pass, or that the person said yes to
+
+Exit codes: 0 merged · 1 not merged · 2 usage · 3 in the merge queue
+USAGE
+}
+bad() { echo "gstack-merge-pr: $1" >&2; usage >&2; exit 2; }
+
+BIN="$(cd "$(dirname "$0")" && pwd)"
+PR="" SHA="" METHOD="" REPO="" NO_CI_HEAD=""
+OVERRIDE=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --help|-h) usage; exit 0 ;;
+    --squash|--merge|--rebase) [ -z "$METHOD" ] || bad "give one of --squash, --merge and --rebase"; METHOD="$1"; shift ;;
+    --repo|--exclude|--override-head|--no-ci-head)
+      [ -n "${2:-}" ] || bad "$1 needs a value"
+      case "$1" in
+        --repo) REPO="$2" ;;
+        --no-ci-head) NO_CI_HEAD="$2" ;;
+        *) OVERRIDE+=("$1" "$2") ;;
+      esac
+      shift 2 ;;
+    -*) bad "unknown option $1" ;;
+    *) if [ -z "$PR" ]; then PR="$1"; elif [ -z "$SHA" ]; then SHA="$1"; else bad "unexpected $1"; fi; shift ;;
+  esac
+done
+[[ "$PR" =~ ^[1-9][0-9]*$ ]] || bad "needs the pull request's number"
+[[ "$SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || bad "needs the full commit you read"
+[ -n "$METHOD" ] || bad "needs --squash, --merge or --rebase, as the project does it"
+[ -n "$REPO" ] || REPO="$(gh repo view --json nameWithOwner --jq .nameWithOwner)" || REPO=""
+[ -n "$REPO" ] || { echo "NEXT: name the repository with --repo <owner/name>. This command works with GitHub only."; exit 1; }
+
+state() { gh pr view "$PR" --repo "$REPO" --json state,mergeCommit --jq '.state + " " + (.mergeCommit.oid // "")'; }
+merged() { echo "MERGED: #$PR as ${1#MERGED }"; exit 0; }
+AGAIN="then start again at Merge"
+
+NOW="$(state)" || NOW=""
+case "$NOW" in MERGED*) merged "$NOW" ;; esac
+
+GATE="$("$BIN/gstack-ci-gate" --repo "$REPO" --pr "$PR" --expect-head "$SHA" --registration-wait 60 ${OVERRIDE[@]+"${OVERRIDE[@]}"})"
+echo "$GATE"
+case "${GATE%%$'\n'*}" in
+  "VERDICT PASS $SHA") ;;
+  "VERDICT NO_CHECKS $SHA")
+    if [ "$NO_CI_HEAD" != "$SHA" ]; then
+      echo "NEXT: no CI tested this commit. Run the project's own tests on it. If they pass, run this again with --no-ci-head $SHA. If there are none you can run, ask with land-and-deploy-no-ci-confirm; a yes counts for this commit only."
+      exit 1
+    fi ;;
+  "VERDICT PENDING $SHA")
+    echo "NEXT: $BIN/gstack-pr-wait $PR --until green, $AGAIN."
+    exit 1 ;;
+  "VERDICT FAIL $SHA")
+    OPTIONAL="" FIX=""
+    while IFS=$'\t' read -r kind name bucket required rest; do
+      [ "$kind" = CHECK ] && [ "$bucket" != pending ] || continue
+      case "$rest" in *excluded) continue ;; esac
+      if [ "$required" = "required=n" ]; then OPTIONAL="$OPTIONAL --exclude $(printf %q "$name")"; else FIX=1; fi
+    done <<<"$GATE"
+    if [ -z "$FIX" ] && [ -n "$OPTIONAL" ]; then
+      echo "NEXT: only checks this repository doesn't require are red. Fix them on the pull request, or ask with land-and-deploy-ci-override, naming each. A yes counts for this commit only: run this again with --override-head $SHA$OPTIONAL"
+    else
+      echo "NEXT: fix the red checks on the pull request, $AGAIN. Never loosen a check to get past it."
+    fi
+    exit 1 ;;
+  *)
+    echo "NEXT: do what the FIX line says, $AGAIN. If the pull request has a new commit, read what changed first."
+    exit 1 ;;
+esac
+
+if ! GH_REPO="$REPO" "$BIN/gstack-land-check" --pr "$PR" --sha "$SHA" --tests-checked; then
+  echo "NEXT: do what the fix line says, $AGAIN. A hold is lifted by whoever set it. A second look: $(dirname "$BIN")/review/second-look.md"
+  exit 1
+fi
+
+gh pr merge "$PR" --repo "$REPO" "$METHOD" --match-head-commit "$SHA"
+MERGE_EXIT=$?
+NOW="$(state)" || NOW=""
+case "$NOW" in
+  MERGED*) merged "$NOW" ;;
+  "") echo "NEXT: it may have merged. Look with gh pr view $PR --repo $REPO --json state,mergeCommit before anything else, and never merge twice."; exit 1 ;;
+esac
+if [ "$MERGE_EXIT" -eq 0 ]; then
+  echo "QUEUED: #$PR is in the merge queue, not merged yet."
+  echo "NEXT: stay until it's merged or thrown out. If you have to leave earlier, take it out first, so that nothing merges with nobody watching."
+  exit 3
+fi
+echo "NEXT: not merged. Put right what the error above names, $AGAIN. Never go around it with --admin, --auto or a force-push."
+exit 1

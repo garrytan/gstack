@@ -56,8 +56,8 @@ describe('workflow judge excerpts', () => {
   });
 
   test('expands a body before the end marker in the skeleton', () => {
-    const text = readWorkflowExcerpt('land-and-deploy/SKILL.md', '## 1. Merge', '## 3. Use it, twice');
-    expect(text).toContain('## 2. Release');
+    const text = readWorkflowExcerpt('land-and-deploy/SKILL.md', '## Merge', '## Use it, twice');
+    expect(text).toContain('## Release');
   });
 
   test('design approval rules precede their use', () => {

@@ -44,6 +44,7 @@ import { generateTranscriptDiscovery, generateTranscriptSources } from './transc
 import { generateContractDoneMeans } from './contract-done-means';
 import { generateShortReview } from './short-review';
 import { generateRightThing } from './right-thing';
+import { generateShipAndLand } from './ship-and-land';
 import { USER_TEXT_RULE } from '../../lib/user-text-rule';
 
 export const RESOLVERS: Record<string, ResolverFn> = {
@@ -55,6 +56,7 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   OUTSIDE_PROVIDER: (ctx) => outsideVoiceFor(ctx).id,
   HOST_ID: (ctx) => ctx.host,
   RIGHT_THING: generateRightThing,
+  SHIP_AND_LAND: generateShipAndLand,
   USER_TEXT_RULE: () => USER_TEXT_RULE,
   NEWEST_MODEL: (_ctx, args) => {
     const entry = MODEL_FAMILIES.find(f => f.family === args?.[0]);
