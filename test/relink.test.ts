@@ -737,8 +737,8 @@ describe('gstack-relink ownership gate (#2119)', () => {
     const md = path.join(skillsDir, 'qa', 'SKILL.md');
     expect(fs.lstatSync(md).isSymbolicLink()).toBe(false);
     expect(fs.readFileSync(md, 'utf-8')).toBe(FOREIGN);
-    expect(out).toContain('skipped');
-    expect(out).toContain('Skipped 1 foreign entry');
+    expect(out).toContain("You already have a skill called qa. It's untouched; gstack's is called gstack-qa.");
+    expect(fs.readFileSync(path.join(skillsDir, 'gstack-qa', 'SKILL.md'), 'utf-8')).toContain('name: gstack-qa');
     // The other skill still links normally.
     expect(fs.lstatSync(path.join(skillsDir, 'ship', 'SKILL.md')).isSymbolicLink()).toBe(true);
   });
@@ -766,7 +766,7 @@ describe('gstack-relink ownership gate (#2119)', () => {
     expect(fs.lstatSync(path.join(skillsDir, 'qa')).isSymbolicLink()).toBe(true);
     expect(fs.readlinkSync(path.join(skillsDir, 'qa'))).toBe(elsewhere);
     expect(fs.readFileSync(path.join(elsewhere, 'SKILL.md'), 'utf-8')).toBe(FOREIGN);
-    expect(out).toContain('skipped');
+    expect(out).toContain("You already have a skill called qa. It's untouched; gstack's is called gstack-qa.");
   });
 
   test('an entry whose SKILL.md links into RENDER_DIR is ours and is cleaned on a mode flip', () => {
@@ -848,8 +848,8 @@ describe('gstack-relink ownership gate (#2119)', () => {
     expect(fs.lstatSync(path.join(skillsDir, 'qa')).isFile()).toBe(true);
     expect(fs.readFileSync(path.join(skillsDir, 'qa'), 'utf-8')).toBe('stray notes\n');
     expect(fs.lstatSync(path.join(skillsDir, 'ship', 'SKILL.md')).isSymbolicLink()).toBe(true);
-    expect(out).toContain('Relinked 1 skills as flat names');
-    expect(out).toContain('Skipped 1 foreign entry');
+    expect(out).toContain('Relinked 2 skills as flat names');
+    expect(out).toContain("You already have a skill called qa. It's untouched; gstack's is called gstack-qa.");
   });
 
   test('a real dir whose SKILL.md symlink points OUTSIDE install/render is foreign in both the link pass and the flip cleanup', () => {
@@ -863,7 +863,7 @@ describe('gstack-relink ownership gate (#2119)', () => {
     setPrefix('false');
     let out = relink();
     expect(fs.readlinkSync(path.join(skillsDir, 'qa', 'SKILL.md'))).toBe(path.join(elsewhere, 'SKILL.md'));
-    expect(out).toContain('skipped');
+    expect(out).toContain("You already have a skill called qa. It's untouched; gstack's is called gstack-qa.");
     // Cleanup pass (prefix flip): the stale flat name is not ours → kept.
     setPrefix('true');
     out = relink();
@@ -883,12 +883,13 @@ describe('gstack-relink ownership gate (#2119)', () => {
     const out = relink();
     expect(fs.readlinkSync(path.join(skillsDir, 'qa', 'SKILL.md'))).toBe(path.join(fork, 'qa', 'SKILL.md'));
     expect(fs.readFileSync(path.join(fork, 'qa', 'SKILL.md'), 'utf-8')).toBe(FOREIGN);
-    expect(out).toContain('skipped');
+    expect(out).toContain("You already have a skill called qa. It's untouched; gstack's is called gstack-qa.");
   });
 
   test('several foreign entries: pluralized summary lists every name and the relinked count excludes them', () => {
     setupMockInstall(['qa', 'ship', 'review']);
-    for (const name of ['qa', 'ship']) {
+    // Both names are taken for each, so there is nowhere to put gstack's.
+    for (const name of ['qa', 'ship', 'gstack-qa', 'gstack-ship']) {
       fs.mkdirSync(path.join(skillsDir, name));
       fs.writeFileSync(path.join(skillsDir, name, 'SKILL.md'), FOREIGN);
     }
@@ -998,7 +999,7 @@ describe('gstack-relink ownership gate parity with setup (#2119 review fixes)', 
     setPrefix('false');
     const out = relink();
     expect(fs.readlinkSync(path.join(skillsDir, 'qa', 'SKILL.md'))).toBe(path.join(fork, 'SKILL.md'));
-    expect(out).toContain('skipped');
+    expect(out).toContain("You already have a skill called qa. It's untouched; gstack's is called gstack-qa.");
   });
 
   test('a DANGLING link from a moved checkout is healed, not reported foreign', () => {
@@ -1146,7 +1147,8 @@ describe('gstack-relink: checkout naming, legacy linked dirs, markers (#2119 rev
     fs.mkdirSync(path.join(skillsDir, 'ship'));
     fs.symlinkSync(path.join(plain, 'ship', 'SKILL.md'), path.join(skillsDir, 'ship', 'SKILL.md'));
     const out2 = relink();
-    expect(out2).toContain('skipped ship');
+    expect(out2).toContain('You already have a skill called ship.');
+    expect(fs.readlinkSync(path.join(skillsDir, 'ship', 'SKILL.md'))).toBe(path.join(plain, 'ship', 'SKILL.md'));
   });
 
   test('a directory relink creates gets the marker on Linux; a pre-existing unclaimed directory does not', () => {
@@ -1203,7 +1205,7 @@ describe('gstack-relink cycle-3 hardening: foreign dir links, failed backups, fl
     fs.symlinkSync(userdir, path.join(skillsDir, 'qa'));
     setPrefix('false');
     const out = relink();
-    expect(out).toContain('skipped qa');
+    expect(out).toContain("You already have a skill called qa. It's untouched; gstack's is called gstack-qa.");
     expect(fs.readlinkSync(path.join(skillsDir, 'qa'))).toBe(userdir);
     expect(fs.existsSync(path.join(userdir, 'SKILL.md'))).toBe(false);
   });

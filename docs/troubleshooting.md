@@ -141,18 +141,24 @@ install entirely (CI, no-browser boxes); `GSTACK_CHROMIUM_NO_SANDBOX=1` is the
 fix when Chromium installs but cannot launch because the host blocks
 unprivileged user namespaces (Ubuntu 24.04+ AppArmor default, #2157).
 
+**You already have your own skill called `review` (or `captain`, or any other gstack name)?**
+Yours keeps its name and is never changed. gstack installs only that one skill
+as `gstack-<name>`, and setup tells you what to type: `/gstack-<name>` in Claude
+Code, `$gstack-<name>` in Codex. All other gstack skills keep their short names.
+If you rename or remove yours, run `./setup` again and gstack's gets the short
+name back.
+
 **Setup ended with "Not registered (a skill you own already uses the name; left untouched)"?**
+You have your own skill under the `gstack-` name too, so gstack left its skill
+out. Rename one of yours, then run `./setup` again.
+
 gstack only deletes or links over a skill entry it can prove it created: a
 symlink into gstack, a directory carrying the `.gstack-owned` marker `./setup`
 writes into every directory it creates, or a SKILL.md that is byte-identical to
-gstack's or carries the generated `<!-- AUTO-GENERATED from ... -->` banner. A
-`review/` or `ship/` you wrote yourself is left untouched by `./setup`,
-`gstack-relink`, and both prefix-mode flips, and the linker names it in the
-final summary. Rename or move yours, or switch modes (`./setup --prefix` /
-`--no-prefix`) so the names stop colliding. If you started your own skill from
-a generated gstack SKILL.md and then edited it, that file is moved to
-`~/.gstack/backups/skills/<timestamp>/<skill>/SKILL.md` before gstack's is
-linked in, never deleted.
+gstack's or carries the generated `<!-- AUTO-GENERATED from ... -->` banner. If
+you started your own skill from a generated gstack SKILL.md and then edited it,
+that file is moved to `~/.gstack/backups/skills/<timestamp>/<skill>/SKILL.md`
+before gstack's is linked in, never deleted.
 
 ## Install check (`gstack-doctor --check`) and the Capy installer
 

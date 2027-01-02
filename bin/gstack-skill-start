@@ -882,6 +882,24 @@ EOI
   if [ "$_SKILL_PREFIX" = "true" ]; then
     printf 'SKILL_PREFIX is true: refer to gstack skills using `/gstack-*` names; file paths remain under `%s/[skill-name]/SKILL.md`.\n' "$_ROOT_DIR" | _emit_block skill-prefix
   fi
+  # Skills setup installed as gstack-<name> because the user's own skill has the
+  # plain name. upgrade and ship are called that on every install.
+  _TAKEN=""
+  if [ "$_SKILL_PREFIX" != "true" ]; then
+    for _tk in "${_ROOT_DIR%/*}"/gstack-*/.gstack-owned; do
+      [ -f "$_tk" ] || continue
+      _tk="${_tk%/*}"; _tk="${_tk##*/}"
+      # A folder name goes into instructions, so only the name of a skill gstack has.
+      case "$_tk" in gstack-upgrade|gstack-ship|*[!a-z0-9-]*) continue ;; esac
+      grep -qF "\"${_tk#gstack-}\"" "$_ROOT_DIR/packs/skill-packs.json" 2>/dev/null || continue
+      _TAKEN="$_TAKEN${_TAKEN:+, }$_tk"
+    done
+  fi
+  if [ -n "$_TAKEN" ]; then
+    _emit_block taken-names <<EOI
+The user has their own skills under some gstack names, so these gstack skills are installed as: $_TAKEN. Wherever a gstack page names one of them without \`gstack-\`, use and say the \`gstack-\` name; the plain name runs the user's own skill. File paths in gstack pages stay as written.
+EOI
+  fi
   if [ "$_CFG_LOADED" = "1" ]; then
     _OP_RAW="$_gstack_cfg_b_operational_learnings"
     if [ -z "$_OP_RAW" ]; then
