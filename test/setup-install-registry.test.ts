@@ -577,3 +577,5 @@ gstack_install_registry_rows | wc -l`;
     expect(r.stderr).toContain('contains a tab or newline');
   });
 });
+
+test('deliberately broken: a new test in a file that runs in parts', () => { expect(process.env.CI).toBeUndefined(); });
