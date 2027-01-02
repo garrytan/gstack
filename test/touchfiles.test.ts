@@ -130,8 +130,9 @@ describe('selectTests', () => {
     expect(result.selected).toContain('plan-review-prosons-format');
     expect(result.selected).toContain('plan-review-prosons-hardstop-neg');
     expect(result.selected).toContain('plan-review-prosons-neutral-neg');
-    expect(result.selected.length).toBe(6);
-    expect(result.skipped.length).toBe(Object.keys(E2E_TOUCHFILES).length - 6);
+    expect(result.selected).toContain('plan-ceo-review-finds-existing');
+    expect(result.selected.length).toBe(7);
+    expect(result.skipped.length).toBe(Object.keys(E2E_TOUCHFILES).length - 7);
   });
 
   test('global touchfile triggers ALL tests', () => {
