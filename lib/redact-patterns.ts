@@ -1566,6 +1566,107 @@ function quotedAt(line: string, i: number): { text: string; end: number } | null
 }
 
 /**
+ * gstack#6046: a template literal that only builds its value
+ * (`token: \`${prefix}${suffix}\`,`, `key={\`row-${id}\`}`) holds no secret.
+ * Default-deny: the template must have a slot and close on its line, and
+ * everything written in it has to be one of these, or the finding stays.
+ * - In a `${…}` slot and after the template: names, reads, calls, operators
+ *   and numbers, under 8 digits in all. A name that is itself secret-shaped,
+ *   a shell default (`${X:-…}`), a comment in a slot or an escape is not read.
+ * - Fixed text, a slot's string literals and nested templates included: under
+ *   8 characters in all, so a key split between slots is read whole, or words
+ *   (isWordText). A passphrase is words too, so a line that names a password,
+ *   secret, credential or DSN gets the length rule alone.
+ * The text after the template is judged the same way on its own, and an
+ * expression that goes on to the next line keeps the finding.
+ */
+const SLOT_TOKEN = /[ \t]+(?:[-+*/%][ \t]+)?|env(?:\?\.)?\[(["'])[A-Z][A-Z0-9_]*\1\]|[A-Za-z_$][\w$]*|\d{1,7}(?!\w)|=>|[=!]==?|&&|\|\||\?\?|:(?!\?)|[.,()[\]{}!?<>;]/y;
+const ENCODING_NAME = /^(?:utf-?8|base64(?:url)?|sha\d{1,3}|md5)$/;
+const TEMPLATE_LINE_CHARS = 2000;
+const PASSPHRASE_NAME = /passw|secret|credential|private|dsn/i;
+function readTemplate(line: string, open: number, texts: string[]): number {
+  let from = open + 1;
+  for (let i = from; i < line.length; i++) {
+    if (line[i] === "\\") return -1;
+    const slot = line.startsWith("${", i);
+    if (!slot && line[i] !== "\x60") continue;
+    texts.push(line.slice(from, i));
+    if (!slot) return i + 1;
+    i = readTemplateCode(line, i + 2, texts, true);
+    if (i < 0) return -1;
+    from = i--;
+  }
+  return -1;
+}
+/** The index after the slot's closing brace, or the line's end for the code after a template; -1 when it holds anything else. */
+function readTemplateCode(line: string, start: number, texts: string[], slot: boolean): number {
+  let depth = 0;
+  for (let i = start; i < line.length; ) {
+    const c = line[i]!;
+    if (c === '"' || c === "'") {
+      const literal = quotedAt(line, i);
+      if (!literal || literal.text.includes("\\")) return -1;
+      if (!ENCODING_NAME.test(literal.text)) texts.push(literal.text);
+      i = literal.end;
+      continue;
+    }
+    if (c === "\x60") {
+      i = readTemplate(line, i, texts);
+      if (i < 0) return -1;
+      continue;
+    }
+    if (slot && c === "}" && depth === 0) return i + 1;
+    if (!slot && line.startsWith("//", i)) {
+      texts.push(line.slice(i + 2));
+      return line.length;
+    }
+    SLOT_TOKEN.lastIndex = i;
+    const token = SLOT_TOKEN.exec(line)?.[0] ?? (!slot && (c === "=" ? c : line.startsWith("/>", i) && "/>"));
+    if (!token || (/^[A-Za-z_$]/.test(token) && isSecretShapedValue(token))) return -1;
+    if (token === "{") depth += 1;
+    else if (token === "}") depth -= 1;
+    i += token.length;
+  }
+  return slot ? -1 : line.length;
+}
+/**
+ * Text made of words: letters only, each run at most 15 long and lowercase,
+ * capitalized or camelCase (`GenerationModelItem`), or up to four capitals
+ * (`ID`), joined by spaces and plain separators. Case changes about every two
+ * letters read as random.
+ */
+const WORD_RUN = /^(?:[A-Za-z]?[a-z]*(?:[A-Z][a-z]+)*|[A-Z]{2,4})$/;
+function isWordText(text: string): boolean {
+  if (/[^A-Za-z\s_.\-|:/#=;,()?&[\]<>]/.test(text)) return false;
+  return (text.match(/[A-Za-z]+/g) ?? []).every((run) => {
+    const words = run.match(/[A-Z]?[a-z]+|[A-Z]+/g)!;
+    return WORD_RUN.test(run) && words.every((word) => word.length <= 15) && (run.length < 12 || run.length >= 3 * words.length);
+  });
+}
+/** True when env.kv skipped into a template to reach its span, which then counts only when it is secret-shaped. */
+function skipsIntoTemplate(match: RegExpExecArray): boolean {
+  return match.input.slice(match.index, spanBounds(match).start).includes("\x60");
+}
+function isSecretFreeTemplate(span: string, match: RegExpExecArray): boolean {
+  if (!/^\{?\x60/.test(span)) return false;
+  const { start } = spanBounds(match);
+  const line = match.input.slice(start, start + TEMPLATE_LINE_CHARS + 1).split("\n", 1)[0]!.replace(/\r$/, "");
+  if (line.length > TEMPLATE_LINE_CHARS) return false;
+  const passphrase = PASSPHRASE_NAME.test(match[0]) || PASSPHRASE_NAME.test(line);
+  const harmless = (texts: string[], code: string) =>
+    (code.match(/(?<![\w$])\d+/g) ?? []).join("").length < 8 && (texts.join("").replace(/\s+/g, "").length < 8 || (!passphrase && texts.every(isWordText)));
+  const built: string[] = [];
+  const end = readTemplate(line, span.indexOf("\x60"), built);
+  if (end < 0 || built.length < 2 || !harmless(built, line.slice(0, end))) return false;
+  const after: string[] = [];
+  if (readTemplateCode(line, end, after, false) < 0 || !harmless(after, line.slice(end))) return false;
+  const code = line.slice(end).replace(/\/\/.*$/, "").trimEnd();
+  if (/[^,;)}\]>'"\x60\w]$/.test(code)) return false;
+  const next = match.input.slice(start + line.length, start + line.length + 200);
+  return /[,;]$/.test(code) || !(/^[+-]/.test(match[0]) ? /^\r?\n[ +-]?\s*(?:[+.?&|"'\x60\\])/ : /^\r?\n\s*(?:[+.?&|"'\x60\\])/).test(next);
+}
+
+/**
  * #4289: `KEY = "form.x" + "<secret>"` builds the value from pieces, and the
  * value capture read only the first. When the value is a `+` chain of quoted
  * literals and names on its line, the literals' text is joined, so a secret
@@ -2130,7 +2231,11 @@ export const PATTERNS: RedactPattern[] = [
     // wherever it sits: a symlink target in `git log -p`, a diff header, a
     // quoted string, mid-line. The name class excludes `/`, so each attempt
     // ends at the next separator and the scan stays linear.
-    regex: /(?:^(?:[ +-]?\+|[ +-]?-(?! [^ \t]))?|(?<=(?:^|[ \t])(?:#{1,6}|\/{2,3}|\/\*{1,2}|<!--))|(?<=\/))[ \t]*(?:export[ \t]+)?["']?[A-Za-z0-9_.-]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|DSN|AUTH|COOKIE|SESSION|PRIVATE)["']?[ \t]*[:=][ \t]*["']?([^\s'"]{8,}|[^\s'"]{1,7}(?=["']?[ \t]*\+))["']?/i,
+    // gstack#6046: where a template's value reads no other way, the last
+    // optional part skips to a long run further in (`apiKey: \`${cfg ||
+    // "<key>"}\``, `\`Bearer ${x}<key>\``), which the first space or quote
+    // hid. It steps over no `/` or `#`, where a name of its own may start.
+    regex: /(?:^(?:[ +-]?\+|[ +-]?-(?! [^ \t]))?|(?<=(?:^|[ \t])(?:#{1,6}|\/{2,3}|\/\*{1,2}|<!--))|(?<=\/))[ \t]*(?:export[ \t]+)?["']?[A-Za-z0-9_.-]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|DSN|AUTH|COOKIE|SESSION|PRIVATE)["']?[ \t]*[:=][ \t]*["']?(?:\{?\x60(?=[^\x60\n]*\$\{)[^\x60\n#/]*?["' \t}](?=[\w+/.-]{16})(?![^\s'"\x60]*\/[\w.-]*[:=]))??([^\s'"]{8,}|[^\s'"]{1,7}(?=["']?[ \t]*\+))["']?/i,
     // Only fire on credential-shaped names with high-entropy values — kills
     // `FOO_KEY=changeme` and `cacheKey: <entropic-id>` FPs. #2912: a value
     // that is exactly an environment read (`os.environ["X"]`,
@@ -2151,10 +2256,13 @@ export const PATTERNS: RedactPattern[] = [
     // (isCommentText). GST-3297: so is a regex literal's body after its
     // opening `/` (isRegexLiteralBody). A secret literal in a `+` chain reports first,
     // whatever the exemptions say about the chain's first piece
-    // (concatenationHoldsSecret).
-    validate: (span, match, opts) =>
-      isCredentialShapedEnvName(match[0]) &&
-      (concatenationHoldsSecret(match) ||
+    // (concatenationHoldsSecret). gstack#6046: so is a template that only
+    // builds its value (isSecretFreeTemplate).
+    validate: (span, match, opts) => {
+      if (!isCredentialShapedEnvName(match[0])) return false;
+      if (skipsIntoTemplate(match)) return span.split(TEMPLATE_TEXT_BREAK).some(isSecretShapedValue);
+      return (
+        concatenationHoldsSecret(match) ||
         (!isPlaceholderSpan(span) &&
           !/^\$\{?[A-Za-z_]/.test(span) &&
           !isBareEnvRead(span, match) &&
@@ -2169,7 +2277,10 @@ export const PATTERNS: RedactPattern[] = [
           !isSchemaFieldIdentifier(span, match) &&
           !isTestFixtureLabel(span, opts?.sourcePath) &&
           !isJsonKeyPath(span, match, opts?.sourcePath) &&
-          shannonEntropy(span) >= 3.0)),
+          !isSecretFreeTemplate(span, match) &&
+          shannonEntropy(span) >= 3.0)
+      );
+    },
   },
   {
     id: "env.kv.json",
