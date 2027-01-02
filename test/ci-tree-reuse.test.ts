@@ -268,6 +268,15 @@ describe('treeRecord: the tested-tree producer', () => {
     const partial = [counted[0]!, { outcome: { ...counted[1]!.outcome, counts: { complete: false, files: {} } } }];
     expect(treeRecord(env(), { plan, results: partial, os: ['Linux'], tree: TREE })).not.toHaveProperty('skipped_files');
   });
+  test('a divided file is recorded once under its own name, and counts as skipped only when every part ran nothing', () => {
+    const n = (tests: number, pass: number) => ({ tests, pass, fail: 0, skip: tests - pass, todo: 0, expects: pass });
+    const divided = { shards: [{ files: ['test/a.test.ts [1/2]', 'test/b.test.ts [2/2]'] }, { files: ['test/a.test.ts [2/2]', 'test/b.test.ts [1/2]'] }] };
+    const counted: Parameters<typeof treeRecord>[1]['results'] = [
+      { outcome: { summary: { testsRan: 3 }, counts: { complete: true, files: { 'test/a.test.ts [1/2]': n(2, 0), 'test/b.test.ts [2/2]': n(1, 0) } } } },
+      { outcome: { summary: { testsRan: 5 }, counts: { complete: true, files: { 'test/a.test.ts [2/2]': n(3, 3), 'test/b.test.ts [1/2]': n(2, 0) } } } },
+    ];
+    expect(treeRecord(env(), { plan: divided, results: counted, os: ['Linux'], tree: TREE })).toMatchObject({ files: ['test/a.test.ts', 'test/b.test.ts'], tests: 8, skipped_files: ['test/b.test.ts'] });
+  });
   test('missing or malformed inputs throw, so the aggregate fails instead of uploading a record', () => {
     expect(() => treeRecord(env({ GITHUB_EVENT_NAME: 'pull_request', GITHUB_SHA: MERGE }), { plan, results, os: ['Linux'], tree: TREE })).toThrow(/PR_HEAD_SHA/);
     expect(() => treeRecord(env({ GITHUB_RUN_ID: '' }), { plan, results, os: ['Linux'], tree: TREE })).toThrow(/GITHUB_RUN_ID/);

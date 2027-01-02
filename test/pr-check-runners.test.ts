@@ -40,7 +40,7 @@ describe('pull request checks run on Ubicloud only for trusted code', () => {
   //   condition; seam=runs-on; no_claim=that a fork which edits the workflow is stopped (repository approval does that)
   test.each(jobs)('$file $id', ({ file, runsOn }) => {
     const target = file === 'plain-title.yml';
-    const paid = /'(ubicloud-standard-[24])'/.exec(runsOn)?.[1];
+    const paid = /'(ubicloud-standard-[248])'/.exec(runsOn)?.[1];
     expect(paid).toBeDefined();
     expect(runsOn).toBe(target ? trustedTargetRunner(paid) : trustedRunner(paid));
     expect(fs.readFileSync(path.join(DIR, '..', 'actionlint.yaml'), 'utf8')).toContain(`- ${paid}\n`);

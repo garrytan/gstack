@@ -183,6 +183,14 @@ describe('a miss is visible after the run, and so is what could not be checked',
     });
   });
 
+  test('a part of a divided file is recorded under its file, so the prediction, which knows only files, can be compared', () => {
+    const suite = suiteOf(2, [
+      { outcome: shardOutcome(1, 'failed', ['test/a.test.ts [1/2]', 'test/b.test.ts [2/3]']), retry: shardOutcome(1, 'failed', ['test/a.test.ts [1/2]']) },
+      { outcome: shardOutcome(2, 'timed-out', [], { inFlight: ['test/c.test.ts [2/2]'] }), retry: null },
+    ]);
+    expect(readSuiteOutcome(suite.plan, suite.results)).toMatchObject({ failedFiles: ['test/a.test.ts', 'test/c.test.ts'], flakyFiles: ['test/b.test.ts'], uncheckedShards: [] });
+  });
+
   test('a shard without a result, a failure that names no file and an unreadable result are unchecked; a hung file is named', () => {
     const suite = suiteOf(5, [
       { outcome: shardOutcome(1, 'passed'), retry: null },

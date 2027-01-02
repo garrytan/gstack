@@ -172,14 +172,16 @@ fallback; unknown files get 99th-percentile pessimism, and both full-suite and
 the long pole. Packed
 shards get duration-aware walls (`max(base, predicted × 3, files × 5s)`). The
 legacy `--shards N --shard i` path keeps stable hash indices. Required CI uses
-one duration-packed `--ci-plan`, 10 ordinary `--ci-run` shards plus a separate
+one duration-packed `--ci-plan`, 32 ordinary `--ci-run` shards plus a separate
 exclusive-fixture shard, and a `--ci-verify` aggregate. CI shards still run on
 independent machines without ordering unrelated jobs. Three workflow-level
 constants in `free-tests.yml` set that size for trusted runs: `FREE_SUITE_RUNNER`
-(`ubicloud-standard-8`), `FREE_SUITE_SHARDS` (`'10'`) and `FREE_SUITE_JOBS`
-(`'4'`, the [sub-shards](#sub-shards-inside-one-ci-job) each shard runs side by
+(`ubicloud-standard-8`), `FREE_SUITE_SHARDS` (`'32'`) and `FREE_SUITE_JOBS`
+(`'8'`, the [sub-shards](#sub-shards-inside-one-ci-job) each shard runs side by
 side), which `free-plan` resolves into the shards' runner, shard count and plan
-while failing closed to `ubuntu-24.04` for untrusted or fork pull requests.
+while failing closed to `ubuntu-24.04`, at `FREE_SUITE_FORK_SHARDS` and
+`FREE_SUITE_FORK_JOBS` (20 at k = 4), for untrusted or fork pull requests.
+A file recorded above 30 seconds is planned in [parts](#long-files-in-parts).
 GSTA-203 first chose 10 × `ubicloud-standard-8` at k = 4 by a 3-run A/B against
 20 × `ubicloud-standard-4` at k = 1 (the PR that set them has the table). GST-3303
 moved to `ubicloud-standard-16` at k = 8 once `test/review-pass.test.ts` was
@@ -199,7 +201,11 @@ for trusted same-repository pull requests and `main` pushes. The lightweight job
 (`reuse`, `docs-scope`, `docs-lane`, `free-plan`, `typecheck`, `quick-bun-default`,
 `free-test-shadow`, `free-tests`) and the other Ubuntu checks on a pull request followed onto small
 Ubicloud runners under the same condition (`test/pr-check-runners.test.ts`), so
-they no longer wait for GitHub's shared machines. `free-plan` resolves the runner
+they no longer wait for GitHub's shared machines. In January 2027 the suite went
+to 32 shards at k = 8 and `quick-bun-default` to 8 vCPUs, because pull requests
+waited a median of 400 seconds for their required checks and the longest single
+file alone took over two minutes; `ci-caches.yml` keeps the browser and system
+packages in `main`'s cache, where every pull request can read them. `free-plan` resolves the runner
 before `actions/checkout` (backed by a matching guard in `free-suite`'s
 `runs-on` expression) to force unmodified untrusted or fork pull requests
 (where `head.repo.full_name != github.repository`, empty/deleted fork, or
@@ -1689,7 +1695,7 @@ refresh to a maintainer.
   allowlist file counts as the first allowlist. Fix a failure by splitting the
   file, then rerun `bun run test:ubicloud --record-durations`.
 - `free-durations-record.yml` (Mondays 04:00 UTC, before test-health, and on
-  dispatch) records the Linux seed on `ubuntu-24.04` with
+  dispatch) records the Linux seed and the single tests of its long files on `ubuntu-24.04` with
   `scripts/ubicloud/setup-free-suite.sh` and the Windows seed through
   `windows-free-tests.yml`'s `record_durations` path, at two workers
   (`GSTACK_FREE_JOBS=2`, 120-minute job): at four, files that pass nightly failed
@@ -1716,6 +1722,29 @@ refresh to a maintainer.
   its PR waited. While the open seed PR holds any commit besides the bot's one
   refresh commit, later runs leave it alone. Only runs on
   `main` push the branch; a dispatch from another ref reports only.
+
+### Long files in parts
+
+A test file recorded above 30 seconds (`LONG_FILE_MS` in
+`scripts/lib/free-parts.ts`) runs in CI as several planned names,
+`test/x.test.ts [2/6]`, each in its own bun child and possibly on its own
+machine, so the longest file no longer sets how long a pull request waits. Local
+runs, `test:quick` and Windows never divide a file.
+
+- `scripts/free-test-times.json` holds the recorded time of every test of 200 ms
+  or more in those files. `--record-durations` writes it beside the seed, and
+  every machine computes the same parts from the two files.
+- All parts but the last run the tests they name; the last runs everything the
+  others don't name. A new or renamed test needs no recording: it runs in the
+  last part until the next recording places it.
+- `--ci-plan` must hold each file whole or as all of its parts. `--ci-verify`
+  adds up what the parts ran and compares it with the tests bun lists for the
+  file, so a test that no part ran, or two did, turns `free-tests` red.
+- A test in a divided file runs without the file's other tests. One that needs an
+  earlier test fails in CI and passes locally; the failure prints the command
+  that shows it alone (`bun test ./<file> -t '<test name>'`). Make it stand
+  alone, or list its describe block in `BUILDS_ON_EARLIER_TESTS`, which keeps the
+  block in one part.
 
 ### Sub-shards inside one CI job
 

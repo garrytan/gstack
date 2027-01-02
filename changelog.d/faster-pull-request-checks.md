@@ -1,0 +1,1 @@
+Pull requests to gstack get their Linux test results in about two minutes instead of five or more. The same tests run, spread over more machines, and test files that take longer than 30 seconds run in parts.
