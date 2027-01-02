@@ -92,10 +92,10 @@ The last line changes only when you say so. gstack's own file is [AGENTS.md](../
 
 1. `/office-hours` and your idea. It says go, not like this, or what to find out first.
 2. Ask your agent to build it on a new branch, with tests.
-3. `/review` looks for serious bugs in the change.
+3. `/review` looks for serious bugs in the change and repairs them, each with a test.
 4. `/gstack-ship` runs your tests and opens the pull request. You merge it.
 
-On Claude Opus 5.6 most of these commands haven't been shown to beat the same model without them. [The results, losses included](../README.md#what-we-know-about-this-version).
+On Claude Opus 5.6 we haven't proven that these three commands beat the same model without them. [The results, losses included](../README.md#what-we-know-about-this-version).
 
 ## Way 2: a Captain with workers
 
@@ -172,14 +172,18 @@ Steps 4 and 6 are why the last step of every change is to use it.
 
 gstack is free. You pay for your model, by subscription or by use, and for Capy if you use it.
 
-To spend less:
+From November 7 to December 5, 2026, half of the pull requests our agents got merged [cost less than $30.68 each](research/2026-12-four-week-factory-audit.md), and half cost more. That is at the AI providers' list prices, over 3,703 pull requests in our public and private projects. It doesn't include the Captains that coordinate the work, or separate test runs. In a much smaller example on January 1, 2027, one Captain on one computer took a small goal on a made-up website live for $0.49 with Claude Code and $0.45 with Codex, at one try each.
 
-- Stay with way 1. It runs in the session you already have.
+That small example already used the Captain of the January 5 release.
+
+**A cheaper setup to start with** is way 1, on your own computer, with the model you already pay for. No workers run, and you don't need Capy. When you want workers, give the first goal a small limit and look at what it really cost. The Captain's last message says it.
+
+To spend less in any of the three ways:
+
 - Give workers the smallest model that does the job. The Captain is told to. A cheaper model is enough for routine work such as docs.
 - Set the thinking effort to high at most.
 - Use a second model only for what can't be undone.
 - Skip a command where a plain request does as well. [What we removed for that reason](cut-skills.md).
-- Start with a small limit for the day, and look at what the first goal really cost. The Captain's last message says it.
 
 ## What isn't there yet
 
