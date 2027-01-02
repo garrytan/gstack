@@ -6,7 +6,7 @@ its slash command. The `proactive` config key says how far that goes.
 
 | Value | What auto-invokes | Who it is for |
 |-------|-------------------|---------------|
-| `core` (default) | `/office-hours`, `/review` and `/gstack-ship` only. Every other skill waits for you to type it, unless a skill you ran hands off to it (`/office-hours` offering the next review). | Most people, and anyone running gstack beside another skill pack: the three core skills are the ones users praise, and the others no longer compete with another pack's niche skills. |
+| `core` (default) | `/office-hours`, `/review` and `/gstack-ship`, and `/captain` when you give a goal and what it may cost. Every other skill waits for you to type it, unless a skill you ran hands off to it (`/office-hours` offering the next review). | Most people, and anyone running gstack beside another skill pack: the three core skills are the ones users praise, and the others no longer compete with another pack's niche skills. |
 | `all` | Any installed skill whose purpose matches your request. | You use gstack on its own and want the whole sprint suggested. |
 | `off` | Nothing. gstack never suggests or auto-invokes a skill, not even by asking "want me to run /X?". | You type every command yourself. |
 

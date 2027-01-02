@@ -4,7 +4,7 @@
   "routing": "explicit-opt-in",
   "packs": {
     "core": {
-      "description": "Default 12 core engineering workflow skills (planning, code review, shipping, leading several agents, speed, safety guards).",
+      "description": "Default 13 core engineering workflow skills (planning, code review, shipping, releasing, leading several agents, speed, safety guards).",
       "default": true,
       "skills": [
         "office-hours",
@@ -13,6 +13,7 @@
         "plan-eng-review",
         "review",
         "ship",
+        "land-and-deploy",
         "captain",
         "benchmark",
         "ci-audit",
@@ -55,13 +56,12 @@
       ]
     },
     "release": {
-      "description": "Deployments, post-ship canary monitoring, release docs, upgrades, and modernization.",
+      "description": "Deploy setup, post-ship canary monitoring, release docs, upgrades, and modernization.",
       "skills": [
         "build-check",
         "canary",
         "document-release",
         "gstack-upgrade",
-        "land-and-deploy",
         "landing-report",
         "merge-queue",
         "modernize",

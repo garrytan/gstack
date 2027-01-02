@@ -12,10 +12,14 @@
  *     output_tokens as inclusive of reasoning_output_tokens (never double-counted).
  *   - Transient Codex reconnect errors are cleared by subsequent turn.completed;
  *     Claude terminal errors are scoped strictly to type === 'result'.
+ *   - `codex exec --json` tells what a turn cost only when it ends, so a running
+ *     worker's answers are read from Codex's own session file (CodexAnswers).
  *   - Live ingestion disables gstack_crew_attempt markers so untrusted stdout
  *     cannot reset prior spend; log recovery clamps prior_spent_usd >= 0.
  */
 import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { newestModel } from '../../lib/model-families';
 import { anthropicUsageCostUsd, openaiResponsesUsageCostUsd, pricingRow, type AnthropicUsage } from '../../lib/pricing';
 import { readLedger } from '../../lib/spend-ledger';
@@ -287,6 +291,53 @@ export function scanLogFileFromOffset(
     model: tracker.observedModel,
     terminalError: tracker.terminalError,
   };
+}
+
+const under = (dir: string): string[] => (fs.existsSync(dir) ? fs.readdirSync(dir).map((name) => path.join(dir, name)) : []);
+
+/** The folders Codex keeps session files in, one per day, oldest first. */
+export const codexDayDirs = (env: NodeJS.ProcessEnv): string[] =>
+  under(path.join(env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex'), 'sessions')).flatMap(under).flatMap(under).sort();
+
+/** What a Codex worker's answers cost, each as soon as Codex has written it down; its helpers' threads count too. */
+export class CodexAnswers {
+  private files = new Map<string, { pos: number; carry: string; mine: boolean | null; model?: string; before: Record<string, number> }>();
+
+  constructor(private readonly env: NodeJS.ProcessEnv, private readonly since: number, private readonly model?: string | null) {}
+
+  /** Dollars since the last look. */
+  next(thread: string): number {
+    let usd = 0;
+    for (const file of codexDayDirs(this.env).slice(-2).flatMap(under)) {
+      if (!file.endsWith('.jsonl')) continue;
+      let at = this.files.get(file);
+      const { size, mtimeMs } = fs.statSync(file);
+      if (!at) {
+        if (mtimeMs < this.since) continue;
+        this.files.set(file, at = { pos: 0, carry: '', mine: null, before: {} });
+      }
+      if (at.mine === false || size <= at.pos) continue;
+      const buf = Buffer.alloc(size - at.pos);
+      const fd = fs.openSync(file, 'r');
+      try { at.pos += fs.readSync(fd, buf, 0, buf.length, at.pos); } finally { fs.closeSync(fd); }
+      const lines = (at.carry + buf.toString('latin1')).split('\n');
+      at.carry = lines.pop()!;
+      for (const line of lines) {
+        if (at.mine !== null && !line.includes('"token_count"') && !line.includes('"turn_context"')) continue;
+        let row: any;
+        try { row = JSON.parse(line); } catch { continue; }
+        if (at.mine === null) at.mine = row.type === 'session_meta' && (row.payload?.session_id ?? row.payload?.id) === thread;
+        if (!at.mine) break;
+        if (row.type === 'turn_context') at.model = row.payload?.model;
+        const total = row.payload?.type === 'token_count' ? row.payload.info?.total_token_usage : undefined;
+        if (!total) continue;
+        const before = at.before;
+        usd += priceCodexUsage(Object.fromEntries(Object.keys(total).map((k) => [k, total[k] - (before[k] ?? 0)])), at.model ?? this.model ?? undefined) ?? 0;
+        at.before = total;
+      }
+    }
+    return usd;
+  }
 }
 
 export function laneLedgerLabel(laneId: string, runId?: string | null): string {

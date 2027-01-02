@@ -5,7 +5,7 @@ Overview of all 63 gstack skills â€” install packs, tiers, and evidence status â
 ## Default install (core) and opt-in packs
 
 Running `./setup` installs the **core** workflow pack plus the always-enabled `/gstack-upgrade` updater by default so your agent's skill catalog stays fast and focused:
-`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/gstack-ship`, `/captain`, `/benchmark`, `/ci-audit`, `/careful`, `/freeze`, `/unfreeze`, and `/gstack-upgrade`.
+`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/gstack-ship`, `/land-and-deploy`, `/captain`, `/benchmark`, `/ci-audit`, `/careful`, `/freeze`, `/unfreeze`, and `/gstack-upgrade`.
 
 The other skills stay in the repository and are grouped into opt-in packs in [`packs/skill-packs.json`](../packs/skill-packs.json) (with a machine-readable catalog at [`packs/opt-in-manifest.json`](../packs/opt-in-manifest.json)):
 

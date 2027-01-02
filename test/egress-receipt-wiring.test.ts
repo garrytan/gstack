@@ -181,6 +181,8 @@ const SCANNER_EXEMPT: Record<string, string> = {
     'developer-invoked read-only measurement (GSTA-49 T0): git fetch of gstack\'s own origin by SHA (old PR heads and tested merge commits) so past PR gates can be replayed; a download only, no gstack or user state leaves the machine',
   'scripts/windows-held-install-fixture.sh':
     'CI-only fixture for the Windows Setup E2E held-install jobs: fetches one pinned release commit of gstack\'s own public repo from the workflow checkout\'s origin (a download only) and pushes to a bare repo under $RUNNER_TEMP; never runs on a user machine, and no gstack or user state leaves the runner',
+  'scripts/free-test-times.json':
+    'recorded test names and milliseconds, data only; the git commands in it are parts of test titles and nothing runs them',
   'scripts/judge-calibration.ts':
     'developer-invoked eval tooling: calibrates the eval suite\'s model judges by sending committed test fixtures (test/fixtures/judge-calibration) to Anthropic with the developer\'s own key; it imports test helpers and never runs from an installed skill, and no user state is sent',
   'scripts/preflight-agent-sdk.ts':

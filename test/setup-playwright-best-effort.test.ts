@@ -254,6 +254,25 @@ describe('setup: Chromium bootstrap block executes best-effort', () => {
     expect(fs.existsSync(path.join(r.tmp, 'mark'))).toBe(false);
   });
 
+  test('on Windows an empty Playwright folder goes straight to the install; any Chromium in it, or a chosen one, is probed first', () => {
+    const go = (folder: string | null, env: Record<string, string> = {}, isWindows: '0' | '1' = '1') => {
+      const appData = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-pw-appdata-'));
+      try {
+        if (folder !== null) fs.mkdirSync(path.join(appData, 'ms-playwright', folder), { recursive: true });
+        const r = runBlock({ probe: 'ok', bunx: 'exit 0', isWindows, prelude: 'node() { :; }', env: { LOCALAPPDATA: appData, ...env } });
+        const installed = fs.existsSync(path.join(r.tmp, 'mark'));
+        fs.rmSync(r.tmp, { recursive: true, force: true });
+        expect(r.stdout).toContain('REASON=\n');
+        return installed;
+      } finally {
+        fs.rmSync(appData, { recursive: true, force: true });
+      }
+    };
+    expect([go(null), go('.links'), go('ffmpeg-1011')]).toEqual([true, true, true]);
+    expect([go('chromium-1255'), go('chromium_headless_shell-1255')]).toEqual([false, false]);
+    expect([go(null, { GSTACK_CHROMIUM_PATH: '/x/chrome' }), go(null, { PLAYWRIGHT_BROWSERS_PATH: '/x' }), go(null, { LOCALAPPDATA: '' }), go(null, {}, '0')]).toEqual([false, false, false, false]);
+  });
+
   test('install exits non-zero: reason chromium-install, setup continues (was: exit 1 before any skill registered)', () => {
     const r = runBlock({ probe: 'fail', bunx: 'exit 7' });
     expect(r.status).toBe(0);
@@ -751,6 +770,7 @@ function runLinker(opts: {
     extractFn('_gstack_link_target_abs'),
     extractFn('_gstack_target_is_ours'),
     extractFn('_claude_entry_is_ours'),
+    extractFn('_claude_entry_is_foreign'),
     extractFn('_write_owned_marker'),
     extractFn('_gstack_generated_header'),
     extractFn('_claude_entry_owned_strongly'),

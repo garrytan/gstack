@@ -105,9 +105,10 @@ import { isPaidTestFile } from '../test/helpers/paid-test-set';
 import { resolveStateRoot } from '../lib/state-root';
 import { attributeFreeHomeWriters, guardFreeHome, sharedFreeHome, type FreeHomeGuardFactory } from './lib/free-home-guard';
 import { appendStepSummary, ciHealthSummary, SEED_REFRESH_COMMAND, unseededWarning, windowsCurationLine } from './lib/free-ci-health';
+import { LONG_FILE_MS, partCoverageProblems, partFailureHint, planCoverageProblem, planNames, plannedNamesRunner, readFreeTestTimes, settleEmptiedPart, slowTests, testFileOf, writeFreeTestTimes, type FilePart, type FreeTestTimes } from './lib/free-parts';
 import { curateWindowsSafe, type CurationResult } from './lib/windows-curation';
 import {
-  assertSoloSeedSample, ciRunContext, p99DurationFallback, packShardsByDurationStratified, parseJobsFlag, parseJunitCounts, plannedShardJobs,
+  assertSoloSeedSample, ciRunContext, junitTestTimes, p99DurationFallback, packShardsByDurationStratified, parseJobsFlag, parseJunitCounts, plannedShardJobs,
   plannedShardJobsProblem, readJunitReport, rejectJobsWithoutCiRun, rejectShardJobsWithoutCiPlan, runCiShard, SLOW_UNDER_LOAD, subShardRecordProblems,
   validateJobsForShard, type PackedShards, type ShardTestCounts, type SubShardRecord,
 } from './lib/shard-jobs';
@@ -447,7 +448,7 @@ export interface FreeCiPlan {
 }
 
 /** Files that run in the trailing serial sub-shard under k > 1, never beside another child. */
-const runsSerialUnderJobs = (file: string) => file in TREE_MUTATING || file in SLOW_UNDER_LOAD;
+const runsSerialUnderJobs = (name: string) => testFileOf(name) in TREE_MUTATING || testFileOf(name) in SLOW_UNDER_LOAD;
 
 const planDigest = (plan: Omit<FreeCiPlan, 'id'>): string =>
   createHash('sha256').update(JSON.stringify(plan)).digest('hex');
@@ -469,8 +470,8 @@ export function maxPredictedMsUnderJobCap(setupSeconds: number): number {
  * files alone pass the cap still fails it.
  */
 export function createFreeCiPlan(files: string[], count: number, durations: Record<string, number>, revision: string, shardJobs = 1, setupSeconds?: number, stratifyUnseeded = true): FreeCiPlan {
-  const readers = files.filter(file => !(file in TREE_MUTATING));
-  const exclusive = files.filter(file => file in TREE_MUTATING).sort();
+  const readers = files.filter(file => !(testFileOf(file) in TREE_MUTATING));
+  const exclusive = files.filter(file => testFileOf(file) in TREE_MUTATING).sort();
   const packed = packShardsByDuration(readers, count, durations, undefined, stratifyUnseeded);
   const planned = packed.shards.map((files, index) => ({ files, predictedMs: packed.predictedMs[index] }));
   if (exclusive.length) planned.push({ files: exclusive, predictedMs: exclusive.reduce((ms, file) => ms + (durations[file] ?? 0), 0) });
@@ -519,7 +520,8 @@ export function validateFreeCiPlan(plan: FreeCiPlan, files: string[], revision: 
   const jobsProblems = shards.map(shard => plannedShardJobsProblem(shard, runsSerialUnderJobs)).filter(Boolean);
   if (jobsProblems.length) throw new Error(`Invalid CI shard plan: ${jobsProblems.join('; ')}`);
   const planned = shards.flatMap(shard => shard.files).sort();
-  if (new Set(planned).size !== planned.length || JSON.stringify(planned) !== JSON.stringify([...files].sort())) throw new Error('CI plan must cover every free file exactly once');
+  const coverage = planCoverageProblem(planned, files);
+  if (coverage) throw new Error(`CI plan must cover every free file exactly once: ${coverage}`);
 }
 
 export interface FreeCiResult {
@@ -572,6 +574,8 @@ export function verifyFreeCiResults(plan: FreeCiPlan, results: FreeCiResult[]): 
   if (results.some(result => result.retry) && !eligibleFreeRetryFiles(results.map(result => result.outcome))) {
     throw new Error('CI retries exceed the full-suite attribution or five-file limit');
   }
+  const uncovered = partCoverageProblems(plan, results);
+  if (uncovered.length) throw new Error(`Divided test files did not run every test exactly once: ${uncovered.join('; ')}`);
 }
 
 function hasCompleteCiSummary(outcome: FreeShardOutcome): boolean {
@@ -1217,6 +1221,9 @@ export interface RunFreeShardOptions {
   commandFor?: (files: string[], junitPath?: string) => ShardCommand;
   /** Ask bun for a JUnit report in the shard sandbox and record per-file counts on the outcome (--ci-run). */
   testCounts?: boolean;
+  /** Set when the one planned name is a part of a long file (lib/free-parts.ts): the child runs only that part's tests. */
+  part?: FilePart;
+  onJunit?: (xml: string) => void;
   /** Also keep the child's JUnit report in this directory, one uniquely named file per child (--junit-dir). Never read by a verdict. */
   junitDir?: string;
   /** Suppress ALL child output from the console (tests). The classifier and the log file still see every byte. */
@@ -1781,11 +1788,14 @@ function shardEpilogue(outcome: FreeShardOutcome, totalShards: number): string {
  * and the hermetic-env machinery covers E2E children.
  */
 export async function runFreeShard(
-  files: string[],
+  planned: string[],
   shardNumber: number,
   totalShards: number,
   options: RunFreeShardOptions = {},
 ): Promise<FreeShardOutcome> {
+  const { part } = options;
+  const files = part ? [part.file] : planned;
+  const nameOf = (file: string) => (part && file === part.file ? part.name : file);
   const log = options.log ?? ((line: string) => console.log(line));
   const label = `[test:free] shard ${shardNumber}/${totalShards}`;
 
@@ -1802,7 +1812,7 @@ export async function runFreeShard(
 
   const rootDir = options.rootDir ?? ROOT;
   const wallTimeoutMs = options.wallTimeoutMs ?? DEFAULT_WALL_TIMEOUT_MS;
-  log(`${label} (${files.length} files)`);
+  log(`${label} (${part ? part.name : `${files.length} files`})`);
 
   // Full-stream capture: EVERY child byte lands here, whatever the console
   // shows. Printed once at start so a wedged or noisy run is inspectable
@@ -1814,10 +1824,10 @@ export async function runFreeShard(
   // realpath: the browser tracker refuses a state dir whose path resolves elsewhere.
   const { stateDir, env } = createShardSandbox('gstack-free-shard-', options.env ?? process.env, { realpath: true });
   // The JUnit reporter leaves the console stream byte-identical (Bun 1.4.2); it only adds per-file counts.
-  const junitPath = options.testCounts || options.junitDir ? path.join(stateDir, 'junit.xml') : undefined;
+  const junitPath = options.testCounts || options.junitDir || options.onJunit ? path.join(stateDir, 'junit.xml') : undefined;
   const { command, args } = options.commandFor
     ? options.commandFor(files, junitPath)
-    : { command: process.execPath, args: [...buildShardArgs(files, { rootDir }), ...(junitPath ? ['--reporter=junit', `--reporter-outfile=${junitPath}`] : [])] };
+    : { command: process.execPath, args: [...buildShardArgs(files, { rootDir }), ...(part ? ['-t', part.pattern] : []), ...(junitPath ? ['--reporter=junit', `--reporter-outfile=${junitPath}`] : [])] };
   let junitXml = null as string | null;
   // CLI renders otherwise share the repo's .gstack/browse.json, where concurrent
   // shards and prior daemons replace each other's state; override inherited state.
@@ -1884,6 +1894,7 @@ export async function runFreeShard(
     }
     await new Promise<void>((resolve) => shardLog.stream.end(() => resolve()));
     if (junitPath) junitXml = readJunitReport(junitPath);
+    if (junitXml !== null) options.onJunit?.(junitXml);
     if (options.junitDir && junitXml !== null) {
       try {
         fs.mkdirSync(options.junitDir, { recursive: true });
@@ -1912,15 +1923,18 @@ export async function runFreeShard(
     status = 'failed';
   }
 
+  const report = reporter.report();
+  if (part && status === 'failed' && exitCode === 1 && !cleanupError && !logWriteFailed && !captureFailures.size && settleEmptiedPart(part, report, log)) status = 'passed';
+
   explainFreeVerdict(label, status, {
     cleanupError, stateDir, exitCode, summary, expectedFiles: files.length, wallTimeoutMs,
     evidenceComplete: !cleanupError && !logWriteFailed && captureFailures.size === 0,
   });
 
-  const report = reporter.report();
+  for (const failure of report.failures) failure.file &&= nameOf(failure.file);
   const failingFiles = status === 'passed' ? [] : [...new Set([
     ...report.failures.map((f) => f.file).filter((f): f is string => !!f),
-    ...report.crashedFiles,
+    ...report.crashedFiles.map(nameOf),
   ])];
   const unattributedFailures = status === 'passed' ? 0
     : report.failures.filter((f) => !f.file).length
@@ -1931,14 +1945,15 @@ export async function runFreeShard(
       + (cleanupError ? 1 : 0)
       + (report.sawTerminalSummary ? 0 : 1);
   const outcome: FreeShardOutcome = {
-    shard: shardNumber, files, status, exitCode, elapsedMs: Date.now() - startedAt, groupPid, failingFiles, unattributedFailures,
+    shard: shardNumber, files: planned, status, exitCode: status === 'passed' ? 0 : exitCode, elapsedMs: Date.now() - startedAt, groupPid, failingFiles, unattributedFailures,
     ...(status === 'passed' ? {} : { failures: report.failures }),
     summary: { testsRan: report.testsRan, filesRan: report.filesRan, sawTerminalSummary: report.sawTerminalSummary },
-    ...(options.testCounts ? { counts: parseJunitCounts(junitXml, files, report.testsRan, rootDir) } : {}),
-    ...(status === 'timed-out' && report.inFlight.length ? { inFlight: report.inFlight } : {}),
+    ...(options.testCounts ? { counts: parseJunitCounts(junitXml, files, report.testsRan, rootDir, part) } : {}),
+    ...(status === 'timed-out' && report.inFlight.length ? { inFlight: report.inFlight.map(nameOf) } : {}),
   };
   log(shardEpilogue(outcome, totalShards));
   for (const line of buildRunEpilogue(status, report, outcome.elapsedMs, logPath)) log(line);
+  if (part && report.failures.length) for (const line of partFailureHint(part, report.failures.map(f => f.testName))) log(line);
   if (status !== 'passed') {
     logFreeRecovery(log, outcome, {
       cleanupError, logWriteFailed, rootDir, captureIncomplete: captureFailures.size > 0 || !report.sawTerminalSummary,
@@ -1981,6 +1996,7 @@ export function recordingWallTimeoutMs(options: Pick<CliOptions, 'wallTimeoutExp
  */
 async function recordFreeTestDurations(files: string[], jobs: number, wallTimeoutMs: number): Promise<number> {
   const durations: Record<string, number> = {};
+  const tests: FreeTestTimes = {};
   const failed: string[] = [];
   const expectedCount = files.length;
   console.log(`[test:free] recording per-file durations: ${files.length} files across ${jobs} workers`);
@@ -1988,9 +2004,10 @@ async function recordFreeTestDurations(files: string[], jobs: number, wallTimeou
   // As in full-suite mode, finish parallel work before exclusive host-state fixtures.
   await forEachFileAlone(files.filter(file => !(file in TREE_MUTATING)), files.filter(file => file in TREE_MUTATING), jobs, async (file, index) => {
     const outcome = await runFreeShard([file], index + 1, files.length, {
-      wallTimeoutMs, quiet: true, homeGuard: sharedFreeHome,
+      wallTimeoutMs, quiet: true, homeGuard: sharedFreeHome, onJunit: xml => { tests[file] = slowTests(junitTestTimes(xml)); },
     });
     assertSoloSeedSample(file, outcome);
+    if (outcome.elapsedMs <= LONG_FILE_MS) delete tests[file];
     durations[normalizeRelativePath(file)] = outcome.elapsedMs;
     if (outcome.status !== 'passed') failed.push(file);
   });
@@ -2003,6 +2020,7 @@ async function recordFreeTestDurations(files: string[], jobs: number, wallTimeou
   const target = process.env.GSTACK_FREE_TEST_DURATIONS ?? path.join(ROOT, FREE_TEST_DURATIONS_FILE);
   // Atomic: a killed recorder never leaves a truncated seed behind.
   writeDurationSeed(target, durations);
+  if (!process.env.GSTACK_FREE_TEST_DURATIONS) writeFreeTestTimes(ROOT, tests);
   console.log(`[test:free] wrote ${Object.keys(durations).length} durations to ${path.relative(ROOT, target)}`);
   if (failed.length > 0 || homeChange) {
     // Failures still recorded (a red file's duration is still a real cost),
@@ -2014,6 +2032,8 @@ async function recordFreeTestDurations(files: string[], jobs: number, wallTimeou
   return 0;
 }
 
+/** Planned names as CI plans them: whole files in one child, each part of a divided file in its own. */
+const runFreeNames = plannedNamesRunner(runFreeShard, () => loadFreeTestDurations() ?? {}, ROOT);
 async function retryFailedFreeFiles(
   outcomes: FreeShardOutcome[], totalShards: number,
   options: Pick<CliOptions, 'wallTimeoutExplicit' | 'wallTimeoutMs' | 'verbose' | 'junitDir'>,
@@ -2046,9 +2066,10 @@ async function retryFailedFreeFiles(
       || (o.failingFiles.length > 0 && o.unattributedFailures === 0)));
     if (allAttributed && flakyFiles.length > 0 && flakyFiles.length <= FLAKY_RETRY_CAP) {
       console.log(`[test:free] flaky-retry: re-running ${flakyFiles.length} failing file(s) once, serially: ${flakyFiles.join(', ')}`);
-      const retryOutcome = await runFreeShard(flakyFiles, totalShards + 1, totalShards + 1, {
+      const retryOutcome = await runFreeNames(flakyFiles, totalShards + 1, totalShards + 1, {
         wallTimeoutMs: shardTimeout(flakyFiles.length),
         verbose: options.verbose,
+        testCounts: true,
         ...(options.junitDir ? { junitDir: options.junitDir } : {}),
       });
       retry = retryOutcome;
@@ -2068,7 +2089,7 @@ async function retryFailedFreeFiles(
             ts,
             runner: 'free' as const,
             kind: 'flaky-pass' as const,
-            file,
+            file: testFileOf(file),
             shard: outcomes.find((o) => o.failingFiles.includes(file))?.shard,
             tests: outcomes.flatMap((o) => o.failures ?? []).filter((f) => f.file === file).map((f) => ({ name: f.testName, excerpt: f.excerpt ?? [] })),
             ...(ledgerBranch ? { branch: ledgerBranch } : {}),
@@ -2116,9 +2137,10 @@ async function main(): Promise<number> {
       }
       warnUnseededFreeFiles(ciFiles, durations);
       const budgetSeconds = options.shardBudgetSeconds;
+      const divided = planNames(curation ? [] : ciFiles, durations, readFreeTestTimes(ROOT));
       const plan = budgetSeconds !== undefined
         ? createWindowsCiPlan(ciFiles, options.shardCount, budgetSeconds * 1000, durations, revision, options.shardJobs)
-        : createFreeCiPlan(ciFiles, options.shardCount, durations, revision, options.shardJobs, options.jobSetupSeconds);
+        : createFreeCiPlan(curation ? ciFiles : divided.names, options.shardCount, curation ? durations : divided.durations, revision, options.shardJobs, options.jobSetupSeconds);
       if (budgetSeconds !== undefined) {
         const line = `Windows plan: ${plan.shards.length} shards, heaviest ${Math.round(Math.max(...plan.shards.map(shard => shard.predictedMs)) / 1000)} s of a ${budgetSeconds} s budget`;
         console.error(`[test:free] ${line}`);
@@ -2152,7 +2174,7 @@ async function main(): Promise<number> {
     if (!shard || shard.shard !== options.shardIndex) throw new Error('CI shard index is outside the plan');
     const jobs = options.jobs ?? shard.jobs ?? 1;
     validateJobsForShard(jobs, shard.files.length, shard.shard);
-    const durations = curation ? loadWindowsFreeTestDurations() : loadFreeTestDurations() ?? {};
+    const durations = curation ? loadWindowsFreeTestDurations() : planNames(ciFiles, loadFreeTestDurations() ?? {}, readFreeTestTimes(ROOT)).durations;
     const scopedDurations = Object.fromEntries(ciFiles.flatMap(f => {
       const ms = durations[normalizeRelativePath(f)];
       return typeof ms === 'number' ? [[f, ms]] : [];
@@ -2163,7 +2185,7 @@ async function main(): Promise<number> {
       wallTimeoutMs: options.wallTimeoutExplicit ? options.wallTimeoutMs
         : wallTimeoutForPackedShard(shard.predictedMs, options.wallTimeoutMs, shard.files.length),
     }, {
-      runShard: (files, shardNumber, totalShards, runOptions) => runFreeShard(files, shardNumber, totalShards, { ...runOptions, ...(options.junitDir ? { junitDir: options.junitDir } : {}) }),
+      runShard: (files, shardNumber, totalShards, runOptions) => runFreeNames(files, shardNumber, totalShards, { ...runOptions, ...(options.junitDir ? { junitDir: options.junitDir } : {}) }),
       retry: outcomes => retryFailedFreeFiles(outcomes, plan.shards.length, options),
       pack: (files, count) => packShardsByDuration(files, count, durations, globalFallback).shards,
       isSerial: runsSerialUnderJobs,

@@ -22,14 +22,15 @@ name: Free Tests
 # this workflow verifies (lib/run-evidence.ts), or when land's newest dispatch
 # run on gstack-land/<pr> verifies with the pushed tree as its tested tree (a
 # stale-base land, docs/pregate.md#ci-reuse), every suite job is skipped and
-# the aggregate links that run instead. A pull request run reuses too, but
-# only a run the pull request cannot control: a green push or dispatch run on
-# main, or a dispatch run on its own branch, at the merge commit's exact tree,
-# while the merge commit leaves this file, scripts/ci-tree-reuse.ts and
-# lib/run-evidence.ts byte-identical to main. A pull_request run is never a
-# source. Any other answer, a reuse failure included, runs every job as before.
-# Dispatch runs never consume; reused runs never upload a record, so they are
-# never reused.
+# the aggregate links that run instead. Any other answer, a reuse failure
+# included, runs every job. Pull request and dispatch runs never consume;
+# reused runs never upload a record, so they are never reused.
+#
+# On a pull request no test job waits for another one. Each machine asked for
+# only after another finished costs 15 to 25 seconds of queue and start, so
+# the shard list is fixed here, every shard works out the same plan from the
+# same commit, and `free-tests` starts with the others and watches them
+# (scripts/free-tests-watch.ts).
 
 on:
   pull_request:
@@ -53,28 +54,35 @@ on:
         type: string
         default: ''
 
-# The one source of the free-suite runner, shard count and sub-shards per
-# shard. pull_request and push runs never see workflow_dispatch inputs, so
-# free-plan resolves these (or a dispatch override) into outputs and the plan
-# that free-suite reads. Untrusted or fork pull requests (head.repo.full_name !=
-# github.repository, empty/deleted fork, or unknown event) fail closed onto free
-# GitHub-hosted ubuntu-24.04 before actions/checkout and again in free-suite's
-# runs-on expression so unmodified fork PRs (including PR-edited scripts) never
-# consume paid runners; adversarial workflow edits remain gated by repository
-# approval and runner-group ACL settings.
+# The size of the free suite. scripts/ci-free-plan.sh turns these into the plan
+# on every machine that needs it. Untrusted or fork pull requests
+# (head.repo.full_name != github.repository, empty/deleted fork, or unknown
+# event) fail closed onto free GitHub-hosted ubuntu-24.04 in every runs-on
+# expression, before any code of theirs runs, so unmodified fork PRs (including
+# PR-edited scripts) never consume paid runners; adversarial workflow edits
+# remain gated by repository approval and runner-group ACL settings.
 # FREE_SUITE_JOBS is k in `--ci-plan --shard-jobs k`: each shard runs
 # min(k, its parallel files) sandboxed sub-shards side by side
 # (scripts/lib/shard-jobs.ts); the exclusive host-state shard stays one child.
+# 32 shards of 8 is what gets the Linux suite under a minute: a file longer
+# than 30 s is planned in parts (scripts/lib/free-parts.ts), so no single file
+# sets the pace. A fork's run gets the FORK pair instead, because GitHub's free
+# machines have 4 processors and GitHub runs 20 of them at once for us.
 # FREE_SUITE_SETUP_SECONDS is a free-suite job's time outside the "Run free
 # suite" step. --ci-plan adds it to each shard's runner wall and flaky-retry
-# wall to emit that shard's job timeout (#3850), so GitHub never kills a job
-# before the runner can name a hung file. Measured over 110 free-suite jobs in
-# PR runs 41467261350..41478988224: p50 60 s, p90 80 s, max 142 s.
+# wall, and refuses a plan whose shard would need a job longer than 90 minutes,
+# free-suite's timeout (#3850), so GitHub never kills a job before the runner
+# can name a hung file.
 env:
   FREE_SUITE_RUNNER: ubicloud-standard-8
-  FREE_SUITE_SHARDS: '10'
-  FREE_SUITE_JOBS: '4'
+  FREE_SUITE_SHARDS: '32'
+  FREE_SUITE_JOBS: '8'
+  FREE_SUITE_FORK_SHARDS: '20'
+  FREE_SUITE_FORK_JOBS: '4'
   FREE_SUITE_SETUP_SECONDS: '300'
+  FREE_SUITE_FORK: ${{ !(github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+  FREE_SUITE_SHARDS_OVERRIDE: ${{ inputs.free_shards }}
+  FREE_SUITE_JOBS_OVERRIDE: ${{ inputs.free_jobs }}
 
 # Keyed on the PR number, not head_ref: a bare branch name carries no fork
 # prefix, so same-name branches from two forks would share one group and a
@@ -90,14 +98,14 @@ permissions:
   contents: read
 
 jobs:
-  # Main pushes and pull requests only, and the one job with actions: read (it
-  # reads this repository's runs and their tested-tree artifacts). Every suite
-  # job below runs unless this job succeeded and reused a run; a skipped or
-  # failed reuse job runs them all. Their conditions start with !cancelled()
-  # because a skipped needed job would otherwise skip its dependents on dispatch
-  # runs, where reuse never runs.
+  # Main pushes only (it reads this repository's runs and their tested-tree
+  # artifacts). Every suite job below runs unless this job succeeded and reused
+  # a run; a skipped or failed reuse job runs them all. Their conditions start
+  # with !cancelled() because a skipped needed job would otherwise skip its
+  # dependents. GitHub skips this job at once on a pull request, so nothing
+  # there waits for it.
   reuse:
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'pull_request'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
@@ -109,25 +117,23 @@ jobs:
       run_url: ${{ steps.find.outputs.run_url }}
       tree: ${{ steps.find.outputs.tree }}
     steps:
-      # On a pull request this checks out main (the base commit), never the
-      # merge commit, so the reuse script, its imports and the run profile are
-      # main's code; bun ignores any .env or bunfig.toml in the checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
       - id: find
-        name: Find a green run of this exact tree that this run's pull request cannot control
+        name: Find a green run of this exact tree
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bun --no-env-file --config=/dev/null run scripts/ci-tree-reuse.ts find --workflow free-tests.yml --profile ci-reuse/free-tests --pull-request
+        run: bun run scripts/ci-tree-reuse.ts find --workflow free-tests.yml --profile ci-reuse/free-tests
 
   # R81 (docs/pregate.md#docs-only): a pull request whose every path is human docs runs
   # docs-lane instead of the suites. The classifier is the base branch's copy, run on
   # the merge commit against its first parent; any error reads as not docs-only.
+  # Its two last steps run only on a yes, because `free-tests` reads this job's
+  # answer from GitHub's list of jobs and steps, which carries no outputs.
   docs-scope:
     if: github.event_name == 'pull_request'
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
@@ -135,7 +141,6 @@ jobs:
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
       tests: ${{ steps.scope.outputs.tests }}
-      run_macos: ${{ steps.macos.outputs.run_macos }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -147,8 +152,8 @@ jobs:
       - id: scope
         uses: ./.github/actions/docs-scope
       # GST-4288 (docs/pregate.md#macos-scope): the base branch's gstack-macos-scope, run on the same merge commit,
-      # decides whether this pull request needs macos-named-regressions. It writes run_macos=false only when no changed
-      # path reaches the job's tests or inputs; a base without the classifier, an error or a crash runs the job.
+      # decides whether `free-tests` waits for macos-named-regressions. It writes run_macos=false only when no changed
+      # path reaches the job's tests or inputs; a base without the classifier, an error or a crash waits for it.
       - id: macos
         name: Decide whether the macOS regressions run
         run: |
@@ -163,6 +168,12 @@ jobs:
           bun --no-env-file --config=/dev/null .docs-scope-base/bin/gstack-macos-scope --repo "$GITHUB_WORKSPACE" --base HEAD^1 --head HEAD --github-output "$GITHUB_OUTPUT" || code=$?
           if [ "$code" -gt 1 ]; then echo "::warning::gstack-macos-scope exited $code; the macOS regressions run"; fi
           exit 0
+      - name: Only human docs changed
+        if: steps.scope.outputs.docs_only == 'true'
+        run: echo 'docs-lane runs instead of the suites'
+      - name: No changed path reaches the macOS regressions
+        if: steps.macos.outputs.run_macos == 'false'
+        run: echo 'free-tests does not wait for macos-named-regressions'
 
   docs-lane:
     needs: docs-scope
@@ -195,29 +206,21 @@ jobs:
           read -ra tests <<< "$DOCS_TESTS"
           bun --no-env-file test --timeout=30000 "${tests[@]}"
 
-  # The planner runs beside reuse and docs-scope instead of after them, so the
-  # shards wait for one round of small jobs, not two (GST-3303: the second
-  # round cost 21 s at p50 and 363 s at p95 of GitHub queue). It only plans:
-  # free-suite and the aggregate still read reuse and docs-scope, so a reused
-  # main push or a docs-only pull request runs no shard. On those runs the
-  # plan and its artifact are unused; scripts/lib/ci-history.ts reads a run
-  # whose only artifact is free-plan as one that ran no shard.
-  free-plan:
+  # Only a dispatch that overrides the size gets its runner and shard list from
+  # a job; every other run has them fixed in free-suite, which a test compares
+  # with the plan.
+  sizing:
+    if: github.event_name == 'workflow_dispatch' && (inputs.free_runner != '' || inputs.free_shards != '' || inputs.free_jobs != '')
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
       runner: ${{ steps.runner.outputs.runner }}
+      shards: ${{ steps.plan.outputs.shards }}
     steps:
-      # Resolve the free-suite runner BEFORE checking out PR code so PR-edited
-      # scripts cannot touch GITHUB_OUTPUT or hijack runner selection.
       - id: runner
-        name: Resolve free-suite runner with fail-closed fork protection
+        name: Check the runner this experiment asks for
         env:
           RUNNER_OVERRIDE: ${{ inputs.free_runner }}
-          EVENT_NAME: ${{ github.event_name }}
-          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           runner="${RUNNER_OVERRIDE:-$FREE_SUITE_RUNNER}"
@@ -225,25 +228,30 @@ jobs:
             ubuntu-24.04|ubicloud-standard-2|ubicloud-standard-4|ubicloud-standard-8|ubicloud-standard-16) ;;
             *) echo "::error::free_runner '$runner' is not ubuntu-24.04 or ubicloud-standard-2, -4, -8 or -16"; exit 1 ;;
           esac
-          untrusted_pr=0
-          case "${EVENT_NAME:-}" in
-            push|workflow_dispatch) ;;
-            pull_request)
-              if [ -z "${REPOSITORY:-}" ] || [ -z "${PR_HEAD_REPO:-}" ] || [ "${PR_HEAD_REPO:-}" != "${REPOSITORY:-}" ]; then
-                untrusted_pr=1
-                runner="ubuntu-24.04"
-              fi
-              ;;
-            *)
-              untrusted_pr=1
-              runner="ubuntu-24.04"
-              ;;
-          esac
-          if [ "$untrusted_pr" -eq 1 ]; then
-            printf '%s\n' "- Untrusted or fork run: free-suite shards forced to ubuntu-24.04" >> "$GITHUB_STEP_SUMMARY"
-          fi
           echo "runner=$runner" >> "$GITHUB_OUTPUT"
-          echo "untrusted_pr=$untrusted_pr" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - id: plan
+        name: List the shards of this experiment
+        env:
+          RUNNER: ${{ steps.runner.outputs.runner }}
+        run: |
+          set -euo pipefail
+          matrix="$(bash scripts/ci-free-plan.sh "$RUNNER_TEMP/free-plan.json")"
+          echo "shards=$(jq -c '[.include[].shard]' <<< "$matrix")" >> "$GITHUB_OUTPUT"
+          echo "- Runner-sizing experiment: ${FREE_SUITE_SHARDS_OVERRIDE:-$FREE_SUITE_SHARDS} shards on $RUNNER at ${FREE_SUITE_JOBS_OVERRIDE:-$FREE_SUITE_JOBS} sub-shards each (defaults $FREE_SUITE_SHARDS on $FREE_SUITE_RUNNER at $FREE_SUITE_JOBS); not a PR or train Free Tests result" >> "$GITHUB_STEP_SUMMARY"
+
+  # Keeps the plan for whoever reads the run later, warns about files without a
+  # recorded time, and holds the seed ratchet. The shards do not wait for it;
+  # `free-tests` requires it.
+  free-plan:
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -258,36 +266,12 @@ jobs:
       - id: plan
         name: Inventory and balance the complete free suite
         # Warns in the job summary when more than 5 files are unseeded.
-        env:
-          RESOLVED_RUNNER: ${{ steps.runner.outputs.runner }}
-          UNTRUSTED_PR: ${{ steps.runner.outputs.untrusted_pr }}
-          SHARDS_OVERRIDE: ${{ inputs.free_shards }}
-          JOBS_OVERRIDE: ${{ inputs.free_jobs }}
-        run: |
-          set -euo pipefail
-          runner="$RESOLVED_RUNNER"
-          shards="${SHARDS_OVERRIDE:-$FREE_SUITE_SHARDS}"
-          jobs="${JOBS_OVERRIDE:-$FREE_SUITE_JOBS}"
-          case "$shards" in
-            ''|*[!0-9]*) echo "::error::free_shards '$shards' is not a whole number"; exit 1 ;;
-          esac
-          if [ "$shards" -lt 1 ] || [ "$shards" -gt 40 ]; then echo "::error::free_shards $shards is outside 1-40"; exit 1; fi
-          case "$jobs" in
-            ''|*[!0-9]*) echo "::error::free_jobs '$jobs' is not a whole number"; exit 1 ;;
-          esac
-          if [ "$jobs" -lt 1 ] || [ "$jobs" -gt 8 ]; then echo "::error::free_jobs $jobs is outside 1-8"; exit 1; fi
-          if [ "${UNTRUSTED_PR:-0}" -ne 1 ] && { [ "$runner" != "$FREE_SUITE_RUNNER" ] || [ "$shards" != "$FREE_SUITE_SHARDS" ] || [ "$jobs" != "$FREE_SUITE_JOBS" ]; }; then
-            echo "- Runner-sizing experiment: $shards shards on $runner at $jobs sub-shards each (defaults $FREE_SUITE_SHARDS on $FREE_SUITE_RUNNER at $FREE_SUITE_JOBS); not a PR or train Free Tests result" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          matrix=$(env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH bun --no-env-file --config=/dev/null run scripts/test-free-shards.ts --ci-plan "$RUNNER_TEMP/free-plan.json" --shards "$shards" --shard-jobs "$jobs" --job-setup-seconds "$FREE_SUITE_SETUP_SECONDS")
-          case "$matrix" in
-            ''|*$'\n'*|*$'\r'*) echo "::error::free-plan matrix output must be a single non-empty line"; exit 1 ;;
-          esac
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+        run: bash scripts/ci-free-plan.sh "$RUNNER_TEMP/free-plan.json"
       - name: Seed growth ratchet (60 s ceiling, shrink-only allowlist)
         run: |
           GSTACK_FREE_SEED_BASE="$(git merge-base HEAD origin/main)" bun test test/free-seed-ratchet.test.ts
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - name: Upload the plan
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: free-plan
           path: ${{ runner.temp }}/free-plan.json
@@ -300,14 +284,22 @@ jobs:
   # default, and the job fails if that layout is not symlinked. It also sources
   # the Codex probe from zsh, macOS's default shell (#3024; no paid call), runs
   # ubi-runner under macOS's bsdtar and one-true-awk (#3680, #3679), and runs
-  # the native terminal-agent ownership and linked-settings tests. A pull
-  # request that reaches none of that skips it (docs-scope run_macos=false,
-  # GST-4288); pushes to main and dispatch runs always run it.
+  # the native terminal-agent ownership and linked-settings tests.
+  #
+  # Two Macs, each running its files in separate processes side by side: one
+  # after the other they took 4 minutes. Like the shards the Macs start with the
+  # run and don't wait for docs-scope, so a pull request that reaches none of
+  # this runs them too, and `free-tests` then does not wait for them (docs-scope
+  # run_macos=false, GST-4288). Part 2 holds what needs Chromium or a build.
   macos-named-regressions:
-    needs: [reuse, docs-scope]
-    if: ${{ !cancelled() && (needs.reuse.result != 'success' || needs.reuse.outputs.reused != 'true') && !(needs.docs-scope.result == 'success' && needs.docs-scope.outputs.docs_only == 'true') && !(needs.docs-scope.result == 'success' && needs.docs-scope.outputs.run_macos == 'false') }}
+    needs: reuse
+    if: ${{ !cancelled() && (needs.reuse.result != 'success' || needs.reuse.outputs.reused != 'true') }}
     runs-on: macos-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -318,14 +310,21 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Build browser prerequisites
+        if: matrix.part == 2
         run: |
-          bunx playwright install chromium
-          bun run build
+          bash scripts/ci-side-by-side.sh 'Chromium: bunx playwright install chromium' 'build: bun run build'
       - name: Configure git identity (tests init temp repos)
         run: |
           git config --global user.email "free-tests-ci@gstack.test"
           git config --global user.name "Free Tests CI"
           git config --global init.defaultBranch main
+      - name: The default temp root is a symlinked path
+        run: |
+          set -euo pipefail
+          tmp="${TMPDIR:-/tmp}"
+          resolved="$(realpath "$tmp")"
+          echo "temp root: $tmp -> $resolved"
+          test "$resolved" != "${tmp%/}"
       - name: Codex probe selects a model from zsh, run as a command and sourced (macOS default shell, no paid call)
         working-directory: ${{ runner.temp }}
         run: |
@@ -336,23 +335,21 @@ jobs:
           out="$(zsh -c 'source "$GITHUB_WORKSPACE/bin/gstack-codex-probe" && _gstack_codex_select_model exec' 2>&1)"
           printf '%s\n' "$out"
           printf '%s\n' "$out" | grep -E '^CODEX_MODEL: [A-Za-z0-9._:/-]+ \(exec; source: '
-      - name: Run the named macOS regressions on the default temp root
+      - name: Run the named macOS regressions, part 1
+        if: matrix.part == 1
         run: |
-          set -euo pipefail
-          tmp="${TMPDIR:-/tmp}"
-          resolved="$(realpath "$tmp")"
-          echo "temp root: $tmp -> $resolved"
-          test "$resolved" != "${tmp%/}"
-          files=(browse/test/chromium-profile-isolation.test.ts test/plan-count-file-permission.test.ts test/spec-template-invariants.test.ts test/gstack-memory-ingest.test.ts test/regression-issue3024-zsh-sourced-helpers.test.ts test/codex-probe-subcommands.test.ts browse/test/proxy-env-daemon.test.ts browse/test/proxy-direct-launch-args.test.ts test/regression-issue3680-ubicloud-bsd-userland.test.ts test/regression-issue4981-bsd-mv-publish.test.ts test/hook-json-string.test.ts test/careful-search-pattern.test.ts test/freeze-session-scope.test.ts)
-          for file in "${files[@]}"; do test -f "$file"; done
-          bun test --timeout=30000 "${files[@]}"
-      - name: Exercise native agent ownership and linked settings
-        env:
-          TMPDIR: /tmp
+          bash scripts/ci-side-by-side.sh \
+            'memory import: bun test --timeout=30000 test/gstack-memory-ingest.test.ts' \
+            'plan count: bun test --timeout=30000 test/plan-count-file-permission.test.ts'
+      # Native agent ownership and linked settings run on the short temp root.
+      - name: Run the named macOS regressions, part 2
+        if: matrix.part == 2
         run: |
-          files=(browse/test/terminal-agent-lifecycle.test.ts browse/test/terminal-agent-native-observation.test.ts browse/test/terminal-agent-watchdog.test.ts browse/test/server-embedder-terminal-port.test.ts browse/test/server-factory.test.ts test/gstack-settings-hook-symlink.test.ts test/gstack-settings-hook-schema-aware.test.ts)
-          for file in "${files[@]}"; do test -f "$file"; done
-          bun test "${files[@]}"
+          bash scripts/ci-side-by-side.sh \
+            'Codex probe and shell tools: bun test --timeout=30000 test/codex-probe-subcommands.test.ts test/spec-template-invariants.test.ts test/hook-json-string.test.ts test/regression-issue3024-zsh-sourced-helpers.test.ts test/regression-issue3680-ubicloud-bsd-userland.test.ts test/regression-issue4981-bsd-mv-publish.test.ts' \
+            'browser and guards: bun test --timeout=30000 browse/test/chromium-profile-isolation.test.ts browse/test/proxy-env-daemon.test.ts browse/test/proxy-direct-launch-args.test.ts test/freeze-session-scope.test.ts' \
+            'careful: bun test --timeout=30000 test/careful-search-pattern.test.ts' \
+            'agent ownership and linked settings: TMPDIR=/tmp bun test browse/test/terminal-agent-lifecycle.test.ts browse/test/terminal-agent-native-observation.test.ts browse/test/terminal-agent-watchdog.test.ts browse/test/server-embedder-terminal-port.test.ts browse/test/server-factory.test.ts test/gstack-settings-hook-symlink.test.ts test/gstack-settings-hook-schema-aware.test.ts'
 
   typecheck:
     needs: [reuse, docs-scope]
@@ -376,11 +373,12 @@ jobs:
   # Every lane pins GSTACK_BUN_DEFAULT (bin/gstack-bun-version.sh), the Bun the
   # installer picks. This job also runs the launch and hook tests on the
   # supported minimum, GSTACK_BUN_TESTED; test/bun-version-drift.test.ts checks
-  # both pins.
+  # both pins. Like the shards it does not wait for docs-scope, so a docs-only
+  # pull request runs it too, and `free-tests` does not wait for the answer.
   quick-bun-default:
-    needs: [reuse, docs-scope]
-    if: ${{ !cancelled() && (needs.reuse.result != 'success' || needs.reuse.outputs.reused != 'true') && !(needs.docs-scope.result == 'success' && needs.docs-scope.outputs.docs_only == 'true') }}
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
+    needs: reuse
+    if: ${{ !cancelled() && (needs.reuse.result != 'success' || needs.reuse.outputs.reused != 'true') }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-8' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -584,15 +582,18 @@ jobs:
 
   free-suite:
     name: free-suite (${{ matrix.shard }})
-    needs: [free-plan, reuse, docs-scope]
-    if: ${{ !cancelled() && needs.free-plan.result == 'success' && (needs.reuse.result != 'success' || needs.reuse.outputs.reused != 'true') && !(needs.docs-scope.result == 'success' && needs.docs-scope.outputs.docs_only == 'true') }}
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && needs.free-plan.outputs.runner || 'ubuntu-24.04' }}
-    # Per shard, from the plan: runner wall + flaky retry + setup (#3850).
-    timeout-minutes: ${{ matrix.timeout_minutes }}
+    needs: [reuse, sizing]
+    if: ${{ !cancelled() && (needs.reuse.result != 'success' || needs.reuse.outputs.reused != 'true') && (needs.sizing.result == 'skipped' || needs.sizing.result == 'success') }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && (needs.sizing.outputs.runner || 'ubicloud-standard-8') || 'ubuntu-24.04' }}
+    # MAX_CI_JOB_TIMEOUT_MINUTES: --ci-plan refuses a shard that needs longer (#3850).
+    timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 20
-      matrix: ${{ fromJSON(needs.free-plan.outputs.matrix) }}
+      max-parallel: 41
+      matrix:
+        # FREE_SUITE_SHARDS and one for the files that change the checkout, or
+        # FREE_SUITE_FORK_SHARDS and that one.
+        shard: ${{ fromJSON(needs.sizing.outputs.shards || (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33]' || '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -611,10 +612,8 @@ jobs:
         with:
           bun-version: 1.4.4
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: free-plan
-          path: ${{ runner.temp }}
+      - name: Work out the plan, the same one on every machine
+        run: GITHUB_STEP_SUMMARY='' bash scripts/ci-free-plan.sh "$RUNNER_TEMP/free-plan.json"
 
       - id: bun_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -864,16 +863,9 @@ jobs:
           if [ ! -s "$RUNNER_TEMP/resources.log" ]; then echo "RESOURCES: no samples"; exit 0; fi
           awk '{ if ($2 > used) used = $2; if (free == "" || $3 < free) free = $3 } END { printf "RESOURCES: peak_used_mib=%d min_free_disk_mib=%d samples=%d\n", used / 1024, free / 1024, NR }' "$RUNNER_TEMP/resources.log" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload strict shard result
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: free-result-${{ matrix.shard }}
-          path: ${{ runner.temp }}/free-results/*.json
-          if-no-files-found: error
-
       # Uploaded unconditionally (not just on failure): a flaky-pass run is
       # GREEN — that's the point — so its evidence must survive green runs.
+      # Before the strict result, after which `free-tests` counts this shard.
       - name: Upload flake ledger
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -882,6 +874,14 @@ jobs:
           path: ${{ runner.temp }}/flake-ledger.jsonl
           if-no-files-found: ignore
           retention-days: 90
+
+      - name: Upload strict shard result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: free-result-${{ matrix.shard }}
+          path: ${{ runner.temp }}/free-results/*.json
+          if-no-files-found: error
 
       - name: Detect recovered failures for log retention
         id: flake_spool
@@ -970,21 +970,25 @@ jobs:
   # Branch protection already requires the `free-tests` context. Keep that
   # stable name as an always-running aggregate so every platform-specific
   # gate is merge-blocking without a separate branch-protection migration.
-  # Its first step picks one of two exclusive paths before any download: a
-  # verified reuse (main pushes and pull requests) links the reused run and passes; anything
-  # else takes the strict path below unchanged, which alone uploads tested-tree.
+  # It starts with the other jobs and watches them (scripts/free-tests-watch.ts):
+  # a job that needed them would get its machine only after the last one. A
+  # required job counts once its last test step has passed, the first failure
+  # turns this check red, and a planned shard or required job that is missing
+  # never passes. Its first step takes a verified reuse on a main push before
+  # any of that; only the strict path uploads tested-tree.
   free-tests:
     if: always()
-    needs: [reuse, docs-scope, docs-lane, free-suite, typecheck, quick-bun-default, macos-named-regressions]
+    needs: reuse
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
-    timeout-minutes: 5
+    # The macOS job waited 1 h 50 min for a free machine on 2027-01-01.
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      actions: read
     steps:
-      - name: Take the docs-only path for a docs-only pull request, or the reuse path only for a verified main-push or pull request reuse
+      - name: Take the reuse path only for a verified main-push reuse
         id: route
         env:
-          DOCS_SCOPE_RESULT: ${{ needs.docs-scope.result }}
-          DOCS_ONLY: ${{ needs.docs-scope.outputs.docs_only }}
-          DOCS_LANE_RESULT: ${{ needs.docs-lane.result }}
           REUSE_RESULT: ${{ needs.reuse.result }}
           REUSED: ${{ needs.reuse.outputs.reused }}
           REUSE_RUN_ID: ${{ needs.reuse.outputs.run_id }}
@@ -992,65 +996,37 @@ jobs:
           REUSE_TREE: ${{ needs.reuse.outputs.tree }}
         run: |
           set -eu
-          if [ "$DOCS_SCOPE_RESULT" = success ] && [ "$DOCS_ONLY" = true ]; then
-            test "$GITHUB_EVENT_NAME" = pull_request || { echo "::error::docs-only claimed on a $GITHUB_EVENT_NAME run"; exit 1; }
-            test "$DOCS_LANE_RESULT" = success || { echo "::error::docs-lane concluded $DOCS_LANE_RESULT"; exit 1; }
-            echo 'Docs-only pull request: the docs lane passed and the suites were skipped; this run records no tested tree (docs/pregate.md#docs-only).' >> "$GITHUB_STEP_SUMMARY"
-            echo 'reused=false' >> "$GITHUB_OUTPUT"
-            echo 'skip=true' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           if [ "$REUSE_RESULT" != success ] || [ "$REUSED" != true ]; then
             echo 'reused=false' >> "$GITHUB_OUTPUT"
-            echo 'skip=false' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
-            push:refs/heads/main|pull_request:refs/pull/*/merge) ;;
-            *) echo "::error::reuse claimed on a $GITHUB_EVENT_NAME run of $GITHUB_REF"; exit 1 ;;
-          esac
+          test "$GITHUB_EVENT_NAME:$GITHUB_REF" = push:refs/heads/main || { echo "::error::reuse claimed on a $GITHUB_EVENT_NAME run of $GITHUB_REF"; exit 1; }
           case "$REUSE_RUN_ID" in ''|*[!0-9]*) echo "::error::the reuse job named no run id"; exit 1 ;; esac
           case "$REUSE_TREE" in ''|*[!0-9a-f]*) echo "::error::the reuse job named no tree"; exit 1 ;; esac
           test "$REUSE_RUN_URL" = "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$REUSE_RUN_ID"
           echo "Reused $REUSE_RUN_URL, which passed on tree $REUSE_TREE; this push ran no suite of its own." >> "$GITHUB_STEP_SUMMARY"
           echo 'reused=true' >> "$GITHUB_OUTPUT"
-          echo 'skip=true' >> "$GITHUB_OUTPUT"
-      # The macOS regressions may be skipped only on a pull request whose docs-scope
-      # job succeeded and said run_macos=false; any other skip or cancellation fails.
-      - name: Require the free suite, typecheck, the quick tier on the default Bun, and the macOS regressions unless the macOS scope skipped them
-        if: steps.route.outputs.skip != 'true'
-        env:
-          FREE_SUITE_RESULT: ${{ needs.free-suite.result }}
-          TYPECHECK_RESULT: ${{ needs.typecheck.result }}
-          QUICK_BUN_DEFAULT_RESULT: ${{ needs.quick-bun-default.result }}
-          MACOS_REGRESSIONS_RESULT: ${{ needs.macos-named-regressions.result }}
-          DOCS_SCOPE_RESULT: ${{ needs.docs-scope.result }}
-          RUN_MACOS: ${{ needs.docs-scope.outputs.run_macos }}
-        run: |
-          set -eu
-          test "$FREE_SUITE_RESULT" = success
-          test "$TYPECHECK_RESULT" = success
-          test "$QUICK_BUN_DEFAULT_RESULT" = success
-          if [ "$MACOS_REGRESSIONS_RESULT" = skipped ] && [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$DOCS_SCOPE_RESULT" = success ] && [ "$RUN_MACOS" = false ]; then
-            echo 'macos-named-regressions skipped: no changed path reaches its tests or inputs (docs-scope run_macos=false; docs/pregate.md#macos-scope). The tested tree records no macOS.' >> "$GITHUB_STEP_SUMMARY"
-          else
-            test "$MACOS_REGRESSIONS_RESULT" = success
-          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: steps.route.outputs.skip != 'true'
+        if: steps.route.outputs.reused != 'true'
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        if: steps.route.outputs.skip != 'true'
+        if: steps.route.outputs.reused != 'true'
         with:
           bun-version: 1.4.4
+      - name: Work out the plan, the same one on every machine
+        if: steps.route.outputs.reused != 'true'
+        run: GITHUB_STEP_SUMMARY='' bash scripts/ci-free-plan.sh "$RUNNER_TEMP/free-plan.json"
+      # Writes route=tested, or route=docs-only for a docs-only pull request whose
+      # docs-lane passed, and macos=success or skipped. Anything else fails here.
+      - name: Wait until every required job has passed or one has failed
+        id: watch
+        if: steps.route.outputs.reused != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun run scripts/free-tests-watch.ts --plan "$RUNNER_TEMP/free-plan.json"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        if: steps.route.outputs.skip != 'true'
-        with:
-          name: free-plan
-          path: ${{ runner.temp }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        if: steps.route.outputs.skip != 'true'
+        if: steps.watch.outputs.route == 'tested'
         with:
           pattern: free-result-*
           merge-multiple: true
@@ -1059,30 +1035,30 @@ jobs:
       # flake-ledger.jsonl). A green run is where a retried flake hides, so the
       # summary runs before strict verification.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        if: steps.route.outputs.skip != 'true'
+        if: steps.watch.outputs.route == 'tested'
         with:
           pattern: flake-ledger-*
           path: ${{ runner.temp }}/flake-ledgers
       - name: Summarize flaky passes absorbed by the serial retry
-        if: steps.route.outputs.skip != 'true'
+        if: steps.watch.outputs.route == 'tested'
         run: bun run scripts/test-health-report.ts flake-summary "$RUNNER_TEMP/flake-ledgers" >> "$GITHUB_STEP_SUMMARY"
       - name: Require exact coverage and complete strict results
-        if: steps.route.outputs.skip != 'true'
+        if: steps.watch.outputs.route == 'tested'
         run: bun run scripts/test-free-shards.ts --ci-verify "$RUNNER_TEMP/free-plan.json" --results "$RUNNER_TEMP/free-results"
       # Only after strict verification passed, so a red or partial run never
       # leaves a record; the reuse path never reaches here.
       - name: Record the tested tree
-        if: steps.route.outputs.skip != 'true'
+        if: steps.watch.outputs.route == 'tested'
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           SIZING_OVERRIDE: ${{ inputs.free_runner }}${{ inputs.free_shards }}${{ inputs.free_jobs }}
-          MACOS_REGRESSIONS_RESULT: ${{ needs.macos-named-regressions.result }}
+          MACOS_REGRESSIONS_RESULT: ${{ steps.watch.outputs.macos }}
         run: |
           os=Linux,Windows
           if [ "$MACOS_REGRESSIONS_RESULT" = success ]; then os=Linux,macOS,Windows; fi
           bun run scripts/ci-tree-reuse.ts record --plan "$RUNNER_TEMP/free-plan.json" --results "$RUNNER_TEMP/free-results" --os "$os" --out "$RUNNER_TEMP/tested-tree/tree.json"
       - name: Upload the tested tree
-        if: steps.route.outputs.skip != 'true'
+        if: steps.watch.outputs.route == 'tested'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: tested-tree

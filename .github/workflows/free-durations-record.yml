@@ -4,7 +4,9 @@ name: Free-suite duration seeds
 # shard packers read: scripts/free-test-durations.json (Linux, recorded on the
 # same ubuntu-24.04 runner as the free-suite shards) and
 # scripts/free-test-durations-windows.json (windows-latest, through the
-# record_durations path of windows-free-tests.yml). When either recording adds
+# record_durations path of windows-free-tests.yml). The Linux recording also
+# refreshes scripts/free-test-times.json, the single tests of the long files,
+# which free-plan divides into parts. When either recording adds
 # or drops a test file, it force-updates one bot branch and opens or refreshes
 # a seed PR. A file that fails while recording turns its job red but keeps its
 # duration (a red file is still a real cost) and is named in the PR body; an
@@ -62,7 +64,7 @@ jobs:
         run: |
           grep -q 'wrote [0-9]* durations to' "$RUNNER_TEMP/record.log" || { echo "::error::The recording was interrupted; no Linux seed to upload."; exit 1; }
           mkdir -p "$RUNNER_TEMP/seed"
-          cp scripts/free-test-durations.json "$RUNNER_TEMP/seed/free-test-durations.json"
+          cp scripts/free-test-durations.json scripts/free-test-times.json "$RUNNER_TEMP/seed/"
           sed -n '/failed while recording:/,$p' "$RUNNER_TEMP/record.log" | sed 's/\r$//' | { grep -E '^  ✗ [^ ]+$' || true; } | sed 's/^  ✗ //' > "$RUNNER_TEMP/seed/record-failures.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
@@ -137,6 +139,7 @@ jobs:
             exit 0
           fi
           cp "$RUNNER_TEMP/linux/free-test-durations.json" scripts/free-test-durations.json
+          cp "$RUNNER_TEMP/linux/free-test-times.json" scripts/free-test-times.json
           cp "$RUNNER_TEMP/windows/free-test-durations-windows.json" scripts/free-test-durations-windows.json
           # New files over the 60 s ceiling become annotated exceptions naming
           # this recording, and files back under it leave the allowlist, so the
@@ -170,7 +173,7 @@ jobs:
           git switch -C "$branch"
           git config user.name github-actions[bot]
           git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-          git add scripts/free-test-durations.json scripts/free-test-durations-windows.json scripts/free-test-seed-allowlist.json
+          git add scripts/free-test-durations.json scripts/free-test-times.json scripts/free-test-durations-windows.json scripts/free-test-seed-allowlist.json
           git commit -m "$subject"
           git push --force-with-lease="refs/heads/$branch:$remote_head" origin "HEAD:refs/heads/$branch"
           cat > pr-body.md <<EOF

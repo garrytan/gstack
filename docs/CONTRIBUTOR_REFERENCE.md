@@ -86,8 +86,9 @@ whole directory. Weak proof (a
 real SKILL.md byte-identical to the source, or carrying gen-skill-docs' two-line
 banner) covers only that one file, and a weakly-proven file that differs is
 moved to `~/.gstack/backups/skills/<ts>/<skill>/SKILL.md` before gstack links
-over it. Anything else is a foreign skill: skipped, and named in setup's final
-summary. The rule lives in two copies (`setup` and `bin/gstack-relink`); keep
+over it. Anything else is a foreign skill and stays as it is: gstack's goes in as
+`gstack-<name>` next to it, and only when that name is foreign too is it left
+out and named in setup's final summary. The rule lives in two copies (`setup` and `bin/gstack-relink`); keep
 them in sync until the shared helper filed in TODOS.md lands. The retired-skill
 prune (`_prune_stale_generated`) applies the same strong/weak split to renders
 of skills that no longer exist, through its own gate

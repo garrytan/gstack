@@ -158,7 +158,7 @@ describe('gstack-harness register and unregister (skill folders)', () => {
     const state = path.join(d, 'state');
     fs.mkdirSync(state, { recursive: true });
     const coreNames = sourceSkills(TARGETS.dots, ROOT, d, { GSTACK_STATE_ROOT: state }).map(s => s.name);
-    expect(coreNames).toHaveLength(13);
+    expect(coreNames).toHaveLength(14);
     expect(coreNames).toContain('gstack-upgrade');
     const fullNames = sourceSkills(TARGETS.dots, ROOT, d, { GSTACK_STATE_ROOT: state, GSTACK_SKILL_PACKS: 'full' }).map(s => s.name);
     expect(fullNames.length).toBeGreaterThan(50);
@@ -170,7 +170,7 @@ describe('gstack-harness register and unregister (skill folders)', () => {
     expect(incNames).not.toContain('retro');
     fs.writeFileSync(path.join(state, 'config.yaml'), 'skill_packs: nonexistent-pack\n');
     const fallbackNames = sourceSkills(TARGETS.dots, ROOT, d, { GSTACK_STATE_ROOT: state }).map(s => s.name);
-    expect(fallbackNames).toHaveLength(13);
+    expect(fallbackNames).toHaveLength(14);
     expect(fallbackNames).toContain('gstack-upgrade');
 
     // OpenClaw --skills all must retain the root gstack router under both core and --pack full

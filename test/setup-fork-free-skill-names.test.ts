@@ -126,7 +126,7 @@ describe.skipIf(process.platform === 'win32')('setup name reads start no process
       const script = [
         'set -e', 'IS_WINDOWS=0', 'SKILL_PREFIX=0', '_FOREIGN_SKIPPED_ENTRIES=()', '_BACKED_UP_SKILL_MDS=()',
         '_link_skill_runtime_assets() { :; }', '_print_windows_copy_note_once() { :; }',
-        ...['_link_or_copy', '_gstack_link_target_abs', '_gstack_target_is_ours', '_claude_entry_is_ours', '_write_owned_marker',
+        ...['_link_or_copy', '_gstack_link_target_abs', '_gstack_target_is_ours', '_claude_entry_is_ours', '_claude_entry_is_foreign', '_write_owned_marker',
           '_gstack_generated_header', '_claude_entry_owned_strongly', '_backup_skill_md', '_cleanup_weak_dir', '_gstack_dir_only_links',
           '_cleanup_linked_dir'].map(extractFn),
         `. "${HELPER}"`,

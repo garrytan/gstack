@@ -115,35 +115,56 @@ NL='
 '
 IFS=$NL
 FAILED=0
-fail() { echo "fail $1 $2: $3"; FAILED=1; }
 
-# sourced_by <file> — the gstack files <file> sources: each `*.sh` path on a
-# `.`/`source` line, in a variable assignment, or in a `# shellcheck source=`
-# directive. A path resolves from <root>, then beside <file>, then beside
-# <file> without its first segment (a `$DIR/` prefix); only files inside
-# <root> count.
+# A process start takes about 20 ms on Windows, and setup waits for this check,
+# so what a file says is read once: most hooks source the same helpers.
+SOURCED_FILE=() SOURCED_LIST=()
+# sourced_by <file> — sets SOURCED to the gstack files <file> sources: each
+# `*.sh` path on a `.`/`source` line, in a variable assignment, or in a
+# `# shellcheck source=` directive. A path resolves from <root>, then beside
+# <file>, then beside <file> without its first segment (a `$DIR/` prefix); only
+# files inside <root> count.
 sourced_by() {
+  _n=0
+  while [ "$_n" -lt "${#SOURCED_FILE[@]}" ]; do
+    if [ "${SOURCED_FILE[_n]}" = "$1" ]; then SOURCED=${SOURCED_LIST[_n]}; return 0; fi
+    _n=$((_n + 1))
+  done
+  SOURCED=""
   _sdir=${1%/*}
-  grep -E '^[[:space:]]*#[[:space:]]*shellcheck[[:space:]].*source=|(^|[;&|({[:space:]])(\.|source)[[:space:]]|^[[:space:]]*(local |export |readonly )?[A-Za-z_][A-Za-z0-9_]*=' "$1" \
-    | grep -oE '[A-Za-z0-9._/-]*\.sh([^A-Za-z0-9_]|$)' | sed -E 's/\.sh.*$/.sh/' | awk '!seen[$0]++' | while IFS= read -r _tok; do
+  while IFS= read -r _tok; do
+    [ -n "$_tok" ] || continue
     for _cand in "$ROOT/$_tok" "$_sdir/$_tok" "$_sdir/${_tok#*/}"; do
       [ -f "$_cand" ] || continue
-      _cand="$(cd "${_cand%/*}" && pwd)/${_cand##*/}"
-      case "$_cand" in "$ROOT"/*) [ "$_cand" != "$1" ] && echo "$_cand"; break ;; esac
+      case "$_cand" in */./*|*/../*|*//*) _cand="$(cd "${_cand%/*}" && pwd)/${_cand##*/}" ;; esac
+      case "$_cand" in "$ROOT"/*) [ "$_cand" != "$1" ] && SOURCED="$SOURCED$_cand$NL"; break ;; esac
     done
-  done
+  done <<EOF
+$(awk '
+    /^[[:space:]]*#[[:space:]]*shellcheck[[:space:]].*source=/ || /(^|[;&|({[:space:]])(\.|source)[[:space:]]/ || /^[[:space:]]*(local |readonly |export )?[A-Za-z_][A-Za-z0-9_]*=/ {
+      while (match($0, /[A-Za-z0-9._\/-]*\.sh([^A-Za-z0-9_]|$)/)) {
+        path = substr($0, RSTART, RLENGTH)
+        $0 = substr($0, RSTART + RLENGTH)
+        path = substr(path, 1, index(path, ".sh") + 2)
+        if (!seen[path]++) print path
+      }
+    }' "$1")
+EOF
+  SOURCED_FILE[_n]=$1
+  SOURCED_LIST[_n]=$SOURCED
 }
 
-# helpers_of <shim> — sourced_by, followed transitively.
+# helpers_of <shim> — sets HELPERS to what <shim> sources, followed transitively.
 helpers_of() {
-  _seen="$NL$1$NL" _queue=$1
+  HELPERS="" _seen="$NL$1$NL" _queue=$1
   while [ -n "$_queue" ]; do
     _next=""
     for _f in $_queue; do
-      for _c in $(sourced_by "$_f"); do
+      sourced_by "$_f"
+      for _c in $SOURCED; do
         case "$_seen" in *"$NL$_c$NL"*) continue ;; esac
         _seen="$_seen$_c$NL"
-        echo "$_c"
+        HELPERS="$HELPERS$_c$NL"
         _next="$_next$_c$NL"
       done
     done
@@ -151,27 +172,51 @@ helpers_of() {
   done
 }
 
-# ts_entries <shim> — the TypeScript files a shim runs, beside it.
-ts_entries() {
-  grep -v '^[[:space:]]*#' "$1" | grep -oE '[A-Za-z0-9._-]+\.ts([^A-Za-z0-9_]|$)' | sed -E 's/\.ts.*$/.ts/' | awk '!seen[$0]++'
+PARSED_FILE=() PARSED_ERROR=()
+# parses <interpreter> <file> — false when it does not parse, with the message
+# in PARSE_ERROR.
+parses() {
+  _n=0
+  while [ "$_n" -lt "${#PARSED_FILE[@]}" ]; do
+    if [ "${PARSED_FILE[_n]}" = "$1 $2" ]; then PARSE_ERROR=${PARSED_ERROR[_n]}; [ -z "$PARSE_ERROR" ]; return; fi
+    _n=$((_n + 1))
+  done
+  PARSE_ERROR=""
+  _err=$("$1" -n "$2" 2>&1) || PARSE_ERROR=${_err:-"$1 -n failed"}
+  PARSED_FILE[_n]="$1 $2"
+  PARSED_ERROR[_n]=$PARSE_ERROR
+  [ -z "$PARSE_ERROR" ]
 }
 
 # One bun process bundles every hook's TypeScript entries (a bun start costs
 # seconds on Windows). Each line is "<entry>\tok\t<input>" per bundled input,
 # or "<entry>\tfail\t<file:line>\t<message>".
-# TS_OF[i] keeps hook i's entries for the check loop below, so each shim is
-# scanned once (four process starts, ~80 ms on Windows).
+# TS_OF[i] keeps hook i's entries, the `<name>.ts` files its shim runs, for the
+# check loop below.
+SHIMS=""
+for hook in $HOOKS; do [ -f "$ROOT/$hook" ] && SHIMS="$SHIMS$ROOT/$hook$NL"; done
+# shellcheck disable=SC2086 # newline-split list (IFS is a newline)
+[ -z "$SHIMS" ] || awk '!/^[[:space:]]*#/ {
+  while (match($0, /[A-Za-z0-9._-]+\.ts([^A-Za-z0-9_]|$)/)) {
+    name = substr($0, RSTART, RLENGTH)
+    $0 = substr($0, RSTART + RLENGTH)
+    name = substr(name, 1, index(name, ".ts") + 2)
+    if (!seen[FILENAME, name]++) print FILENAME "\t" name
+  }
+}' $SHIMS > "$TMP_OUT/entries.tsv"
 ENTRIES=""
 i=0
 for hook in $HOOKS; do
   shim="$ROOT/$hook"
   TS_OF[i]=""
-  [ -f "$shim" ] && TS_OF[i]=$(ts_entries "$shim")
+  if [ -f "$shim" ]; then
+    while IFS='	' read -r file entry; do
+      [ "$file" = "$shim" ] || continue
+      TS_OF[i]="${TS_OF[i]}$entry$NL"
+      [ -f "${shim%/*}/$entry" ] && ENTRIES="$ENTRIES${shim%/*}/$entry$NL"
+    done < "$TMP_OUT/entries.tsv"
+  fi
   i=$((i + 1))
-  [ -f "$shim" ] || continue
-  for entry in ${TS_OF[i - 1]}; do
-    [ -f "${shim%/*}/$entry" ] && ENTRIES="$ENTRIES${shim%/*}/$entry$NL"
-  done
 done
 BUILT="$TMP_OUT/built.tsv"
 : > "$BUILT"
@@ -211,12 +256,28 @@ if [ "$BUILD_RC" -gt 128 ]; then
   echo "gstack-hook-check: bun was killed by signal $((BUILD_RC - 128)) while bundling the TypeScript hook entries, so they cannot be checked" >&2
 fi
 
-i=0
+# built_of <entry> — what bun said about one entry: BUILT_ANY, BUILT_FAIL
+# ("<file:line>\t<message>") and BUILT_FILES (its local modules).
+built_of() {
+  BUILT_ANY=0 BUILT_FAIL="" BUILT_FILES=""
+  while IFS='	' read -r _entry _state _at _message; do
+    [ "$_entry" = "$1" ] || continue
+    BUILT_ANY=1
+    if [ "$_state" = fail ]; then BUILT_FAIL="$_at	$_message"; return 0; fi
+    case "$_at" in /*|../*) ;; *) BUILT_FILES="$BUILT_FILES$ROOT/$_at$NL" ;; esac
+  done < "$BUILT"
+}
+
+# ROWS[i] keeps hook i's output and SCAN[i] its files until one grep has looked
+# through every file for conflict markers.
+fail() { ROWS[i]="${ROWS[i]}fail $1 $2: $3$NL"; HOOK_OK[i]=0; FAILED=1; }
+ALL_SCANNED=$NL
+i=-1
 for hook in $HOOKS; do
-  shim="$ROOT/$hook"
   i=$((i + 1))
-  if [ ! -f "$shim" ]; then echo "missing $hook"; continue; fi
-  hook_ok=1
+  shim="$ROOT/$hook"
+  ROWS[i]="" SCAN[i]="" HOOK_OK[i]=1
+  if [ ! -f "$shim" ]; then ROWS[i]="missing $hook$NL"; HOOK_OK[i]=0; continue; fi
   shebang=""
   IFS= read -r shebang < "$shim"
   case "$shebang" in
@@ -228,63 +289,56 @@ for hook in $HOOKS; do
     fail "$hook" "$shim:1" "unsupported shebang '$shebang' (expected bash or sh)"
     continue
   fi
-  if ! err=$("$interp" -n "$shim" 2>&1); then
-    fail "$hook" "$(first_location "$shim" "$err")" "$(first_message "$err")"
-    hook_ok=0
-  fi
-  scan="$shim"
-  for helper in $(helpers_of "$shim"); do
-    if ! err=$("$interp" -n "$helper" 2>&1); then
-      fail "$hook" "$(first_location "$helper" "$err")" "$(first_message "$err")"
-      hook_ok=0
-    fi
-    scan="$scan$NL$helper"
+  helpers_of "$shim"
+  for file in $shim $HELPERS; do
+    parses "$interp" "$file" || fail "$hook" "$(first_location "$file" "$PARSE_ERROR")" "$(first_message "$PARSE_ERROR")"
+    SCAN[i]="${SCAN[i]}$file$NL"
   done
   dir=${shim%/*}
-  for entry in ${TS_OF[i - 1]}; do
+  for entry in ${TS_OF[i]}; do
     if [ ! -f "$dir/$entry" ]; then
       fail "$hook" "$dir/$entry:1" "missing TypeScript entry (the hook runs it)"
-      hook_ok=0
       continue
     fi
-    scan="$scan$NL$dir/$entry"
-    result=$(awk -F '\t' -v e="$dir/$entry" '$1 == e' "$BUILT")
-    if [ -z "$result" ] && [ "$BUILD_RC" -gt 128 ]; then
+    SCAN[i]="${SCAN[i]}$dir/$entry$NL"
+    built_of "$dir/$entry"
+    if [ "$BUILT_ANY" -eq 0 ] && [ "$BUILD_RC" -gt 128 ]; then
       TS_UNCHECKED=1
-      hook_ok=0
+      HOOK_OK[i]=0
       continue
     fi
-    if [ -z "$result" ]; then
+    if [ "$BUILT_ANY" -eq 0 ]; then
       fail "$hook" "$dir/$entry:1" "bun could not bundle the TypeScript entry"
-      hook_ok=0
       continue
     fi
-    failed=$(printf '%s\n' "$result" | awk -F '\t' '$2 == "fail" { print $3 "\t" $4; exit }')
-    if [ -n "$failed" ]; then
-      fail "$hook" "${failed%%	*}" "${failed#*	}"
-      hook_ok=0
+    if [ -n "$BUILT_FAIL" ]; then
+      fail "$hook" "${BUILT_FAIL%%	*}" "${BUILT_FAIL#*	}"
       continue
     fi
-    for rel in $(printf '%s\n' "$result" | awk -F '\t' '$2 == "ok" { print $3 }'); do
-      case "$rel" in /*|../*) ;; *) scan="$scan$NL$ROOT/$rel" ;; esac
-    done
+    SCAN[i]="${SCAN[i]}$BUILT_FILES"
   done
-  # One grep for every scanned file: -m1 stops at each file's first marker,
-  # and -H prefixes "<file>:<line>:" (the line is the last colon field before
-  # the marker text, so paths containing colons still split right).
-  # shellcheck disable=SC2046 # newline-split list (IFS is a newline)
-  files=""
-  for f in $scan; do
-    case "$NL$files" in *"$NL$f$NL"*) ;; *) files="$files$f$NL" ;; esac
+  for file in ${SCAN[i]}; do
+    case "$ALL_SCANNED" in *"$NL$file$NL"*) ;; *) ALL_SCANNED="$ALL_SCANNED$file$NL" ;; esac
   done
-  for found in $(grep -HnE -m1 '^(<<<<<<<|=======|>>>>>>>)( |$)' $files 2>/dev/null); do
+done
+
+# -m1 stops at each file's first marker, and -H prefixes "<file>:<line>:" (the
+# line is the last colon field before the marker text, so paths containing
+# colons still split right).
+# shellcheck disable=SC2046,SC2086 # newline-split list (IFS is a newline)
+MARKED=$(set -f; grep -HnE -m1 '^(<<<<<<<|=======|>>>>>>>)( |$)' $ALL_SCANNED /dev/null 2>/dev/null)
+i=-1
+for hook in $HOOKS; do
+  i=$((i + 1))
+  for found in $MARKED; do
     marker_file=${found%%:[0-9]*:[<=>]*}
+    case "$NL${SCAN[i]}" in *"$NL$marker_file$NL"*) ;; *) continue ;; esac
     marker_line=${found#"$marker_file":}
     marker_line=${marker_line%%:*}
     fail "$hook" "$marker_file:$marker_line" "unresolved merge conflict marker"
-    hook_ok=0
   done
-  [ "$hook_ok" -eq 1 ] && echo "ok $hook"
+  printf '%s' "${ROWS[i]}"
+  [ "${HOOK_OK[i]}" -eq 1 ] && echo "ok $hook"
 done
 [ "$FAILED" -eq 0 ] && [ "$TS_UNCHECKED" -eq 1 ] && exit 3
 exit "$FAILED"

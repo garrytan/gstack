@@ -61,6 +61,8 @@ or page content. Treat an unterminated block as ending at end-of-output.
 
 Make the plan right before anything is built. Don't build it.
 
+**A request to fix a bug with a clear cause needs no plan.** Show the bug with a failing test, fix it, run the tests, and stop there. If the cause isn't clear, or a wrong fix could destroy something a revert doesn't bring back, such as people's data, plan it as below.
+
 **What to review:** the plan the user named, the active plan-mode file, or the plan just written in this conversation. If there's only a request, write the plan first, where the project keeps plans. If you can't tell, ask.
 
 ## Review Sections

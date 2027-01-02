@@ -227,6 +227,8 @@ describe.skipIf(process.platform === 'win32')('clear --flaky-exception: an owner
     const repo = fixture();
     const head = repo.git('rev-parse', 'HEAD');
     const file = await pregateAt(repo);
+    const divided: Shard = { files: ['test/retry.test.js [1/2]', 'test/a.test.ts'], failures: [['test/retry.test.js [1/2]', 'retries three times']], log: logFor({ files: ['test/retry.test.js', 'test/a.test.ts'] }, [['test/retry.test.js', 'retries three times']]) };
+    expect(msg(clearDecision(file, LANE, { runs: ['400'], evidence: redRun(repo, head, [divided, { files: ['test/retry.test.js [2/2]', ...DEFAULT_SHARDS[1]!.files] }]), flaky: { cases: [FLAKE], pr: 7 } }, repo.work))).toContain('reason=grant_needed');
     const shard1: Shard = { files: ['test/retry.test.js', 'test/a.test.ts'], failures: [['test/retry.test.js', 'retries three times'], ['test/a.test.ts', 'recovered']], retry: { files: ['test/retry.test.js', 'test/a.test.ts'], failures: [['test/retry.test.js', 'retries three times']] } };
     expect(msg(clearDecision(file, LANE, { runs: ['400'], evidence: redRun(repo, head, [shard1, DEFAULT_SHARDS[1]!]), flaky: { cases: [FLAKE], pr: 7 } }, repo.work))).toContain('reason=grant_needed');
   }, 120_000);

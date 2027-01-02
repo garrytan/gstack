@@ -1,8 +1,8 @@
 /**
- * macos-scope — does a pull request need free-tests.yml's macos-named-regressions job? (GST-4288; docs/pregate.md#macos-scope)
+ * macos-scope — does a pull request's required check wait for free-tests.yml's macos-named-regressions? (GST-4288; docs/pregate.md#macos-scope)
  *
  * GitHub's personal-account macOS runners queue for 20 minutes or more, so a pull request that cannot reach the macOS
- * named regressions skips that job. The job runs when any changed path (a rename's or deletion's old path included):
+ * named regressions does not wait for them. It waits ("run") when any changed path (a rename's or deletion's old path included):
  *   - matches MACOS_ALWAYS_RUN: the workflow and its actions, install and build inputs, bun's test preload, browse/,
  *     the skill files and resolvers the zsh and probe tests walk, the helpers the job's tests drive, the pin files and
  *     this classifier; or
@@ -15,10 +15,9 @@
  *     of its own: the check-freshness CI check requires its regenerated outputs in the same diff.
  * An empty diff, more than MACOS_SCOPE_MAX_FILES paths, a workflow that names no macOS test files, a base policy git
  * cannot read, and any error also run it. Pregate's lane selection is looser on purpose (a literal path in any helper or
- * type-only import selects a test); a pull request run that skipped the job is still a green run of free-tests.yml for
- * `gstack-pregate clear --remote free-tests.yml/macos-named-regressions --run-url`. The `dependencies` come from
+ * type-only import selects a test). The `dependencies` come from
  * `base`; CI runs the base branch's copy (bin/gstack-macos-scope) on the merge commit, so a branch cannot change the
- * rule that judges it, and push and dispatch runs never skip.
+ * rule that judges it, and push and dispatch runs always wait.
  */
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
