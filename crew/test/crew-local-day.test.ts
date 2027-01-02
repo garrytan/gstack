@@ -10,6 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../../lib/bun-isolation';
 import { reserve, settle } from '../../lib/spend-ledger';
+import { priceCodexUsage } from '../lib/crew-local-spend';
 import { runScriptSync, scriptInvocation } from '../../lib/script-invocation';
 
 const CREW_BIN = path.resolve(import.meta.dir, '../bin/gstack-crew');
@@ -47,7 +48,7 @@ if (prompt.includes('START HELPERS')) {
 if (prompt.includes('FAIL')) process.exit(3);
 if (prompt.includes('SHOW ORDERS')) fs.writeFileSync(${JSON.stringify(path.join(dir, 'orders.txt'))}, process.argv[process.argv.indexOf('--append-system-prompt') + 1]!);
 const free = ${JSON.stringify(path.join(dir, 'free'))};
-if (prompt.includes('HOLD')) setInterval(() => { if (fs.existsSync(free)) done(0.5); }, 50);
+if (prompt.includes('HOLD')) setInterval(() => { if (fs.existsSync(free) || (prompt.includes('HOLD FAST') && fs.existsSync(${JSON.stringify(path.join(dir, 'fast-release'))}))) done(0.5); }, 50);
 else done(0.5);
 `);
   env.GSTACK_CLAUDE_BIN = process.execPath;
@@ -161,6 +162,7 @@ describe('the daily limit', () => {
   test('the answer that runs the command counts, even when it is written down a moment later', async () => {
     const cap = session('s-1');
     const uses = [{ type: 'tool_use', id: 't', name: 'Bash' }];
+    say('s-1', { type: 'user', timestamp: new Date(Date.now() - 2_000).toISOString(), message: { content: 'the goal' } });
     say('s-1', { type: 'assistant', timestamp: new Date(Date.now() - 1_000).toISOString(), message: { id: 'first', model: 'claude-opus-5-6', content: uses, usage: { input_tokens: 1_000_000, output_tokens: 0 } } });
     crew(['limit', '--day', '60'], cap.env);
     const now = () => new Date().toISOString();
@@ -170,6 +172,21 @@ describe('the daily limit', () => {
     const late = spawn('bash', ['-c', 'sleep 1; printf "%s\\n" "$1" >> "$2"', '_', row, file], { stdio: 'ignore' });
     expect(JSON.parse(crew(['limit', '--json'], cap.env).stdout).captain).toBeCloseTo(8, 1);
     late.kill();
+  }, 60_000);
+
+  test("everything since the owner's message with the goal counts, nothing before it", () => {
+    const cap = session('s-1');
+    const ago = (s: number) => new Date(Date.now() - s * 1_000).toISOString();
+    const answer = (s: number, id: string) => say('s-1', { type: 'assistant', timestamp: ago(s), message: { id, model: 'claude-opus-5-6', content: [], usage: { input_tokens: 1_000_000, output_tokens: 0 } } });
+    say('s-1', { type: 'user', timestamp: ago(90), message: { content: 'something else' } });
+    answer(80, 'old');
+    say('s-1', { type: 'user', timestamp: ago(60), message: { content: 'the goal' } });
+    answer(50, 'reads the page');
+    say('s-1', { type: 'user', isMeta: true, timestamp: ago(40), message: { content: [{ type: 'text', text: 'the page' }] } });
+    say('s-1', { type: 'user', timestamp: ago(30), message: { content: [{ type: 'tool_result', tool_use_id: 't' }] } });
+    answer(20, 'looks around');
+    crew(['limit', '--day', '60'], cap.env);
+    expect(JSON.parse(crew(['limit', '--json'], cap.env).stdout).captain).toBeCloseTo(8, 1);
   }, 60_000);
 
   test('STOP comes while there is still money to land, tell the owner and say no to one more job', () => {
@@ -276,6 +293,20 @@ describe('one Captain per project', () => {
     for (const words of ['npm test', 'make check', 'git commit -m']) expect(orders).toContain(words);
   }, 60_000);
 
+  test("with gstack's suggestions off it starts only when the owner named it", () => {
+    const config = path.join(import.meta.dir, '../../bin/gstack-config');
+    expect(runScriptSync(config, ['set', 'proactive', 'off'], { env, encoding: 'utf8' }).status).toBe(0);
+    const unasked = crew(['captain']), asked = crew(['captain', '--asked']);
+    expect(unasked.stdout).toContain('--asked');
+    expect(unasked.stdout).not.toContain('WHERE THE CREW STANDS');
+    expect(asked.stdout).toContain('WHERE THE CREW STANDS');
+  }, 60_000);
+
+  test('the page it is sent to after the last merge has the part it is told to start at', () => {
+    const [, page, part] = crew(['captain']).stdout.match(/read (\S+SKILL\.md) and follow it from its part "([^"]+)"/)!;
+    expect(fs.readFileSync(page!, 'utf8')).toContain(`\n## ${part}\n`);
+  }, 60_000);
+
   test('a worker cannot start workers', () => {
     start('one', 2, 'START HELPERS');
     crew(['wait']);
@@ -294,12 +325,13 @@ describe.skipIf(process.platform === 'win32')('a Captain in Codex', () => {
     return spawnSync(codex, ['-c', '"$@"; exit $?', 'codex', CREW_BIN, ...args, '--repo', repo, '--state-dir', state], { cwd: repo, env: { ...env, CODEX_THREAD_ID: thread, CODEX_SESSION_ID: thread, ...more }, encoding: 'utf8', timeout: 60_000 });
   };
   const usage = (input: number) => ({ total_token_usage: { input_tokens: input, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 0 } });
-  function rollout(thread: string, root: string, totals: Array<[string, number]>) {
+  function rollout(thread: string, root: string, totals: Array<[string, number]>, turns: string[] = []) {
     const dir = path.join(home, '.codex', 'sessions', '2026', '01', '02');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, `rollout-2026-01-02T03-04-05-${thread}.jsonl`), [
       { type: 'session_meta', payload: { id: thread, session_id: root } },
       { type: 'turn_context', payload: { model: 'gpt-6.3-astra' } },
+      ...turns.map((timestamp) => ({ timestamp, type: 'event_msg', payload: { type: 'task_started' } })),
       ...totals.map(([timestamp, input]) => ({ timestamp, type: 'event_msg', payload: { type: 'token_count', info: usage(input) } })),
     ].map((row) => JSON.stringify(row)).join('\n') + '\n');
   }
@@ -320,6 +352,48 @@ describe.skipIf(process.platform === 'win32')('a Captain in Codex', () => {
     expect(today().captain).toBeCloseTo(2 * one, 6);
   }, 60_000);
 
+  test("everything since the owner's message with the goal counts in Codex too", () => {
+    const ago = (s: number) => new Date(Date.now() - s * 1_000).toISOString();
+    rollout('c-1', 'c-1', [[ago(80), 100_000], [ago(50), 300_000], [ago(20), 400_000]], [ago(90), ago(60)]);
+    expect(inCodex(['limit', '--day', '50'], 'c-1').status).toBe(0);
+    expect(JSON.parse(inCodex(['limit', '--json'], 'c-1').stdout).captain).toBeCloseTo(priceCodexUsage({ input_tokens: 300_000 }, 'gpt-6.3-astra')!, 6);
+  }, 60_000);
+
+  test('the dear first answers of a session do not count as the price of the next ones', () => {
+    const at = (s: number) => new Date(Date.now() + s * 1_000).toISOString();
+    expect(inCodex(['limit', '--day', '0.4'], 'c-1').status).toBe(0);
+    // Three answers that filled the cache came to 13 cents; the next four read it at a tenth of the price.
+    rollout('c-1', 'c-1', [[at(1), 5_500], [at(2), 11_000], [at(3), 16_500]]);
+    const day = JSON.parse(inCodex(['limit', '--json'], 'c-1').stdout);
+    expect(day.captain).toBeCloseTo(0.132, 3);
+    expect(day.captain_next).toBeLessThan(0.16);
+    expect(inCodex(['status'], 'c-1').stdout).not.toContain('STOP: ');
+  }, 60_000);
+
+  test('a worker is stopped in the middle of its turn at its cap, and what its answers cost is booked', () => {
+    const cli = path.join(path.dirname(home), 'codex.ts');
+    const day = path.join(home, '.codex', 'sessions', '2026', '01', '02');
+    fs.writeFileSync(cli, `import * as fs from 'node:fs';
+if (!process.argv.includes('exec')) process.exit(0);
+console.log(JSON.stringify({ type: 'thread.started', thread_id: 'w-1' }));
+fs.mkdirSync(${JSON.stringify(day)}, { recursive: true });
+const answers = (thread: string, root: string, ...inputs: number[]) => fs.writeFileSync(${JSON.stringify(day)} + '/rollout-' + thread + '.jsonl', [
+  { type: 'session_meta', payload: { id: thread, session_id: root } },
+  { type: 'turn_context', payload: { model: 'gpt-6.3-astra' } },
+  ...inputs.map((input_tokens) => ({ type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens, cached_input_tokens: 0, output_tokens: 0 } } } })),
+].map((row) => JSON.stringify(row)).join('\\n') + '\\n');
+answers('other', 'other', 900_000_000);
+answers('w-1', 'w-1', 100_000, 100_000);
+setTimeout(() => answers('w-2', 'w-1', 1_000_000), 1_500);
+setInterval(() => {}, 1_000);
+`);
+    const r = crew(['start', '--lane', 'one', '--harness', 'codex', '--spend-cap', '1', '--timeout', '45', '--prompt', 'x'], { GSTACK_CODEX_BIN: process.execPath, GSTACK_CODEX_BIN_ARGS: JSON.stringify([...bunIsolationArgs(), cli]) });
+    const { lane } = JSON.parse(crew(['status', '--json']).stdout).lanes[0];
+    expect(lane.stop_reason, r.stdout + r.stderr).toBe('spend_cap');
+    const price = priceCodexUsage({ input_tokens: 1_100_000 }, 'gpt-6.3-astra')!;
+    expect(lane.spent_usd).toBeCloseTo(price, 4);
+  }, 60_000);
+
   test('it and a Claude Code session are two Captains', () => {
     const first = session('s-1');
     expect(crew(['captain'], first.env).status).toBe(0);
@@ -328,7 +402,7 @@ describe.skipIf(process.platform === 'win32')('a Captain in Codex', () => {
     expect(no.stderr).toContain('Another open Claude Code session has led');
     const on = inCodex(['captain', '--take-over'], 'c-1');
     expect(on.status, on.stderr).toBe(0);
-    expect(on.stdout).toContain('--harness codex');
+    expect(inCodex(['captain', '--workers'], 'c-1').stdout).toContain('--harness codex');
   }, 60_000);
 
   test('where its process cannot be found, or no session is named, the owner hears what is not watched', () => {
@@ -339,10 +413,10 @@ describe.skipIf(process.platform === 'win32')('a Captain in Codex', () => {
 });
 
 /** gstack-crew wait in a process of its own; `looked` resolves once it has seen which workers run (it saves the state then, and nothing else does while they hold). */
-async function startWait() {
+async function startWait(first = false) {
   const saved = () => JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8')).updated_at;
   const before = saved();
-  const cmd = scriptInvocation(CREW_BIN, ['wait', '--repo', repo, '--state-dir', state]);
+  const cmd = scriptInvocation(CREW_BIN, ['wait', ...(first ? ['--first'] : []), '--repo', repo, '--state-dir', state]);
   if (!cmd.ok) throw new Error(cmd.error);
   const w = { ended: false, out: Promise.resolve('') };
   w.out = new Promise<string>((ok) => {
@@ -395,4 +469,36 @@ test('a worker the Captain stopped before the wait does not end it', async () =>
   expect(waiting.ended).toBe(false);
   letGo();
   expect(await waiting.out).toMatch(/one .*completed/);
+}, 60_000);
+
+test('wait --first reports a finished sibling once even if it beat the wait', async () => {
+  expect(start('slow', 2, 'HOLD').status).toBe(0);
+  try {
+    expect(start('fast', 2, 'DONE').status).toBe(0);
+    await until('fast:completed');
+    expect(crew(['wait', '--first']).stdout).toMatch(/fast .*completed/);
+    const next = await startWait(true);
+    await Bun.sleep(400);
+    expect(next.ended).toBe(false);
+    letGo();
+    expect(await next.out).toMatch(/slow .*completed/);
+  } finally { letGo(); }
+}, 60_000);
+
+test('first waits for a new completion after a normal wait; a slow sibling stays active', async () => {
+  expect(start('old', 2, 'DONE').status).toBe(0);
+  expect(crew(['wait']).stdout).toMatch(/old .*completed/);
+  expect(start('slow', 2, 'HOLD').status).toBe(0);
+  try {
+    await until('slow:running');
+    expect(start('fast', 2, 'HOLD FAST').status).toBe(0);
+    await until('fast:running');
+    const next = await startWait(true);
+    await Bun.sleep(400);
+    expect(next.ended).toBe(false);
+    fs.writeFileSync(path.join(path.dirname(home), 'fast-release'), '');
+    expect(await next.out).toMatch(/fast .*completed/);
+    expect(lanes()).toContain('slow:running');
+  } finally { letGo(); }
+  await until('slow:completed');
 }, 60_000);

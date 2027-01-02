@@ -21,7 +21,9 @@ import {
   startLane,
   stopLanes,
 } from '../lib/crew-local-runner';
-import { captainGuide, captainSelf, claimCaptain, dayLine, readDay, saveDailyLimit, waitForOwnAnswer, waitForWorkers } from '../lib/crew-local-day';
+import { captainGuide, captainSelf, claimCaptain, dayLine, readDay, saveDailyLimit, waitForOwnAnswer, waitForWorkers, workersGuide } from '../lib/crew-local-day';
+import { backlogCommand } from '../lib/backlog';
+import { runScriptSync } from '../../lib/script-invocation';
 import { mutateCrewState, readCrewState } from '../lib/crew-local-state';
 import { executePreparedLane } from '../lib/crew-local-supervise';
 import {
@@ -29,6 +31,7 @@ import {
   DEFAULT_CONCURRENCY,
   DEFAULT_SPEND_CAP_USD,
   DEFAULT_TIMEOUT_SECONDS,
+  isActiveStatus,
   parseCli,
   resolveCrewStateDir,
   validateHarness,
@@ -53,9 +56,16 @@ Usage:
   gstack-crew run --manifest <lanes.json> [--concurrency <n>] [--base <ref>]
                   [--repo <path>] [--state-dir <path>] [--json]
 
-  gstack-crew captain [--take-over]        what /captain follows without Capy, and where the crew stands
+  gstack-crew captain [--take-over] [--asked] [--workers]
+                                           what /captain follows without Capy, and where the crew stands;
+                                           --asked: the owner named it, so it starts with suggestions off too;
+                                           --workers: how to lead workers
   gstack-crew limit [--day <usd>]          what the owner allows this project's crew in a day (own clock)
-  gstack-crew wait                         return when every running worker is done, or one needs you
+  gstack-crew wait [--first]               return when every running worker is done (--first: when one is), or one needs you
+
+  gstack-crew backlog                      how to work off many tickets on one or more machines
+  gstack-crew backlog --board <board.json> [--take <id> | --done <id> --cost <usd> | --give-back <id> |
+                      --check <id> --merged <commit>] [--repo <path>] [--json]
 
   gstack-crew status [--lane <id>] [--repo <path>] [--state-dir <path>] [--json]
 
@@ -86,6 +96,12 @@ function readPromptArg(flags: Record<string, string>): string | undefined {
     return fs.readFileSync(path.resolve(flags['--prompt-file']), 'utf8');
   }
   return flags['--prompt'];
+}
+
+/** `gstack-config set proactive off`: no gstack skill starts unasked. */
+function suggestionsOff(): boolean {
+  const r = runScriptSync(path.resolve(import.meta.dir, '../../bin/gstack-config'), ['get', 'proactive'], { encoding: 'utf8', timeout: 10_000 });
+  return /^["']?(off|false|no|none|n|0|disabled|never)\b/i.test(String(r.stdout ?? '').trim());
 }
 
 function parseOptionalNumber(raw: string | undefined, name: string): number | undefined {
@@ -167,6 +183,11 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
     process.stdout.write(USAGE);
     return 0;
   }
+  if (command === 'backlog' && !flags['--board']) {
+    if (Object.keys(flags).length) throw new CrewValidationError('USAGE', 'backlog needs --board <board.json>');
+    process.stdout.write(fs.readFileSync(path.resolve(import.meta.dir, '../lib/backlog.md'), 'utf8'));
+    return 0;
+  }
 
   const repoRoot = resolveRepoRoot(flags['--repo'] ? path.resolve(flags['--repo']) : process.cwd());
   const stateDir = resolveCrewStateDir(repoRoot, process.env, flags['--state-dir']);
@@ -226,6 +247,14 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
 
     case 'captain':
     case 'limit': {
+      if (command === 'captain' && !bools.has('--asked') && suggestionsOff()) {
+        process.stdout.write("The owner has switched gstack's suggestions off. If they typed /captain or /crew or asked for a crew of agents, run this again with --asked. If not, leave this skill now, don't mention it, and do what they asked as you would without it.\n");
+        return 0;
+      }
+      if (bools.has('--workers')) {
+        process.stdout.write(`${workersGuide(captainSelf()?.harness === 'codex')}\n`);
+        return 0;
+      }
       const usd = parseOptionalNumber(flags['--day'], '--day');
       mutateCrewState(stateDir, repoRoot, detectBaseBranch(repoRoot), (s) => {
         claimCaptain(s, { takeOver: bools.has('--take-over') });
@@ -237,12 +266,22 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
         return 0;
       }
       const out = buildStatusViews(stateDir, repoRoot, detectBaseBranch(repoRoot));
-      process.stdout.write(`${captainGuide({ bin: import.meta.path, stateDir, self: captainSelf(), status: `${formatStatusTable(out.views, out.recovered)}\n${dayLine(readDay(stateDir, out.state))}` })}\n`);
+      process.stdout.write(`${captainGuide({ bin: import.meta.path, stateDir, self: captainSelf(), workers: out.views.length > 0, status: `${formatStatusTable(out.views, out.recovered)}\n${dayLine(readDay(stateDir, out.state))}` })}\n`);
       return 0;
     }
 
+    case 'backlog': {
+      const base = detectBaseBranch(repoRoot);
+      const out = backlogCommand({ board: path.resolve(flags['--board']!), repoRoot, base, lanes: () => buildStatusViews(stateDir, repoRoot, base).state.lanes, landed: (id) => mutateCrewState(stateDir, repoRoot, base, (s) => {
+        const lane = s.lanes[id];
+        if (lane && !isActiveStatus(lane.status)) Object.assign(lane, { status: 'landed', stop_reason: 'landed', stop_detail: 'its ticket is checked on the base branch', updated_at: new Date().toISOString() });
+      }) }, flags);
+      printOut(asJson, out.data, out.said);
+      return out.code;
+    }
+
     case 'wait':
-      await waitForWorkers({ repoRoot, stateDir, base: detectBaseBranch(repoRoot) });
+      await waitForWorkers({ repoRoot, stateDir, base: detectBaseBranch(repoRoot), first: bools.has('--first') });
     case 'status': {
       const base = detectBaseBranch(repoRoot);
       const out = buildStatusViews(stateDir, repoRoot, base, { laneId: flags['--lane'] });
