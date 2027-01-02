@@ -36,7 +36,7 @@ Turn a request, design doc or draft plan into one plan the owner can approve. No
 - **A bug fix:** run `~/.claude/skills/gstack/bin/gstack-autoplan next --kind fix`, then fix it, starting with a failing test.
 - **A person asked for more reviewers** (`--full`, `--ceo-only`, `--crossfire 1|2|3`): follow "When a person asks for more reviewers" in `~/.claude/skills/gstack/autoplan/DRIVER.md`. For one kind, use its skill, like `/plan-eng-review`.
 - **`SESSION_KIND: unattended`:** follow "The default run" in that file.
-- **Anything else:** the steps below. Ask nothing on the way; put each choice in the plan with your pick. Stop early only for a fact the owner alone has.
+- **Anything else:** the steps below. Ask nothing on the way; choices go in the plan. Stop early only for a fact the owner alone has.
 
 ## 1. Read
 
@@ -49,11 +49,11 @@ SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG); BRANCH=$(~/.claude/s
 
 ## 2. Think it through once
 
-One pass, by you, no subagent. {{RIGHT_THING}}
+One pass, by you, no subagent. {{RIGHT_THING:harm-wins}}
 
-Put any difference from the request first under `## Big decisions`: a change of direction is their choice: ask it, never take it. Recommend a restriction, or doing less than was asked, only with the concrete harm beside it (data loss, exposed secrets or private data, wider access, spend, an outside effect). Vague caution is not a harm.
+Any other change of direction is their choice: ask it, never take it. Recommend a restriction, or doing less than was asked, only with the concrete harm beside it (data loss, exposed secrets or private data, wider access, spend, an outside effect). Vague caution is not a harm.
 
-**Then plan the smallest version.** Do everything the request asks for, tests included. Subtract before you add; cut moving parts and speculative hardening, never a requirement, a safety check or a test. For every new moving part, what simpler thing did you reject, and why? For any LLM step, what would plain code get? Say what people see first, empty or loading; does each error say what broke and how to fix it? If the code already does what was asked and its tests pass, "change nothing" is a complete plan. If a check shows a real bug, plan the root fix and its test.
+**Then plan the smallest version.** Subtract before you add; cut moving parts and speculative hardening, never a safety check or a test. For every new moving part, what simpler thing did you reject, and why? For any LLM step, what would plain code get? Say what people see first, empty or loading; does each error say what broke and how to fix it? If the code already does what was asked and its tests pass, "change nothing" is a complete plan. If a check shows a real bug, plan the root fix and its test.
 
 Think years ahead: what outcome would matter 10x more to this person, and what would it take? Put the best one under `## Big decisions` as `Bigger outcome (recommended off): <what, what it takes>`, or say none is worth it. Optional extras and TODOS.md additions go in the plan as choices, recommended off.
 
@@ -70,7 +70,7 @@ Write it to `<ACTIVE_PLAN>`: the file plan mode gave you, else `docs/designs/<na
 ## Why it matters
 ## What caused this work
 ## Big decisions
-<numbered: each choice, your pick, why, and who it hits>
+<numbered: what a harm made you change, then each choice, your pick and why>
 
 ## Implementation plan
 <open with 3 to 5 plain sentences: the problem, the one idea, the parts added, what can be deleted. then files, steps, failures, tests>
@@ -81,6 +81,8 @@ Write it to `<ACTIVE_PLAN>`: the file plan mode gave you, else `docs/designs/<na
 ```
 
 Under "What can't be undone", judge what happens if the plan is wrong, not whether the code can be reverted.
+
+{{RIGHT_THING:read-back}}
 
 ## 4. One read by another model
 

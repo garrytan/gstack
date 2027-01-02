@@ -14,12 +14,12 @@ Before you design something that may already exist, look for it. Write a draft t
 
 ## The default run
 
-1. **Write the plan, once.** Research first (above). Then follow "The right thing to build" below, yourself, with no subagent. Think years ahead: what outcome would matter 10x more to this person, and what would it take? Put the best one under `## Big decisions` as `Bigger outcome (recommended off): <what, what it takes>`, or say none is worth it. Then plan the smallest version that does everything they asked for. What can fail, which tests prove it, and what will people or developers see? It carries `## ELI5` (5 to 10 plain sentences), `## Before → after`, `## Why it matters`, `## What caused this work`, `## Big decisions`, one `## Implementation plan`, one `## Review record`, and these four sections, which the approval step always shows:
+1. **Write the plan, once.** Research first (above). Then follow "The right thing to build" below, yourself, with no subagent. Think years ahead: what outcome would matter 10x more to this person, and what would it take? Put the best one under `## Big decisions` as `Bigger outcome (recommended off): <what, what it takes>`, or say none is worth it. Then plan the smallest version that does it. What can fail, which tests prove it, and what will people or developers see? It carries `## ELI5` (5 to 10 plain sentences), `## Before → after`, `## Why it matters`, `## What caused this work`, `## Big decisions`, one `## Implementation plan`, one `## Review record`, and these four sections, which the approval step always shows:
 
 ```markdown
 {{AUTOPLAN_DISCLOSURES}}
 ```
-   A plan that leaves one out is refused before anything is written (`PLAN_DISCLOSURES_MISSING`). Under "What can't be undone", judge what happens if the plan is wrong, not whether the code can be reverted.
+   A plan that leaves one out is refused before anything is written (`PLAN_DISCLOSURES_MISSING`). Under "What can't be undone", judge what happens if the plan is wrong, not whether the code can be reverted. {{RIGHT_THING:read-back}}
 2. **`gstack-autoplan next --out <dir> --plan <plan.md> --native-model <the model you are>`.** One top model from another family reads the whole plan, once. It prints `ATTEMPT: <id> phase=plan voice=outside prompt=<file> result=<file> model=<id>`: give that prompt to one subagent on that model, or on the newest top model you can start from a family other than yours. Await it in this turn, then `submit --out <dir> --phase plan --voice outside --result <file> --model <its model> --attempt <id>`. A host that can't start such a subagent uses `run` with the same flags in place of `next`: it reaches the model through its CLI or API key and submits for you. If neither can run, `submit … --unavailable "<why>"` and go on: the approval step says no other model read the plan, and why. Never wait for one, and never submit your own family as the reader. `REVIEW: none` means the owner's settings or this run's flags turned the read off. A bug fix needs no plan: `next --kind fix` ends `status=skipped run=-`, and the PR still carries the bug's proof.
 3. **Answer each `POINT:`, then relay the ask.** Fix what you agree with in the plan file and write one line per point under `## Review record`: `- F1: fixed: <what changed>` or `- F2: kept: <why>`. Run the printed `revise`: a serious point you keep becomes the owner's choice with both views, and no second read starts. Then send the printed `RELAY: gstack-owner-brief render --captain` output (or that command's, off Capy). It names the model that read the plan and what changed because of it. Never claim more than it says. On Capy, write each lettered choice out as an approval card first (`capy/skill/gstack/captain.md`, The approval card) and send the rest unchanged.
 4. {{AUTOPLAN_UNATTENDED_GATE}} `--by human` means the owner typed the tokens and needs no words file; without `--by` an unattended run refuses (`ANSWER_BY_REQUIRED`). Nothing is built before that answer.
@@ -30,7 +30,7 @@ Before you design something that may already exist, look for it. Write a draft t
 
 ## The right thing to build
 
-{{RIGHT_THING}} Where the plan differs from the words of the request, make it the first entry under `## Big decisions`, with the word-for-word version as the other option.
+{{RIGHT_THING:harm-wins}} Put what a harm made you change first under `## Big decisions`.
 
 ## When a person asks for more reviewers
 

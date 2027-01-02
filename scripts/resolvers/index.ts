@@ -55,7 +55,7 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   NATIVE_LABEL: (ctx) => outsideVoiceFor(ctx).nativeLabel,
   OUTSIDE_PROVIDER: (ctx) => outsideVoiceFor(ctx).id,
   HOST_ID: (ctx) => ctx.host,
-  RIGHT_THING: generateRightThing,
+  RIGHT_THING: (_ctx, args) => generateRightThing(args),
   SHIP_AND_LAND: generateShipAndLand,
   USER_TEXT_RULE: () => USER_TEXT_RULE,
   NEWEST_MODEL: (_ctx, args) => {
