@@ -16,7 +16,7 @@ const claude = defineHost({
     // allowed-tools/hooks; bin/gstack-brain-context-load reads gbrain: — which
     // is why gbrain and hooks are NOT stripped). Stripping them trims the
     // always-on frontmatter catalog every session loads.
-    stripFields: ['sensitive', 'manual_only', 'voice-triggers', 'interactive', 'codex_default_prompt'],
+    stripFields: ['sensitive', 'manual_only', 'voice-triggers', 'interactive', 'codex_default_prompt', 'codex_name'],
     descriptionLimit: null,
     conditionalFields: [
       { if: { manual_only: true }, add: { 'disable-model-invocation': true } },
