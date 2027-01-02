@@ -1852,9 +1852,9 @@ test list in its last step, where each file's reason sits beside it.
 `test/windows-native-workflows.test.ts` keeps that list Windows-safe and fast.
 
 Windows checks run by path. `windows-scoped-tests.yml` (Windows Scoped Tests)
-runs on every PR, and when the diff touches path, file-name or process code (the
-filter is described at the top of the workflow), one `windows-latest` job runs
-the PR's changed test files that are in the curated subset below, serially
+runs on every PR as one `windows-latest` job. When the diff touches path,
+file-name or process code (the filter is described at the top of the workflow),
+it runs the PR's changed test files that are in the curated subset below, serially
 (`GSTACK_FREE_JOBS=1`, `--wall-timeout 1500`, 55-minute job). Its
 `windows-scoped-tests` check passes when nothing is in scope, and a red run
 blocks its PR. `windows-setup-e2e.yml` runs on install paths, all its jobs at

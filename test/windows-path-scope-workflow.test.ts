@@ -9,8 +9,8 @@
  *      a pull request touches path, file-name or process code. Its filter must
  *      catch #3758 (/freeze's check-freeze.sh, a hook path) and #3829 (a test
  *      that spawned Bun with --config=/dev/null), and pass over a docs-only
- *      and a pure-logic change. Its aggregate passes when nothing is in scope,
- *      so a skipped run still reports success.
+ *      and a pure-logic change. Its one job ends early, and green, when
+ *      nothing is in scope.
  *
  * The filter and scope steps run here as the runner would run them: bash in a
  * two-commit git repository, with HEAD^1 as the pull request's base.
@@ -22,7 +22,6 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseWorkflow } from '../lib/pregate/workflows';
 import { collectFreeTestFiles, curateWindowsSafe, parseCliOptions, TREE_MUTATING } from '../scripts/test-free-shards';
-import { trustedRunner } from './helpers/trusted-runner';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -101,8 +100,8 @@ function runStep(script: string, cwd: string, env: Record<string, string> = {}, 
 }
 
 const step = (job: any, id: string) => job.steps.find((s: any) => s.id === id);
-const filterScript: string = step(scoped.jobs['windows-scope'], 'filter').run;
-const selectScript: string = step(scoped.jobs['windows-scope'], 'select').run;
+const filterScript: string = step(scoped.jobs['windows-scoped-tests'], 'filter').run;
+const selectScript: string = step(scoped.jobs['windows-scoped-tests'], 'select').run;
 
 // #3758 (v1.92.9.0, /freeze checks where an edit really lands): its changed files. Its Windows failure was in
 // test/hook-scripts.test.ts, from check-freeze.sh's path handling (run 41243040943).
@@ -136,11 +135,11 @@ describe('windows-smoke stays on every pull request', () => {
     expect(smoke.jobs['windows-smoke'].if).toBeUndefined();
   });
 
-  test('no Windows job that can skip is a required check, and the scoped aggregate always reports', () => {
+  test('no Windows job that can skip is a required check, and the scoped check always reports', () => {
     const required = JSON.parse(read('.gstack/ship-policy.json')).changelog_fragments.required_checks as string[];
     expect(required).toContain('windows-smoke');
-    for (const name of ['windows-scope', 'windows-setup-scope', 'windows-setup', 'held-install-journey', 'windows-scoped-shard', 'Windows Setup E2E']) expect(required).not.toContain(name);
-    expect(scoped.jobs['windows-scoped-tests'].if).toBe('always()');
+    for (const name of ['windows-scope', 'windows-setup-scope', 'windows-setup', 'held-install-journey', 'windows-scoped-tests', 'Windows Setup E2E']) expect(required).not.toContain(name);
+    expect([scoped.jobs['windows-scoped-tests'].if, scoped.jobs['windows-scoped-tests'].needs]).toEqual(["github.event_name == 'pull_request' || inputs.files != ''", undefined]);
   });
 });
 
@@ -165,7 +164,7 @@ describe('Windows Setup E2E runs by install path', () => {
 });
 
 describe('the path-scoped Windows shard on pull requests', () => {
-  test('every pull request runs the cheap scope job; a dispatch names its files; read-only and secretless outside the Trunk observer', () => {
+  test('every pull request runs the one job, which ends early when nothing is in scope; a dispatch names its files; read-only and secretless outside the Trunk observer', () => {
     expect(Object.keys(scoped.on).sort()).toEqual(['pull_request', 'workflow_dispatch']);
     expect(scoped.on.pull_request).toEqual({ branches: ['main'] });
     expect(scoped.on.workflow_dispatch.inputs.files).toMatchObject({ type: 'string', required: true });
@@ -173,15 +172,14 @@ describe('the path-scoped Windows shard on pull requests', () => {
     expect(scopedText.match(/secrets\s*(?:\.|\[)\s*['"]?[A-Za-z0-9_-]*|toJSON\(\s*secrets\b/gi)).toBeNull();
     expect(scopedText).not.toContain('pull_request_target');
     expect(scoped.concurrency.group).toBe('windows-scoped-tests-${{ github.event.pull_request.number || github.run_id }}');
-    const scope = scoped.jobs['windows-scope'];
-    expect(scope['runs-on']).toBe(trustedRunner());
-    expect(scope.steps[0].with).toEqual({ 'fetch-depth': 2, 'persist-credentials': false });
-    const shard = scoped.jobs['windows-scoped-shard'];
+    expect(Object.keys(scoped.jobs)).toEqual(['windows-scoped-tests']);
+    const shard = scoped.jobs['windows-scoped-tests'];
     expect(shard['runs-on']).toBe('windows-latest');
-    expect(shard.needs).toBe('windows-scope');
-    expect(shard.steps[0].with).toEqual({ 'persist-credentials': false });
+    expect(shard.steps[0].with).toEqual({ 'fetch-depth': 2, 'persist-credentials': false });
+    const after = shard.steps.slice(shard.steps.findIndex((s: any) => s.id === 'select') + 1);
+    for (const s of after) expect([s.name ?? s.uses, s.if?.replace('always() && (', '').replace(')', '')]).toEqual([s.name ?? s.uses, 'inputs.files || steps.select.outputs.files']);
     const run = shard.steps.find((s: any) => s.name === 'Run the scoped Windows-safe test files');
-    expect(run.env.FILES).toBe('${{ inputs.files || needs.windows-scope.outputs.files }}');
+    expect(run.env.FILES).toBe('${{ inputs.files || steps.select.outputs.files }}');
     expect(run.env.GSTACK_FREE_JOBS).toBe('1');
     expect(run.env.GSTACK_FREE_RETRY_FLAKY).toBe('1');
     const cmdLine = run.run.split('\n').find((line: string) => line.includes('scripts/test-free-shards.ts'));
@@ -195,12 +193,11 @@ describe('the path-scoped Windows shard on pull requests', () => {
     const exclusivePhases = safe.some(file => file in TREE_MUTATING) ? 1 : 0;
     expect(exclusivePhases).toBe(0);
     expect((2 + exclusivePhases) * parsed.wallTimeoutMs).toBeLessThanOrEqual((shard['timeout-minutes'] - 5) * 60_000);
-    expect(scoped.jobs['windows-scoped-tests'].needs).toEqual(['windows-scope', 'windows-scoped-shard']);
   });
 
   test('pregate reads the scoped shard as manual, so it adds no remote-clear obligation', () => {
     const lanes = parseWorkflow(SCOPED_FILE, scopedText, 'linux').filter(l => l.runsTests);
-    expect(lanes.map(l => [l.job, l.manual])).toEqual([['windows-scoped-shard', true]]);
+    expect(lanes.map(l => [l.job, l.manual])).toEqual([['windows-scoped-tests', true]]);
   });
 
   test("#3758's failing test file is in the curated Windows-safe subset", () => {
@@ -254,7 +251,7 @@ describe('the path-scoped Windows shard on pull requests', () => {
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test.skipIf(!CAN_SELECT)('negative controls: a docs-and-stamp change and a pure-logic change start no Windows job', () => {
+  test.skipIf(!CAN_SELECT)('negative controls: a docs-and-stamp change and a pure-logic change run no test file', () => {
     for (const [files, lines] of [
       [['CHANGELOG.md', 'VERSION', 'package.json', 'docs/support-tiers.md', 'changelog.d/x.md'], {}],
       [['lib/review-depth.ts', 'test/review-depth.test.ts'], { 'lib/review-depth.ts': 'export const LIMIT = 3;', 'test/review-depth.test.ts': '  expect(LIMIT).toBe(3);' }],
@@ -267,22 +264,11 @@ describe('the path-scoped Windows shard on pull requests', () => {
     }
   });
 
-  test.skipIf(!CAN_SELECT)('in scope but no changed Windows-safe test file: no files, so no Windows job', () => {
+  test.skipIf(!CAN_SELECT)('in scope but no changed Windows-safe test file: no files, so nothing runs', () => {
     const dir = prRepo(['bin/gstack-example', 'test/posix-only.test.ts']);
     try {
       const job = scopeJob(dir, CURATED);
       expect([job.windows, job.files]).toEqual(['true', undefined]);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-  });
-
-  test.skipIf(!Bun.which('bash'))('the aggregate passes when nothing is in scope and otherwise requires the Windows job', () => {
-    const aggregate = scoped.jobs['windows-scoped-tests'].steps[0];
-    expect(aggregate.env).toEqual({ SCOPE_RESULT: '${{ needs.windows-scope.result }}', SHARD_RESULT: '${{ needs.windows-scoped-shard.result }}', FILES: '${{ inputs.files || needs.windows-scope.outputs.files }}' });
-    const status = (env: Record<string, string>) => runStep(aggregate.run, ROOT, env).status;
-    expect(status({ SCOPE_RESULT: 'success', SHARD_RESULT: 'skipped', FILES: '' })).toBe(0);
-    expect(status({ SCOPE_RESULT: 'success', SHARD_RESULT: 'success', FILES: 'test/a.test.ts' })).toBe(0);
-    expect(status({ SCOPE_RESULT: 'success', SHARD_RESULT: 'failure', FILES: 'test/a.test.ts' })).not.toBe(0);
-    expect(status({ SCOPE_RESULT: 'success', SHARD_RESULT: 'cancelled', FILES: 'test/a.test.ts' })).not.toBe(0);
-    expect(status({ SCOPE_RESULT: 'failure', SHARD_RESULT: 'skipped', FILES: '' })).not.toBe(0);
   });
 });

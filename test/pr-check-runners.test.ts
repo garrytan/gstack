@@ -12,7 +12,6 @@ const MOVED: Record<string, string[]> = {
   'actionlint.yml': ['actionlint'],
   'plain-title.yml': ['plain-title'],
   'evals.yml': ['route', 'screen-summary'],
-  'windows-scoped-tests.yml': ['windows-scope', 'windows-scoped-tests'],
   'codex-hooks.yml': ['real-codex'],
   'dependency-review.yml': ['dependency-review'],
 };
