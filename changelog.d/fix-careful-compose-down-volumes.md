@@ -1,0 +1,1 @@
+`/careful` now asks before `docker compose down -v`, which deletes the project's named volumes, usually its local database. It already asked before `docker volume rm`. Plain `docker compose down` still runs without a question. Contributed by @notsoravii.
