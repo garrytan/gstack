@@ -21,7 +21,7 @@ import type { Touched } from './strace-reads';
 export const FREE_READS_REF = 'refs/gstack/free-reads';
 export const FREE_READS_FILE = 'free-reads.json.gz';
 /** Shorter files cost less to run than to trace: they always run. */
-export const TRACED_MS = 2_000;
+export const TRACED_MS = 500;
 
 /** path -> "<mode> <blob>" */
 export type FileList = Record<string, string>;

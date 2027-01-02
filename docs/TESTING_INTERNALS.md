@@ -1707,15 +1707,15 @@ out only when it passed on an earlier commit of `main` and nothing it read there
 is different in the pull request.
 
 - **What a test read** is recorded, not guessed. After each push to `main`,
-  `.github/workflows/free-reads.yml` runs the test files over 2 seconds that this
-  push could have changed once more under `strace`
+  `.github/workflows/free-reads.yml` runs the test files over half a second that
+  this push could have changed once more under `strace`
   (`scripts/free-reads.ts`, `scripts/lib/strace-reads.ts`). The record holds every
   path of the checkout a test or any of its child processes named, found or not,
   every folder it listed, and the sources of each generated file it read. Each
   record is a ref, `refs/gstack/free-reads/<unix seconds>-<commit>`, kept 7 days.
 - **What runs anyway** (`scripts/lib/free-reads.ts`): a file without a record, one
-  that reads git's history, one that failed while traced, and every file under 2
-  seconds. The whole suite runs when a package, the preloaded test setup or the
+  that reads git's history, one that failed while traced, and every file under half
+  a second. The whole suite runs when a package, the preloaded test setup or the
   way tests are run changed, on `main`, on a `release/` branch, for a fork and on
   a manual start.
 - **The same on every machine:** each one takes the newest record that was a minute
