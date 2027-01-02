@@ -26,6 +26,7 @@ import { claimProfile, profileOwner, ensureProjectProfile, runProfilesCommand } 
 import { DEFAULT_PAIR_SCOPES } from './token-registry';
 import { isIdempotentRetry } from './commands';
 import { chooseSession, extractSession, systemProcLookup } from './session-name';
+import { parseStrictPositiveTabId } from './run-code-constants';
 import { dispatchRunCodeRequest, exitCodeForRunCodeError, preflightRunCodeCli, validateRunCodeBrowseTab, writeStreamFlushed } from './run-code-cli';
 
 const config = resolveConfig();
@@ -1198,21 +1199,24 @@ async function ensureServer(flags?: GlobalFlags): Promise<ServerState> {
  * Used by make-pdf's tab-scoped flow: every browse command (newtab, load-html, js,
  * pdf, closetab) can take `--tab-id <N>` to target a specific tab. Without this,
  * parallel `$P generate` calls would race on the active tab.
+ * `invalid` holds a value that is no tab number ('' when it is missing): the
+ * command must not run then, because it would land on whichever tab is active.
  */
-export function extractTabId(args: string[]): { tabId: number | undefined; args: string[] } {
+export function extractTabId(args: string[]): { tabId: number | undefined; args: string[]; invalid?: string } {
   const stripped: string[] = [];
   let tabId: number | undefined;
+  let invalid: string | undefined;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--tab-id') {
-      const next = args[++i];
-      if (next === undefined) continue;
-      const parsed = parseInt(next, 10);
-      if (!isNaN(parsed)) tabId = parsed;
+      const next = args[++i] ?? '';
+      const parsed = parseStrictPositiveTabId(next);
+      if (parsed === null) invalid = next;
+      else tabId = parsed;
     } else {
       stripped.push(args[i]);
     }
   }
-  return { tabId, args: stripped };
+  return { tabId, args: stripped, ...(invalid === undefined ? {} : { invalid }) };
 }
 
 /** Did this fetch fail because its AbortSignal fired? Bun rejects an
@@ -1295,8 +1299,16 @@ export async function sendCommand(state: ServerState, command: string, args: str
   const extracted = extractTabId(args);
   const sessionFlag = extractSession(extracted.args);
   const envTab = process.env.BROWSE_TAB;
-  const tabId = extracted.tabId ?? (envTab ? parseInt(envTab, 10) : undefined);
-  const hasTab = tabId !== undefined && !isNaN(tabId);
+  const envTabId = envTab ? parseStrictPositiveTabId(envTab) : undefined;
+  const wrong = extracted.invalid !== undefined ? `--tab-id ${JSON.stringify(extracted.invalid)}`
+    : extracted.tabId === undefined && envTabId === null ? `BROWSE_TAB=${JSON.stringify(envTab)}` : null;
+  // run-code says it in its own error format; the others run on no tab.
+  if (wrong && !['run-code', 'tabs', 'status', 'stop', 'restart'].includes(command)) {
+    console.error(`[browse] ${wrong} is not a tab number, so '${command}' did not run. 'browse tabs' lists the numbers.`);
+    process.exit(2);
+  }
+  const tabId = extracted.tabId ?? envTabId ?? undefined;
+  const hasTab = tabId !== undefined;
   const { session, auto } = chooseSession({ hasTab, flag: sessionFlag.session, env: process.env, parentPid: process.ppid, lookup: systemProcLookup() });
   const body = JSON.stringify({ command, args: sessionFlag.args, ...(hasTab ? { tabId } : {}), ...(session ? { session, ...(auto ? { sessionAuto: true } : {}) } : {}) });
 

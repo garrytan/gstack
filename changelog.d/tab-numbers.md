@@ -1,0 +1,1 @@
+`browse` no longer guesses when a tab number is wrong. `tab 3x` used to pick tab 3, and `closetab` or `--tab-id` with something that is no number used the tab you were on, so it could close the wrong one. Now nothing happens, and the message says what to pass.

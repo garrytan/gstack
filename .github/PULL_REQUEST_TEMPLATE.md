@@ -30,6 +30,11 @@ changed. -->
 
 ## Scope
 
+<!-- If several callers need the same rule, put it in one function and name them.
+For a bug fix, show the same test failing before, for the reported reason, and
+passing after. A test checks what comes out, never that a word is in the source.
+Share slow setup between cases, and reset what they change. -->
+
 - **Changed:**
 - **Verified live by:**
 - **Did NOT test:**
