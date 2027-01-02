@@ -240,6 +240,8 @@ describe('free-tests workflow wiring', () => {
       expect(steps[offline].if, name).toBe("steps.apt_cache.outputs.cache-hit == 'true'");
       expect(steps[offline].run.trim().split('\n'), name).toEqual([
         'GSTACK_APT_LOCK_FILES=/var/lib/dpkg/lock-frontend:/var/lib/dpkg/lock bash scripts/ci-apt-lock.sh wait',
+        'sudo cp -a /var/lib/dpkg /dev/shm/dpkg',
+        'sudo mount --bind /dev/shm/dpkg /var/lib/dpkg',
         'sudo dpkg -i --auto-deconfigure --force-unsafe-io "$HOME"/.cache/gstack-apt-debs/*.deb',
       ]);
       expect(steps[xvfb].env, name).toEqual({ SYSTEM_PACKAGES: '${{ steps.apt_offline.outcome }}' });

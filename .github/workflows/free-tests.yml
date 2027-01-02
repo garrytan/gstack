@@ -532,6 +532,10 @@ jobs:
       # libasound2-data 0.5 came before libasound2t64 and was refused because it
       # breaks the installed libasound2t64 0.3. --auto-deconfigure lets dpkg set
       # libasound2t64 aside until its own upgrade in the same call lands.
+      # dpkg syncs its package list to the disk again and again. On a machine
+      # from AWS each sync also waits for the browser and the npm packages being
+      # unpacked at the same time: 21 to 26 seconds here instead of 5. The list
+      # moves to memory first; the machine is gone after the job.
       - name: Install the cached system packages without the network
         id: apt_offline
         background: true
@@ -539,6 +543,8 @@ jobs:
         continue-on-error: true
         run: |
           GSTACK_APT_LOCK_FILES=/var/lib/dpkg/lock-frontend:/var/lib/dpkg/lock bash scripts/ci-apt-lock.sh wait
+          sudo cp -a /var/lib/dpkg /dev/shm/dpkg
+          sudo mount --bind /dev/shm/dpkg /var/lib/dpkg
           sudo dpkg -i --auto-deconfigure --force-unsafe-io "$HOME"/.cache/gstack-apt-debs/*.deb
 
       - name: Work out the plan, the same one on every machine
