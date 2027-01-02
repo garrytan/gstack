@@ -51,7 +51,7 @@ test('a step only a test account reached is a drop-off, not a tracking gap', () 
 test('no names when it goes to someone else', () => { const r = report([e('sam', S[0], 0), e('b', S[0], 0), e('b', S[1], 1)], C, { ...at(20), names: false }); assert.doesNotMatch(r, /sam/); assert.match(r, /stopped before this: 1 person/); });
 test('one session in order', () => assert.match(session([e('a', 'two', 2), e('a', 'one', 1), e('b', 'x', 1)], 'a'), /one[^]*two/));
 test('errors rank by people, not by how often', () => { const r = errors([1, 2, 3].map(i => e('a', 'error', i)).concat(e('a', 'dead_tap', 1), e('b', 'dead_tap', 1))); assert.deepEqual([r[0].people, r[1].times], [2, 3]); });
-test('sample size, and how little one of one proves', () => { assert.equal(sample(0.5, 0.1), 385); assert.equal(sample(0.4, 0.1), 385); assert.equal(sample(0.05, 0.1), 138); assert.ok(range(1, 1)![0] < 0.25); });
+test('sample size, and how little one of one proves', () => { assert.equal(sample(0.5, 0.1), 385); assert.equal(sample(0.4, 0.1), 385); assert.equal(sample(0.05, 0.1), 138); assert.equal(sample(0.05, 0.95), 20); assert.ok(range(1, 1)![0] < 0.25); });
 test('side steps stay with the group that did them', () => {
   const r = report([e('a', S[1], 0, { client: 'web' }), e('a', 'first_task', 1, { client: 'web' }), e('b', S[1], 0, { client: 'ios' })], { ...C, side: ['first_task'] }, { ...at(20), by: 'client' as const });
   assert.match(r, /FUNNEL client web[^]*?first_task: 1 so far[^]*FUNNEL client ios[^]*?first_task: 0 so far/);
@@ -65,9 +65,9 @@ test('event text cannot pass for a line of the report', () => {
   expect(session([e('a', 'x\ny', 0)], 'a').split('\n')).toHaveLength(1);
 });
 test('the command: help, results and mistakes', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gstack-funnel-')), E = join(dir, 'e.json'), P = join(dir, 's.json'), bad = join(dir, 'bad.json');
+  const dir = mkdtempSync(join(tmpdir(), 'gstack-funnel-')), E = join(dir, 'e.json'), P = join(dir, 's.json'), bad = join(dir, 'bad.json'), day = join(dir, 'day.json');
   try {
-    writeFileSync(E, JSON.stringify({ events: [e('a', S[0], 0), e('a', S[1], 1)] })); writeFileSync(P, JSON.stringify(C)); writeFileSync(bad, '{"steps":"one"}');
+    writeFileSync(E, JSON.stringify({ events: [e('a', S[0], 0), e('a', S[1], 1)] })); writeFileSync(P, JSON.stringify(C)); writeFileSync(bad, '{"steps":"one"}'); writeFileSync(day, '{"steps":["one"],"returnDays":1}');
     const run = (...a: string[]) => { const o: string[] = [], x: string[] = []; return { code: funnelMain(a, s => o.push(s), s => x.push(s)), out: o.join(), err: x.join() }; };
     expect(run('--help')).toMatchObject({ code: 0, err: '' });
     expect(run('report', '--events', E, '--steps', P).out).toContain('account_created: 1 so far');
@@ -75,14 +75,14 @@ test('the command: help, results and mistakes', () => {
     for (const [args, says] of [
       [['report', '--events', E, '--steps', P, '--from', 'nope'], '--from needs a date'], [['report', '--events', E, '--steps', bad], 'needs "steps"'], [['report', '--events', join(dir, 'none'), '--steps', P], 'Could not read'],
       [['report', '--events', E, '--steps', P, '--start', 'nope'], '--start must be one of'], [['report', '--events', E, '--steps', P, '--no-name'], 'Unknown option'], [['report', '--events', E], 'needs --steps'],
-      [['sample', '--base', '40', '--change', '10'], 'between 0 and 1'], [['sample', '--base', '0.95', '--change', '0.1'], 'more than 1'], [['funnel'], 'Unknown command'], [[], 'Name a command'],
+      [['sample', '--base', '40', '--change', '10'], 'between 0 and 1'], [['report', '--events', E, '--steps', day], '2 or more'], [['sample', '--base', '0.95', '--change', '0.1'], 'more than 1'], [['funnel'], 'Unknown command'], [[], 'Name a command'],
     ] as [string[], string][]) { const r = run(...args); expect([r.code, r.out]).toEqual([2, '']); expect(r.err).toContain(says); }
-    expect(spawnSync(join(import.meta.dir, '..', 'bin', 'gstack-funnel'), ['sample', '--base', '0.5', '--change', '0.1'], { encoding: 'utf8' }).stdout).toBe('385 people in each version\n');
+    expect(spawnSync(join(import.meta.dir, '..', 'bin', 'gstack-funnel'), ['sample', '--base', '0.5', '--change', '0.1'], { encoding: 'utf8', timeout: 20_000 }).stdout).toBe('385 people in each version\n');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('time: Unix in any unit and ISO in any zone are one moment, and no zone means UTC', () => {
-  const t = Date.UTC(2027, 0, 5, 10), same = [t, t / 1e3, t * 1e3, String(t), String(t / 1e3), '2027-01-05T10:00:00Z', '2027-01-05T02:00:00-08:00', '2027-01-05T10:00:00', '2027-01-05 10:00', '2027-01-05 10:00:00.000+00'];
+  const t = Date.UTC(2027, 0, 5, 10), same = [t, t / 1e3, t * 1e3, String(t), String(t / 1e3), '2027-01-05T10:00:00Z', '2027-01-05T02:00:00-08:00', '2027-01-05T10:00:00', '2027-01-05 10:00', '2027-01-05 10:00:00.000+00', '2027-01-05T10:00:00+00', '2027-01-05t10:00:00', '2027-01-05 10:00:00 UTC', '2027-01-05T15:30:00+0530'];
   assert.deepEqual(clean(same.map((at, i) => ({ at, person: 'p' + i, name: 'x' }))).events.map(x => x.at), same.map(() => t));
   assert.equal(clean(['', '5', 'soon', '01/05/2027', 0, -1, null, true].map(at => ({ at, person: 'a', name: 'x' } as RawEvent))).dropped.broken, 8);
 });
@@ -102,6 +102,12 @@ test('nothing is called zero that was never asked for or never recorded', () => 
   const l = [e('a', S[2], 0)]; assert.doesNotMatch(report(l, C, at(1)), /GOT SOMETHING/);
   assert.match(report(l, { ...C, value: ['x'], features: [{ name: 'Board', seen: S[2], used: 'y' }] }, at(1)), /GOT SOMETHING[^\n]*NEVER RECORDED[^]*Board: use never recorded \/ 1/);
 });
+test('a split that starts after the invitation measures the same people everywhere', () => {
+  const l = [e('t', S[0], 0, { test: true }), e('a', S[1], 0, { client: 'ios' }), e('a', S[2], 2, { client: 'ios' }), e('b', S[2], 0, { client: 'web' })], r = report(l, C, { ...at(20), by: 'client' as const });
+  assert.match(r, /FUNNEL client ios[^]*account_created: 1 so far/); assert.match(r, /1 person did a later step but never account_created/); assert.match(r, /CAME BACK[^\n]*: 1 of 1/); assert.match(r, /SMALL GROUP \(1\): read/);
+});
+test('a feature only a test account saw was seen by nobody', () => assert.match(report([e('t', 'board_seen', 0, { test: true }), e('a', S[0], 0)], { ...C, features: [{ name: 'Board', seen: 'board_seen', used: 'board_seen' }] }, at(2)), /Board: 0 \/ 0/));
+test('side steps count only people in the funnel above them', () => assert.match(report([e('a', S[0], 0), e('b', S[2], 0), e('a', 'help', 1), e('b', 'help', 1)], { ...C, side: ['help'] }, at(20)), /on the side, help: 1 so far/));
 test('an old export says how to count it', () => { const l = [e('a', S[0], 0)]; assert.match(report(l, C), /pass --now/); assert.doesNotMatch(report(l, C, at(9)), /pass --now/); });
 test('a long list of people is cut, with the full count', () => assert.match(report([...Array(50).keys()].map(i => e('p' + i, S[0], 0)).concat(e('z', S[0], 0), e('z', S[1], 0)), C, at(20)), /and 30 more \(50 people\)/));
 

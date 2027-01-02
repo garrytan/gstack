@@ -76,11 +76,11 @@ No false urgency, hidden exits or pre-ticked boxes, even when they would lift a 
 | Real people in the funnel | Do | Don't |
 |---|---|---|
 | Under 20 | Read every session, fix every error and dead tap, ask people | Quote a percentage as evidence |
-| 20 up to the sample size | The same, and compare people who joined before and after a change | Claim the change caused it |
-| The sample size or more | An A/B test | Stop early because it looks good |
+| 20 up to twice the sample size | The same, and compare people who joined before and after a change | Claim the change caused it |
+| Twice the sample size or more, at the step you change | An A/B test | Stop early because it looks good |
 
-`gstack-funnel sample --base 0.4 --change 0.1` gives 385 people in each version, enough to notice 40% becoming 50% four times in
-five. If that takes more than about a month, skip the test: ship the better-reasoned version and watch.
+`gstack-funnel sample --base 0.4 --change 0.1` gives 385 people in each version, so 770 who reach that step: enough to notice 40%
+becoming 50% four times in five. If that takes more than about a month, skip the test: ship the better-reasoned version and watch.
 
 ## 1. Check the data
 
@@ -103,7 +103,9 @@ No events yet? Name the five or so steps worth recording, propose the smallest w
 
 `gstack-funnel report --events E.json --steps S.json --now <when the export was made>`, then in this order:
 1. **Errors and dead taps**, most people affected first. These are bugs.
-2. **The step that loses the most people**, not the lowest percentage. Someone still inside the window hasn't left.
+2. **The step where a fix brings the most people to the end.** That is the people a realistic fix would keep, times the share
+   that gets from there to the end. The first step nearly always loses the most people, and many of them only looked.
+   Someone still inside the window hasn't left.
 3. **Slow steps.** A long median time often means confusion.
 4. **Unused features.** Check whether people ever saw them: unseen and unwanted need different fixes.
 

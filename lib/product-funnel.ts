@@ -32,7 +32,8 @@ const time = (v: unknown): number => {
   if (typeof t === 'number') return !(t > 0) ? NaN : t < 1e11 ? t * 1e3 : t < 1e14 ? t : t < 1e17 ? t / 1e3 : t / 1e6;
   if (typeof t !== 'string') return NaN;
   if (/^\d{10,}(\.\d+)?$/.test(t)) return time(Number(t));
-  return /^\d{4}-\d\d-\d\d/.test(t) ? Date.parse(/^.{10}[T ]\d\d:\d\d(:\d\d(\.\d+)?)?$/.test(t) ? t.replace(' ', 'T') + 'Z' : t) : NaN;
+  const m = /^(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?) ?(Z|UTC|[+-]\d\d(?::?\d\d)?)?)?$/i.exec(t);
+  return m ? Date.parse(m[2] ? m[1] + 'T' + m[2] + (/^[+-]/.test(m[3] ?? '') ? m[3].slice(0, 3) + ':' + (m[3].slice(3).replace(':', '') || '00') : 'Z') : m[1]) : NaN;
 };
 const word = (v: unknown) => typeof v === 'string' || typeof v === 'number' ? String(v) : '';
 const isTest = (v: unknown) => /^(true|1)$/i.test(word(v) || String(v === true));
@@ -113,9 +114,9 @@ export function returned(events: FunnelEvent[], { days = 7, now = Date.now(), st
 }
 
 // features: [{ name, seen: event name, used: event name }]. Someone who used it must have seen it.
-export const features = (events: FunnelEvent[], list: Feature[]) => list.map(f => {
+export const features = (events: FunnelEvent[], list: Feature[], known = new Set(events.map(e => e.name))) => list.map(f => {
   const has = (n: string) => events.filter(e => e.name === n), used = has(f.used);
-  return { name: f.name, used: people(used), seen: events.some(e => e.name === f.seen) ? people([...has(f.seen), ...used]) : null };
+  return { name: f.name, used: people(used), seen: known.has(f.seen) ? people([...has(f.seen), ...used]) : null };
 });
 
 // Of the people who used the app in the last 7 days, how many got something out of it.
@@ -124,8 +125,8 @@ export function week(events: FunnelEvent[], value: string[], now = Date.now(), n
   return { of: people(l), got: people(l.filter(e => value.includes(e.name))) };
 }
 
-// People needed in EACH version to notice base becoming base + change: 80% power, 5% significance, two-sided.
-export const sample = (base: number, change: number) => { const to = base + change; return Math.ceil((1.96 + 0.8416) ** 2 * (base * (1 - base) + to * (1 - to)) / (change * change) - 1e-9); };
+// People needed in EACH version to notice base becoming base + change: 80% power, 5% significance, two-sided. Never under 20: the sum is wrong for groups that small.
+export const sample = (base: number, change: number) => { const to = base + change; return Math.max(20, Math.ceil((1.96 + 0.8416) ** 2 * (base * (1 - base) + to * (1 - to)) / (change * change) - 1e-9)); };
 
 const iso = (t: number) => new Date(t).toISOString().slice(0, 16) + 'Z';
 const pct = (x: number) => Math.round(x * 100) + '%';
@@ -150,19 +151,19 @@ export function report(raw: readonly (RawEvent | null)[], cfg: Steps, o: Options
     if (!f.people.length && inG) continue;
     out.push('', 'FUNNEL' + (g === null ? '' : ' ' + o.by + ' ' + plain(g)) + ' (people, within ' + (cfg.windowDays ?? 14) + ' days of ' + (head ?? own[0]) + ')' + (g !== null && f.people.length < 20 ? ' SMALL GROUP (' + f.people.length + '): the percentages prove nothing.' : ''));
     for (const x of f.rows) out.push('- ' + x.step + ': ' + (x.unrecorded ? 'NEVER RECORDED. Check the tracking; this is not a drop-off.' : x.soFar + ' so far' + (x.after ? ', counted from ' + x.after : '') + (x.due ? '; of those whose time is up, ' + x.done + ' of ' + x.due + ' = ' + pct(x.rate!) + ' (likely ' + pct(x.range![0]) + ' to ' + pct(x.range![1]) + ')' : '') + (x.medianHours == null ? '' : '; median ' + x.medianHours.toFixed(1) + ' h') + (x.skipped?.length ? '; got further without this step (skipped it, or it was not recorded): ' + who(x.skipped) : '') + (x.early?.length ? '; did it only before the step above (check the order of the steps and the clocks): ' + who(x.early) : '') + (x.stopped?.length ? '; stopped before this: ' + who(x.stopped) : '') + (x.open?.length ? '; still has time: ' + who(x.open) : '')));
-    // Side steps belong to the same people as the funnel above them when it is split or limited by date.
-    const who2 = inG || o.from !== undefined || o.to !== undefined ? new Set(f.people.map(p => p.person)) : null;
-    for (const s of cfg.side ?? []) out.push('- on the side, ' + s + ': ' + (fo.known.has(s) ? people(events.filter(e => e.name === s && (!who2 || who2.has(e.person)))) + ' so far' : 'never recorded'));
+    // Side steps belong to the same people as the funnel above them.
+    const who2 = new Set(f.people.map(p => p.person));
+    for (const s of cfg.side ?? []) out.push('- on the side, ' + s + ': ' + (fo.known.has(s) ? people(events.filter(e => e.name === s && who2.has(e.person))) + ' so far' : 'never recorded'));
   }
-  const began = new Set(events.filter(e => e.name === live[0]).map(e => e.person)), lost = new Set(events.filter(e => live.includes(e.name) && !began.has(e.person)).map(e => e.person));
-  if (lost.size) out.push('', 'NOT IN THE FUNNEL: ' + lost.size + (lost.size === 1 ? ' person' : ' people') + ' did a later step but never ' + live[0] + '. They may have begun before it was recorded, or one person has two ids (before and after signing in, or one per device).');
-  const r = returned(events, { days: cfg.returnDays, now, start: cfg.returnFrom, notUse, only: new Set(all.people.map(p => p.person)) }), w = week(events, cfg.value ?? [], now, notUse), tracked = (l: string[]) => l.some(n => fo.known.has(n));
-  out.push('', 'CAME BACK 1 to ' + (cfg.returnDays ?? 7) + ' days after first using it: ' + r.back + ' of ' + r.of + ' whose time is up');
+  const rest = live.slice(live.indexOf(head)), began = new Set(events.filter(e => e.name === head).map(e => e.person)), lost = new Set(events.filter(e => rest.includes(e.name) && !began.has(e.person)).map(e => e.person));
+  if (lost.size) out.push('', 'NOT IN THE FUNNEL: ' + lost.size + (lost.size === 1 ? ' person' : ' people') + ' did a later step but never ' + head + '. They may have begun before it was recorded, or one person has two ids (before and after signing in, or one per device).');
+  const r = returned(events, { days: cfg.returnDays, now, start: cfg.returnFrom, notUse, only: new Set(base.people.map(p => p.person)) }), w = week(events, cfg.value ?? [], now, notUse), tracked = (l: string[]) => l.some(n => fo.known.has(n));
+  out.push('', 'CAME BACK 1 to ' + (cfg.returnDays ?? 7) + ' days after ' + (cfg.returnFrom ? 'their first ' + cfg.returnFrom : 'first using it') + ': ' + r.back + ' of ' + r.of + ' whose time is up');
   if (cfg.value?.length) out.push('GOT SOMETHING OUT OF IT, last 7 days: ' + (tracked(cfg.value) ? w.got + ' of ' + w.of + ' people who used it' : 'NEVER RECORDED. Check the tracking.'));
-  if (cfg.features?.length) out.push('', 'FEATURES, all dates (used / saw it)', ...features(events, cfg.features).map((f, i) => '- ' + f.name + ': ' + (tracked([cfg.features![i].used]) ? f.used : 'use never recorded') + ' / ' + (f.seen ?? 'not recorded')));
+  if (cfg.features?.length) out.push('', 'FEATURES, all dates (used / saw it)', ...features(events, cfg.features, fo.known).map((f, i) => '- ' + f.name + ': ' + (tracked([cfg.features![i].used]) ? f.used : 'use never recorded') + ' / ' + (f.seen ?? 'not recorded')));
   const list = (title: string, l: ReturnType<typeof errors>) => out.push('', title, ...(l.length ? l.slice(0, 20).map(e => '- ' + e.key + ': ' + e.people + (e.people === 1 ? ' person, ' : ' people, ') + e.times + (e.times === 1 ? ' time' : ' times')) : ['- none recorded']));
   list('ERRORS AND DEAD TAPS, all dates (kind / screen / button / version / client)', errors(events)); if (internal.length) list('THE SAME, from internal accounts', errors(internal));
-  if (all.people.length < 20) out.push('', 'SMALL GROUP (' + all.people.length + '): read each session. The percentages prove nothing.');
+  if (base.people.length < 20) out.push('', 'SMALL GROUP (' + base.people.length + '): read each session. The percentages prove nothing.');
   return out.join('\n');
 }
 
@@ -215,6 +216,7 @@ function loadSteps(file: string): Steps {
   if (new Set(j.steps).size < j.steps.length) throw new UsageError(file + ': each of "steps" must be a different event');
   for (const k of ['madeByOthers', 'notUse', 'side', 'value', 'exclude'] as const) if (j[k] !== undefined && !words(j[k])) throw new UsageError(file + ': "' + k + '" must be a list of names');
   for (const k of ['windowDays', 'returnDays'] as const) if (j[k] !== undefined && !(typeof j[k] === 'number' && j[k]! > 0)) throw new UsageError(file + ': "' + k + '" must be a number of days above 0');
+  if (j.returnDays !== undefined && j.returnDays < 2) throw new UsageError(file + ': "returnDays" must be 2 or more: a return counts from 24 hours after the first use');
   if (j.features !== undefined && !(Array.isArray(j.features) && j.features.every(f => f && words([f.name, f.seen, f.used])))) throw new UsageError(file + ': each of "features" needs name, seen and used');
   return j;
 }
