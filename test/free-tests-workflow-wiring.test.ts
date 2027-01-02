@@ -86,7 +86,7 @@ describe('free-tests workflow wiring', () => {
     expect(suite.needs).toEqual(['free-plan', 'reuse', 'docs-scope']);
     expect(suite.strategy.matrix).toBe('${{ fromJSON(needs.free-plan.outputs.matrix) }}');
     expect(suite.strategy['fail-fast']).toBe(false);
-    expect(suite.strategy['max-parallel']).toBe(20);
+    expect(suite.strategy['max-parallel']).toBe(40);
     expect(suite.steps.find((step: any) => step.name === 'Run free suite').run).toContain('--ci-run');
     expect(suite.steps.find((step: any) => step.name === 'Upload strict shard result').if).toBe('always()');
     expect(aggregate.if).toBe('always()');
@@ -572,11 +572,12 @@ describe('free-tests workflow wiring', () => {
     expect(checkoutIdx).toBeGreaterThan(runnerIdx);
     expect(planIdx).toBeGreaterThan(checkoutIdx);
     expect(workflow.env.FREE_SUITE_RUNNER).toBe('ubicloud-standard-8');
-    expect(workflow.env.FREE_SUITE_JOBS).toBe('4');
+    expect(workflow.env.FREE_SUITE_JOBS).toBe('8');
     expect(workflow.on.workflow_dispatch.inputs.free_runner).toMatchObject({ type: 'string', default: '' });
     const lightweightJobs = ['reuse', 'docs-scope', 'docs-lane', 'free-plan', 'typecheck', 'quick-bun-default', 'free-test-shadow', 'free-tests'];
     expect(Object.keys(workflow.jobs).sort()).toEqual([...lightweightJobs, 'free-suite', 'macos-named-regressions'].sort());
-    for (const id of lightweightJobs) {
+    expect(workflow.jobs['quick-bun-default']['runs-on']).toBe(trustedRunner('ubicloud-standard-8'));
+    for (const id of lightweightJobs.filter(id => id !== 'quick-bun-default')) {
       expect([trustedRunner(), trustedRunner('ubicloud-standard-4')], id).toContain(workflow.jobs[id]['runs-on']);
     }
     expect(workflow.jobs['macos-named-regressions']['runs-on']).toBe('macos-latest');
@@ -697,6 +698,7 @@ describe('free-tests workflow wiring', () => {
         expect(res.outputs.runner, JSON.stringify(untrusted)).toBe('ubuntu-24.04');
         expect(res.summary, JSON.stringify(untrusted)).toContain('forced to ubuntu-24.04');
         expect(res.summary, JSON.stringify(untrusted)).not.toContain('Runner-sizing experiment');
+        expect(res.args, JSON.stringify(untrusted)).toContain('--shards 20 --shard-jobs 4 ');
       }
 
       // Fork PR malicious bun script attempting direct GITHUB_OUTPUT write AND multiline heredoc injection cannot hijack runner.

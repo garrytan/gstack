@@ -1,0 +1,89 @@
+name: CI caches
+
+# A cache saved by a pull request can be read by that pull request alone; one
+# saved on main can be read by all of them. Free Tests on main mostly reuses the
+# merged pull request's run and then runs no job that saves, so after a new
+# runner image or a Playwright bump every pull request downloaded the browser and
+# the system packages again. This small job keeps the three caches of Free Tests
+# on main: it looks each one up and downloads only what is missing. The keys are
+# free-tests.yml's own (test/ci-caches-workflow.test.ts compares them).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-caches
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - id: bun_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.bun/install/cache
+          key: linux-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            linux-bun-
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Read the Playwright version for the browser cache key
+        id: playwright
+        run: echo "version=$(node -p 'require("playwright-core/package.json").version')" >> "$GITHUB_OUTPUT"
+      - name: Fingerprint the runner's installed system packages
+        id: apt_base
+        env:
+          PLAYWRIGHT_VERSION: ${{ steps.playwright.outputs.version }}
+        run: echo "cache_key=linux-apt-debs-$(dpkg-query -W -f='${binary:Package}=${Version}\n' | sha256sum | cut -c1-16)-playwright-$PLAYWRIGHT_VERSION" >> "$GITHUB_OUTPUT"
+      - id: browser_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: linux-playwright-chromium-${{ steps.playwright.outputs.version }}
+          lookup-only: true
+      - id: apt_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/gstack-apt-debs
+          key: ${{ steps.apt_base.outputs.cache_key }}
+          lookup-only: true
+      - name: Download the browser
+        if: steps.browser_cache.outputs.cache-hit != 'true'
+        run: npx playwright install chromium
+      - name: Download the system packages the browser tests need
+        if: steps.apt_cache.outputs.cache-hit != 'true'
+        run: |
+          printf 'DPkg::Lock::Timeout "240";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\nAcquire::Retries "2";\nAPT::Keep-Downloaded-Packages "true";\nBinary::apt::APT::Keep-Downloaded-Packages "true";\n' | sudo tee /etc/apt/apt.conf.d/90gstack-ci > /dev/null
+          bash scripts/ci-apt-lock.sh wait
+          npx playwright install-deps chromium
+          sudo apt-get install -y --no-install-recommends xvfb x11-utils poppler-utils fonts-noto-color-emoji zsh
+          mkdir -p ~/.cache/gstack-apt-debs
+          cp /var/cache/apt/archives/*.deb ~/.cache/gstack-apt-debs/
+      - if: steps.bun_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ steps.bun_cache.outputs.cache-primary-key }}
+      - if: steps.browser_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.browser_cache.outputs.cache-primary-key }}
+      - if: steps.apt_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/gstack-apt-debs
+          key: ${{ steps.apt_cache.outputs.cache-primary-key }}

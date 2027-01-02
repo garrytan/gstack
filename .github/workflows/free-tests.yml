@@ -65,6 +65,10 @@ on:
 # FREE_SUITE_JOBS is k in `--ci-plan --shard-jobs k`: each shard runs
 # min(k, its parallel files) sandboxed sub-shards side by side
 # (scripts/lib/shard-jobs.ts); the exclusive host-state shard stays one child.
+# 32 shards of 8 is what gets the Linux suite under a minute: a file longer
+# than 30 s is planned in parts (scripts/lib/free-parts.ts), so no single file
+# sets the pace. A fork's run gets the FORK pair instead, because GitHub's free
+# machines have 4 processors and GitHub runs 20 of them at once for us.
 # FREE_SUITE_SETUP_SECONDS is a free-suite job's time outside the "Run free
 # suite" step. --ci-plan adds it to each shard's runner wall and flaky-retry
 # wall to emit that shard's job timeout (#3850), so GitHub never kills a job
@@ -72,8 +76,10 @@ on:
 # PR runs 41467261350..41478988224: p50 60 s, p90 80 s, max 142 s.
 env:
   FREE_SUITE_RUNNER: ubicloud-standard-8
-  FREE_SUITE_SHARDS: '10'
-  FREE_SUITE_JOBS: '4'
+  FREE_SUITE_SHARDS: '32'
+  FREE_SUITE_JOBS: '8'
+  FREE_SUITE_FORK_SHARDS: '20'
+  FREE_SUITE_FORK_JOBS: '4'
   FREE_SUITE_SETUP_SECONDS: '300'
 
 # Keyed on the PR number, not head_ref: a bare branch name carries no fork
@@ -268,6 +274,7 @@ jobs:
           runner="$RESOLVED_RUNNER"
           shards="${SHARDS_OVERRIDE:-$FREE_SUITE_SHARDS}"
           jobs="${JOBS_OVERRIDE:-$FREE_SUITE_JOBS}"
+          if [ "${UNTRUSTED_PR:-0}" -eq 1 ]; then shards="$FREE_SUITE_FORK_SHARDS"; jobs="$FREE_SUITE_FORK_JOBS"; fi
           case "$shards" in
             ''|*[!0-9]*) echo "::error::free_shards '$shards' is not a whole number"; exit 1 ;;
           esac
@@ -380,7 +387,7 @@ jobs:
   quick-bun-default:
     needs: [reuse, docs-scope]
     if: ${{ !cancelled() && (needs.reuse.result != 'success' || needs.reuse.outputs.reused != 'true') && !(needs.docs-scope.result == 'success' && needs.docs-scope.outputs.docs_only == 'true') }}
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-8' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -591,7 +598,7 @@ jobs:
     timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
-      max-parallel: 20
+      max-parallel: 40
       matrix: ${{ fromJSON(needs.free-plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

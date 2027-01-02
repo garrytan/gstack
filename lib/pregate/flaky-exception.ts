@@ -20,6 +20,7 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from '../spawn-sync';
 import * as path from 'node:path';
+import { testFileOf, testFilesOf } from '../free-test-part';
 import { locate, readRecord } from '../approval-record';
 import { isAuthoritativeForChannel } from '../lab-provenance';
 import type { PregateException, PregateFile } from '../headless-artifacts';
@@ -228,7 +229,7 @@ function readRunFailures(deps: RunDeps, art: FailureDeps, o: { repo: string; id:
       const job = shardJobs.get(s.shard)!;
       if ((job.conclusion === 'failure') !== (named.final.length > 0)) return fail('shard_mismatch', `shard ${s.shard}'s job concluded ${job.conclusion}, but its result names ${named.final.length} final failure(s)`);
       if (job.conclusion === 'failure') {
-        const problem = logProblem(art, id, `${layout.logs}${s.shard}`, s.shard, s.files, named.all);
+        const problem = logProblem(art, id, `${layout.logs}${s.shard}`, s.shard, testFilesOf(s.files), named.all);
         if (problem) return fail(problem.reason, problem.detail);
       }
       failures.push(...named.final);
@@ -236,7 +237,7 @@ function readRunFailures(deps: RunDeps, art: FailureDeps, o: { repo: string; id:
     }
     const again = deps.run(id);
     if (again.run_attempt !== run.run_attempt || again.status !== 'completed' || again.conclusion !== run.conclusion) return fail('run_changed', `run ${id} moved to attempt ${again.run_attempt} (${again.status === 'completed' ? again.conclusion : again.status}) while it was being verified`);
-    return { ok: true, evidence: { run_id: id, run_attempt: run.run_attempt, head_sha: run.head_sha, tree: headTree, profile: o.profileName, event: run.event, finished_at: finishedAt!, files: plan.shards.flatMap(s => s.files), tests }, failures: [...new Set(failures)] };
+    return { ok: true, evidence: { run_id: id, run_attempt: run.run_attempt, head_sha: run.head_sha, tree: headTree, profile: o.profileName, event: run.event, finished_at: finishedAt!, files: testFilesOf(plan.shards.flatMap(s => s.files)), tests }, failures: [...new Set(failures)] };
   } catch (e) {
     return fail('api_error', `reading run ${id} failed: ${errText(e)}`);
   }
@@ -279,7 +280,7 @@ function completeSummary(o: FreeShardOutcome): boolean {
  */
 function shardFailures(r: FreeCiResult, n: number): { final: string[]; all: Set<string> } | { reason: string; detail: string } {
   const o = r.outcome;
-  const key = (f: { file: string | null; testName: string }) => `${f.file}::${f.testName}`;
+  const key = (f: { file: string | null; testName: string }) => `${testFileOf(f.file ?? 'null')}::${f.testName}`;
   if (o.status === 'timed-out') return { reason: 'shard_incomplete', detail: `shard ${n} timed out, so the tests after the hang never ran` };
   if (!completeSummary(o)) return { reason: 'shard_incomplete', detail: `shard ${n}'s result has no complete run summary` };
   if (o.status === 'passed') {

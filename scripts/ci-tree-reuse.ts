@@ -36,6 +36,7 @@
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { testFileOf, testFilesOf } from '../lib/free-test-part';
 import { ghApiJson, ghRunDeps, landBranch, runProfileErrors, verifyRun, type ApiRun, type RunDeps, type RunProfile } from '../lib/run-evidence';
 
 export const MAX_PULLS = 10;
@@ -161,14 +162,16 @@ export function treeRecord(env: NodeJS.ProcessEnv, o: { plan: { shards: Array<{ 
   if (!workflow) throw new Error(`GITHUB_WORKFLOW_REF ${JSON.stringify(env.GITHUB_WORKFLOW_REF)} names no workflow file`);
   if (!/^[0-9a-f]{40,64}$/.test(o.tree)) throw new Error(`${JSON.stringify(o.tree)} is not a tree id`);
   if (!o.os.length || o.os.some(x => !OSES.includes(x))) throw new Error(`--os must list some of ${OSES.join(', ')}`);
-  const files = [...new Set(o.plan.shards.flatMap(s => s.files))].sort();
+  const files = testFilesOf(o.plan.shards.flatMap(s => s.files)).sort();
   if (!files.length) throw new Error('the plan lists no test files');
   const counts = o.results.map(r => r.outcome?.summary?.testsRan);
   const tests = o.results.length && counts.every(n => Number.isSafeInteger(n) && n! >= 0) ? counts.reduce((a, b) => a! + b!, 0)! : files.length;
   // skipped_files (GST-1190): planned files whose every test skipped on this runner, so a carry runs them where they might not
   // skip. A partly skipped file ran tests and stays covered. Only from complete per-file counts; otherwise left out (unknown).
   const counted = o.results.length > 0 && o.results.every(r => r.outcome?.counts?.complete === true && r.outcome.counts.files);
-  const skipped_files = counted ? files.filter(f => o.results.some(r => { const c = r.outcome!.counts!.files![f]; return !!c && c.tests > 0 && c.pass === 0 && c.fail === 0; })) : undefined;
+  const ran = new Map<string, boolean>();
+  if (counted) for (const [name, c] of o.results.flatMap(r => Object.entries(r.outcome!.counts!.files!))) if (c.tests > 0) ran.set(testFileOf(name), ran.get(testFileOf(name)) === true || c.pass > 0 || c.fail > 0);
+  const skipped_files = counted ? files.filter(f => ran.get(f) === false) : undefined;
   return { run_id: int('GITHUB_RUN_ID'), run_attempt: int('GITHUB_RUN_ATTEMPT'), event, sha, head_sha: head, tree: o.tree, workflow, os: o.os, files, tests, ...(skipped_files ? { skipped_files } : {}), ...(env.SIZING_OVERRIDE ? { sizing_experiment: true } : {}) };
 }
 

@@ -25,6 +25,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { testFilesOf } from '../lib/free-test-part';
 import { spawnSync } from '../lib/spawn-sync';
 import { isCodeFile, referenceText, scanCodeImports } from './pr-dependencies';
 import { collectFreeTestFiles, loadFreeTestDurations, type FreeCiPlan, type FreeCiResult } from './test-free-shards';
@@ -251,10 +252,10 @@ export function readSuiteOutcome(planFile: string | null, resultsDirectory: stri
     const { outcome, retry } = result;
     read.add(outcome.shard);
     const last = retry ?? outcome;
-    const stillFailing = last.status === 'passed' ? [] : [...last.failingFiles, ...(last.inFlight ?? [])];
+    const stillFailing = last.status === 'passed' ? [] : testFilesOf([...last.failingFiles, ...(last.inFlight ?? [])]);
     for (const file of stillFailing) failed.add(file);
     if (last.status !== 'passed' && (last.unattributedFailures > 0 || !stillFailing.length)) unnamed.add(outcome.shard);
-    else for (const file of outcome.failingFiles) if (!stillFailing.includes(file)) flaky.add(file);
+    else for (const file of testFilesOf(outcome.failingFiles)) if (!stillFailing.includes(file)) flaky.add(file);
   }
   const absent = Array.from({ length: planned ?? 0 }, (_, index) => index + 1).filter(shard => !read.has(shard));
   return {
