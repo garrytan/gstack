@@ -80,6 +80,7 @@ export const E2E_TOUCHFILES: Record<string, string[]> = {
   'plan-ceo-review-expansion-energy': [ 'plan-ceo-review/**', 'scripts/resolvers/preamble.ts', 'scripts/resolvers/preamble-hoist.ts', 'test/fixtures/mode-posture/**', 'test/helpers/llm-judge.ts', 'test/skill-e2e-plan.test.ts', 'test/helpers/workflow-excerpt.ts',
     'scripts/resolvers/preamble/generate-ask-user-format.ts', 'scripts/resolvers/tasks-section.ts', 'test/helpers/office-hours-attempt.ts', 'test/helpers/workflow-judge-input.ts'],
   'plan-eng-review': ['plan-eng-review/**', 'test/skill-e2e-plan.test.ts', 'test/fixtures/plan-scope-recovery-av.json', 'scripts/gen-skill-docs.ts', 'scripts/resolvers/preamble.ts', 'scripts/resolvers/preamble/generate-preamble-bash.ts', 'scripts/resolvers/preamble/generate-completion-status.ts', 'scripts/resolvers/preamble/generate-ask-user-format.ts', 'test/helpers/workflow-excerpt.ts', 'test/helpers/llm-judge.ts', 'test/helpers/workflow-judge-input.ts'],
+  'plan-eng-review-plan-only': ['plan-eng-review/**', 'test/skill-e2e-plan.test.ts', 'scripts/gen-skill-docs.ts', 'scripts/resolvers/preamble.ts'],
 
   // Plan-mode smoke tests — gate-tier safety regression tests. Each test file
   // contains TWO test cases as of v1.21: the baseline plan-mode case and the
@@ -786,6 +787,7 @@ export const E2E_TIERS: Record<string, 'gate' | 'periodic' | 'marathon'> = {
   'plan-ceo-review': 'periodic',
   'plan-ceo-review-expansion-energy': 'periodic',  // Demoted from gate (2026-08 audit): Opus generator + subjective 2-axis >=4/5 LLM-judge threshold in the merge lane — the exact class siblings were demoted for (a +21-line preamble change once flipped the score). CLAUDE.md's own rule: Opus model test -> periodic.
   'plan-eng-review': 'periodic',
+  'plan-eng-review-plan-only': 'periodic',
   'test-audit-report-only': 'gate',
 
   // Plan-mode handshake. plan-devex asks first reliably (gate-tier);
@@ -1095,6 +1097,7 @@ export const E2E_KINDS: Record<string, 'rule' | 'behavior' | 'judge'> = {
   'plan-ceo-review': 'rule',
   'plan-ceo-review-expansion-energy': 'behavior',
   'plan-eng-review': 'rule',
+  'plan-eng-review-plan-only': 'rule',
   'plan-design-review-plan-mode': 'rule',
   'plan-design-review-plan-mode-smoke': 'rule',
   'test-audit-report-only': 'rule',
