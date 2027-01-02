@@ -1,8 +1,8 @@
 /**
- * GST-4288 (docs/pregate.md#macos-scope): free-tests.yml skips macos-named-regressions on a pull request that reaches
- * none of its tests or inputs. The classifier runs the job on any doubt, the workflow skips it only on the docs-scope
- * job's explicit run_macos=false, the aggregate refuses every other skip, and a run that skipped it never records
- * macOS in its tested tree or stands in for a main push.
+ * GST-4288 (docs/pregate.md#macos-scope): the required free-tests check does not wait for macos-named-regressions on a
+ * pull request that reaches none of its tests or inputs. The classifier waits on any doubt, only the docs-scope job's
+ * explicit run_macos=false ends the wait, a run that did not wait never records macOS in its tested tree, and a run
+ * without both macOS parts never stands in for a main push.
  */
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';

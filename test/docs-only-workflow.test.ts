@@ -81,3 +81,12 @@ test('windows-smoke runs in full, in one job, on every pull request', () => {
   expect([needs(job), job.if, job.permissions]).toEqual([[], undefined, undefined]);
   for (const s of job.steps) expect([s.name ?? s.uses, s.if, s['continue-on-error']]).toEqual([s.name ?? s.uses, String(s.uses ?? '').startsWith('actions/upload-artifact@') ? 'always()' : undefined, undefined]);
 });
+
+test('every job that reads docs_only uses the fail-open-to-tests gate', () => {
+  for (const [file, jobs] of [['free-tests.yml', free], ['windows-smoke.yml', smoke]] as const) {
+    for (const [name, job] of Object.entries(jobs)) {
+      if (name === 'docs-lane' || !String(job.if ?? '').includes('docs_only')) continue;
+      expect([file, name, job.if]).toEqual([file, name, expect.stringContaining(GATE)]);
+    }
+  }
+});

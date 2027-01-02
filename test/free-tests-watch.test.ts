@@ -22,7 +22,7 @@ describe('the required job passes only on every planned shard and every required
   });
 
   test.each(names)('%s: still running waits, any other end than success fails, and a missing one never passes', name => {
-    const half = { name, status: 'in_progress', conclusion: null, steps: [{ name: lastSteps(name)[0]!, conclusion: 'success' }] };
+    const half = { name, status: 'in_progress', conclusion: null, steps: lastSteps(name).slice(0, -1).map(step => ({ name: step, conclusion: 'success' })) };
     expect(verdict(run({ [name]: half }))).toEqual({ state: 'waiting', on: [name] });
     expect(verdict(run({ [name]: { name, status: 'queued', conclusion: null, steps: [] } }))).toEqual({ state: 'waiting', on: [name] });
     for (const conclusion of ['failure', 'cancelled', 'timed_out', 'skipped', 'action_required', 'neutral']) {

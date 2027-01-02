@@ -141,7 +141,7 @@ sourced_by() {
     done
   done <<EOF
 $(awk '
-    /^[[:space:]]*#[[:space:]]*shellcheck[[:space:]].*source=/ || /(^|[;&|({[:space:]])(\.|source)[[:space:]]/ || /^[[:space:]]*(local |export |readonly )?[A-Za-z_][A-Za-z0-9_]*=/ {
+    /^[[:space:]]*#[[:space:]]*shellcheck[[:space:]].*source=/ || /(^|[;&|({[:space:]])(\.|source)[[:space:]]/ || /^[[:space:]]*(local |readonly |export )?[A-Za-z_][A-Za-z0-9_]*=/ {
       while (match($0, /[A-Za-z0-9._\/-]*\.sh([^A-Za-z0-9_]|$)/)) {
         path = substr($0, RSTART, RLENGTH)
         $0 = substr($0, RSTART + RLENGTH)
