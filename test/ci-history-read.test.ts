@@ -246,7 +246,9 @@ describe('checkout mode on the PR and train path', () => {
     for (const file of files) {
       const text = fs.readFileSync(path.join(WORKFLOWS, file), 'utf8');
       const checkoutLines = text.split('\n').flatMap((line, i) => (/^\s*(-\s+)?uses:\s*actions\/checkout@/.test(line) ? [i + 1] : []));
-      const steps = Object.entries((Bun.YAML.parse(text) as Workflow).jobs ?? {}).flatMap(([job, j]) => (j.steps ?? []).filter(st => st.uses?.startsWith('actions/checkout@')).map(st => ({ job, st })));
+      // Two jobs that share one list of steps (a YAML anchor) share its one checkout line.
+      const lists = Object.entries((Bun.YAML.parse(text) as Workflow).jobs ?? {}).filter(([, j], at, jobs) => jobs.findIndex(([, other]) => other.steps === j.steps) === at || !j.steps);
+      const steps = lists.flatMap(([job, j]) => (j.steps ?? []).filter(st => st.uses?.startsWith('actions/checkout@')).map(st => ({ job, st })));
       expect(steps.length, file).toBe(checkoutLines.length);
       steps.forEach(({ job, st }, i) => {
         const depth = st.with?.['fetch-depth'];
