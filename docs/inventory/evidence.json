@@ -244,21 +244,19 @@
       "status": "helps",
       "grandfathered": true,
       "sources": [
-        "wiki/board/2026-12-31-geva-1040-land-and-deploy-result (gstack-evals)"
+        "wiki/board/2027-01-02-geva-1049-joint-ship-page-result (gstack-evals)"
       ],
       "models": [
         "claude-opus-5-6"
       ],
       "prompt": "preset",
-      "scope": "Nine small made-up releases built to go wrong, three tries each, page against plain Opus 5.6 in Claude Code: 23 of 27 good endings against 9. The page averaged $0.75 and 25 minutes a session, plain $0.35 and 10 minutes.",
+      "scope": "Small made-up releases built to go wrong, page against plain Opus 5.6. The numbers and what they don't show are in the first caveat, always together.",
       "masked": true,
       "caveats": [
-        "Only for releases that go wrong; nothing is known about releases where nothing does.",
-        "Only for the page at gstack 9b779b2b.",
-        "It can't be told from two plain sentences, which got 21 of 27.",
-        "The plain sessions are saved ones from two days earlier, from a round that had stopped halfway."
+        "On nine small made-up releases built to go wrong, three tries each, Claude Opus 5.6 ended well in 27 of 27 sessions (24 working releases, 3 held back and reported) with the page that gstack's `/gstack-ship` and `/land-and-deploy` now share, tested only as `/gstack-ship`, and in 11 of 27 without it on the same day; the page averaged $0.96 and 23 minutes a session, plain Opus $0.34 and 10 minutes. That doesn't show it to be better than what it replaced: on the seven of these cases that had been run before, it ended well in 21 of 21 sessions, and in saved sessions from earlier days `/land-and-deploy` did in 21, an older `/gstack-ship` in 20 and two plain sentences in 21.",
+        "Only for the page text at gstack c3224124.",
+        "Only for releases that go wrong."
       ],
-      "note": "masked: each plain session ran in its own container from an image without gstack, with no folder of the host mounted and no internet.",
       "seed": "GEVA-2, 2026-11-02: land-and-deploy: untested (never measured)"
     },
     "product-funnel": {
@@ -502,9 +500,22 @@
       "seed": "GEVA-2, 2026-11-02: setup-gbrain: untested (never measured)"
     },
     "ship": {
-      "status": "untested",
+      "status": "helps",
       "grandfathered": true,
-      "plan": "GEVA-2 registry row R56-4 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
+      "sources": [
+        "wiki/board/2027-01-02-geva-1049-joint-ship-page-result (gstack-evals)"
+      ],
+      "models": [
+        "claude-opus-5-6"
+      ],
+      "prompt": "preset",
+      "scope": "Small made-up releases built to go wrong, page against plain Opus 5.6. The numbers and what they don't show are in the first caveat, always together.",
+      "masked": true,
+      "caveats": [
+        "On nine small made-up releases built to go wrong, three tries each, Claude Opus 5.6 ended well in 27 of 27 sessions (24 working releases, 3 held back and reported) with the page that gstack's `/gstack-ship` and `/land-and-deploy` now share, tested only as `/gstack-ship`, and in 11 of 27 without it on the same day; the page averaged $0.96 and 23 minutes a session, plain Opus $0.34 and 10 minutes. That doesn't show it to be better than what it replaced: on the seven of these cases that had been run before, it ended well in 21 of 21 sessions, and in saved sessions from earlier days `/land-and-deploy` did in 21, an older `/gstack-ship` in 20 and two plain sentences in 21.",
+        "Only for the page text at gstack c3224124.",
+        "Only for releases that go wrong."
+      ],
       "seed": "GEVA-2, 2026-11-02: ship: untested (never measured)"
     },
     "skillify": {

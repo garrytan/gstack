@@ -61,7 +61,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, mi
 | [`/design-motion`](#design-motion) | untested | **Motion Designer** | Turns an approved design into a showcase loop: rebuilds the exact frame, loads it from empty, one story per visual, then an MP4 for X, a website GIF and an 800×500 GIF after seam, rest and overflow checks. |
 | [`/scrape`](#browse) | untested | **Browser Data Extractor** | Pull structured data off a web page — tables, lists, prices — in your Aside browser with the page's real logged-in state. Same driver contract as `/browse`. On the fallback browser, a codified browser-skill answers a repeat intent in ~200ms. |
 | [`/skillify`](#browse) | untested | **Skill Codifier** | Fallback-browser skill: walks back through your conversation, finds the last `/scrape` prototype, synthesizes script + test + fixture, runs the test, asks before committing. On Aside, durable per-site automation belongs to Aside's own skills. |
-| [`/gstack-ship`](#gstack-ship) | untested | **Release Engineer** | Run the tests, scan for keys, open or update the PR. When you ask it to ship or release: merge, go live and look at the live site again ten minutes later. |
+| [`/gstack-ship`](#gstack-ship) | helps | **Release Engineer** | Run the tests, scan for keys, open or update the PR. When you ask it to ship or release: merge, go live and look at the live site again ten minutes later. |
 | [`/land-and-deploy`](#land-and-deploy) | helps | **Release Engineer** | Merges an open pull request once its checks pass, gets it live the way your project does it, then uses what changed on the live site, and again ten minutes later. |
 | [`/modernize`](#modernize) | untested | **Stale-PR Maintainer** | Says whether an old pull request is still worth landing: update it, do it again another way, or close it. Checks what its parts mean on today's base, and pushes nothing until you say yes. |
 | [`/canary`](#canary) | untested | **SRE** | Post-deploy monitoring loop. Watches for console errors, performance regressions, and page failures in your Aside browser. |
@@ -658,6 +658,8 @@ If you ask it to ship, release or go live, that's your yes to merging and releas
 
 It runs no coverage audit, plan audit or docs audit of its own, sets no limits on tokens or time, and doesn't set up a test framework.
 
+**Does it help?** On nine small made-up releases built to go wrong, three tries each, Claude Opus 5.6 ended well in 27 of 27 sessions (24 working releases, 3 held back and reported) with the page that gstack's `/gstack-ship` and `/land-and-deploy` now share, tested only as `/gstack-ship`, and in 11 of 27 without it on the same day; the page averaged $0.96 and 23 minutes a session, plain Opus $0.34 and 10 minutes. That doesn't show it to be better than what it replaced: on the seven of these cases that had been run before, it ended well in 21 of 21 sessions, and in saved sessions from earlier days `/land-and-deploy` did in 21, an older `/gstack-ship` in 20 and two plain sentences in 21. [The test](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2027-01-02-geva-1049-joint-ship-page-result.md).
+
 A lot of branches die when the interesting work is done and only the boring release work is left. Humans procrastinate that part. AI should not.
 
 ### Versions: where `/gstack-ship` looks, and when it ships without one
@@ -697,6 +699,8 @@ This gets a finished pull request to the people it's for, and doesn't call it li
 If it couldn't use the change on the live site, it says "merged, not confirmed live" and why. If there's nothing to release, like in a library, it says it's merged and stops.
 
 The merge command, `gstack-merge-pr`, works with GitHub. On another host it merges the way your project does.
+
+What our test of this page found is under [`/gstack-ship`](#gstack-ship), the name it was tested as.
 
 ### Setup
 
