@@ -210,7 +210,7 @@ describe.skipIf(process.platform === 'win32')('/spec --execute worker settings',
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-worker-'));
     try {
       fs.writeFileSync(path.join(dir, 'spec.md'), '# the spec\n');
-      fs.writeFileSync(path.join(dir, 'claude'), '#!/bin/sh\necho "ARGS: $*"\ncat\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(dir, 'claude'), '#!/bin/sh\n{ echo "ARGS: $*"; cat; } > "$0.out"\n', { mode: 0o755 });
       const start = SEC_TMPL.indexOf('CONTRACT=$(');
       const lines = SEC_TMPL.slice(start, SEC_TMPL.indexOf('```', start))
         .replace(/\{\{SPEC_WORKER:(\w+)\}\}/g, (_, part) => generateSpecWorker({ host } as TemplateContext, [part]))
@@ -220,7 +220,7 @@ describe.skipIf(process.platform === 'win32')('/spec --execute worker settings',
         env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, ARCHIVE_PATH: path.join(dir, 'spec.md'), SPAWN_PATH: dir },
       });
       expect(run.status, run.stderr).toBe(0);
-      return run.stdout;
+      return run.stdout + fs.readFileSync(path.join(dir, 'claude.out'), 'utf-8');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
