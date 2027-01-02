@@ -1,8 +1,8 @@
 /**
  * gstack#6046: env.kv read a template made only of `${…}` slots as a secret
  * (`token: `${prefix}${suffix}`,`), so the secrets check stopped code that
- * holds none. A template passes only when nothing written in it, in its slots
- * or after it can be a key.
+ * holds none. A template passes only when it is the whole value and nothing
+ * written in it or in its slots can be a key.
  */
 // Value: protects=a template that only builds a value from names, reads and calls gives no secret finding, while a key written anywhere in or beside it still reports; fails_when=a slot-only template reports again, or fixed text, a slot's literal, a default value, a split key or the rest of the line hides a key; why_new=gstack#6046 had no cases; seam=none; no_claim=scanner-level only
 import { describe, expect, test } from "bun:test";
@@ -172,6 +172,47 @@ describe("a key written in or beside a template still reports", () => {
     ], true);
   });
 
+  test("a name of its own after a slash, a bracket that closes into a chain, and the other side of a diff", () => {
+    const key = j("aB3x9K2_mPq7", "rS5_tUv8wX1", "_yZ9nJ4k");
+    const head = `  token: ${t("${prefix}${suffix}")}`;
+    expectEach([
+      `token: ${t("a ${x} api.production.io/password = " + j("MySecret", "Pass2026"))}`,
+      `token: ${t('a ${x} api.production.io/"secret":' + key)}`,
+      `token: ${t("a ${x} api.production.io/export secret=" + key)}`,
+      `${head} as\n    string || "${S}",`,
+      `${head} satisfies\n    string || "${S}",`,
+      `${head} >\n    minLen ? "${S}" : "",`,
+      `+${head}\n-  oldToken: prev,\n+    || "${S}",`,
+      `++${head}\n- oldLine\n++    || "${S}"`,
+      `const auth = (\n  token = ${t("${prefix}${suffix}")}\n) || "${S}";`,
+      `const auth = [\n  token = ${t("${prefix}${suffix}")}\n].concat("${S}");`,
+      `const x = (\n  password = ${t("${p}" + j("Qx9", "vL2m"))}) + "${j("Zp8", "Rt4K")}";`,
+      `  password={${t("${p}" + j("Qx9", "vL2m"))}} salt="${j("Zp8", "Rt4K")}"`,
+      `PASSWORD=${t("${p}" + j("Qx9", "vL2m"))},${j("Zp8", "Rt4K")}`,
+      `        key={${t("${item.id}-${index}")}} title="${S}"`,
+    ], true);
+  });
+
+  test("letters in groups, and a dotenv or shell line", () => {
+    const fours = ["AbCd", "EfGh", "IjKl", "MnOp", "QrSt"];
+    const head = `TOKEN=${t("${prefix}${suffix}")}`;
+    expectEach([
+      `  apiKey: ${t("${env}-" + fours.join("-"))},`,
+      `  apiKey: ${t('${process.env.API_KEY ?? "' + fours.join("-") + '"}')},`,
+      `  apiKey: ${t(fours[0] + "${x}" + fours[1] + "${y}" + fours[2] + "${z}" + fours[3])},`,
+      `  apiKey: ${t("${env}-" + ["kaxbmeycpizdqou", "erawbtiycdufego"].join("_"))},`,
+      `  apiKey: ${t("${env}-" + ["qazw", "sxed", "crfv", "tgby", "hnuj"].join("-"))},`,
+      `  apiKey: ${t("${env}-" + fours[0] + "${9482}" + fours[1] + "${716}")},`,
+      `API_KEY=${t("${" + ["aB3x9K2", "mPq7rS5", "tUv8wX1", "yZ9nJ4k"].join(".") + "}")}`,
+      `API_KEY=${t("${" + ["aB3x9K2", "mPq7rS5", "tUv8wX1", "yZ9nJ4k"].join(":") + "}")}`,
+      `TOTP_SECRET=${t("${" + j("JBSWY3DP", "EHPK3PXP") + "}")}`,
+      `API_KEY=${t("${" + j("Qx9vL2", "mZpK") + "}")}`,
+      `API_KEY=${t("${" + ["aB3", "cD5", "eF7", "gHj", "kLm", "nPq"].join("_") + "}")}`,
+      `${head}; API_KEY_PROD=${["aB3x9K2", "mPq7rS5", "tUv8wX1"].join(".")}`,
+      `${head}; PASS=${j("MySuper", "Secret123")}`,
+    ], true);
+  });
+
   test("redacting the text takes the key out", () => {
     for (const line of [`  apiKey: ${t('${cfg || "' + S + '"}')},`, `  apiKey: ${t('Bearer ${"' + S + '"}')},`, `  token: ${t("Bearer ${prefix}" + S)},`])
       expect(redactFindingSpans(line, { repoVisibility: "private", processEnv: {} })).not.toContain(S);
@@ -190,7 +231,7 @@ describe("a template that only builds its value gives no finding (gstack#6046)",
       `  session_key: ${t("${ids[0]}-${Date.now()}")} });`,
       `+  token: ${t("${prefix}${suffix}")},`,
       `        key={${t("${item.id}-${index}")}}`,
-      `        key={${t("${item.id}-${index}")}} className="row"`,
+      `        key={${t("${item.id}-${index}")}}>`,
       `        key={${t("${item.id}-${index}")}}\n        className="row"`,
       `        key={${t("row-${index}")}}\n      />`,
       `        key={${t("row-${index}")}}\n      >\n        {row}`,

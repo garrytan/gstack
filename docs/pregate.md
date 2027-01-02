@@ -2243,21 +2243,23 @@ those, each with its scope and its reason:
   lines (the `base64` command's and MIME's 76-column output, PEM's 64) is
   matched line by line, so an encoded value that crosses a line break is not
   found.
-- Templates (gstack#6046): a template that only builds its value
+- Templates (gstack#6046): a JS/TS template that only builds its value
   (``token: `${prefix}${suffix}`,``, ``apiKey: `${process.env.API_KEY}`,``,
-  ``key={`row-${id}`}``) no longer reports as `env.kv`. Its slots may hold
-  names, reads, calls and numbers. What is written out in the value, default
-  values and digits included, must be under 8 characters in all or only words
-  (`Bearer`, `user-profile-`). On a line that names a password, secret,
-  credential, `auth` or DSN, words don't count. Anything else reports as
-  before: a fixed key beside a slot or split into pieces, a literal key or a
-  default inside the braces, letters that don't read as words, a shell default
-  (`${X:-…}`), a comment in a slot, an escape, a second credential name later
-  on the line, and a value that goes on to the next line. A secret-shaped key
-  after a space or a quote in a template (``apiKey: `${cfg || "<key>"}`,``),
-  which gave no finding before, reports too. Known limits: letters that read
-  as words pass as fixed text under a name like `token` or `key`, and a cookie
-  string with digits (`max-age=3600`) still reports.
+  ``key={`row-${id}`}``) no longer reports as `env.kv`. It has to be the whole
+  value: only closing brackets and a `,` or `;` may follow it on its line.
+  Its slots may hold names, reads, calls and numbers. What is written out in
+  it, default values and digits included, must be under 8 characters in all or
+  read as words (`Bearer`, `user-profile-`), judged by common letter pairs. On
+  a line that names a password, secret, credential, `auth` or DSN, words don't
+  count. Anything else reports as before: a fixed key beside a slot or split
+  into pieces, a literal key or a default inside the braces, random letters, a
+  shell or dotenv line (``API_KEY=`…` ``), a comment or an escape in the
+  template, and a value that code on its line or the next one joins to
+  something. A secret-shaped key after a space or a quote in a template
+  (``apiKey: `${cfg || "<key>"}`,``), which gave no finding before, reports
+  too, on a line without a `/`, `#` or `<`. Known limits: letters that read as
+  words pass as fixed text under a name like `token` or `key`, and some
+  harmless templates still report (`tr_dev_${slug}_b`, `max-age=3600`).
 - Known limits, still reported, allowlist them by value: an array of names in
   source code (`"get_token": [load_auth, "authOperations"]`), and a generic
   type with string-literal arguments (`Pick<Session, "id" | "forkedFrom">`).
