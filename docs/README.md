@@ -41,6 +41,7 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [Diagrams and document formats](howto-diagrams-and-formats.md) | how-to | Embed offline Mermaid and Excalidraw diagrams in `/make-pdf` and `/diagram`, and export to PDF, HTML, or DOCX. |
 | [Document a feature before it ships](howto-document-a-shipped-feature.md) | how-to | Correct the pages a branch made wrong with `/document-release` and write the missing ones with `/document-generate`. |
 | [Bring up your first production deploy](howto-bring-up-a-first-deploy.md) | how-to | Walk through a first production deployment when `/setup-deploy` finds nothing deployed yet. |
+| [Review production signals](howto-review-production-signals.md) | how-to | Use nightly Sentry error groups and weekly PostHog checkout funnels to decide what needs work. |
 | [Test iOS apps with GStack iOS](howto-ios-testing-with-gstack.md) | how-to | Install the Swift debug bridge, connect an iPhone over USB, and run `/ios-qa` and the iOS companion CLIs. |
 | [Land a fix in someone else's repository](howto-land-a-fix-in-someone-elses-repo.md) | how-to | Follow a maintainer's rules, run their CI checks locally, keep diffs small, and respond cleanly to review comments. |
 | [Run a human playtest](howto-run-human-playtests.md) | how-to | Design and run human playtests for games and first-run app screens without order bias. |
