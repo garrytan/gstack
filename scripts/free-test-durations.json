@@ -1410,7 +1410,7 @@
     "test/ship-policy-compat.test.ts": 616,
     "test/ship-pr-liveness-policy.test.ts": 19,
     "test/ship-queue-count.test.ts": 24,
-    "test/ship-queue-land-direct.test.ts": 126979,
+    "test/ship-queue-land-direct.test.ts": 208109,
     "test/ship-queue-land.test.ts": 88080,
     "test/ship-queue-ready-fresh-base.test.ts": 2684,
     "test/ship-queue-ready-pr-base.test.ts": 3309,

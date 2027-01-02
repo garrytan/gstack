@@ -67,7 +67,7 @@ describe('a slow file CI cannot divide yet', () => {
     expect(took['test/a.test.ts']).toBeGreaterThanOrEqual(300);
     expect(took[SHORT]).toBeLessThan(300);
 
-    const slow = { new: 31_000, grown: 40_000, known: 40_000, short: 29_000, other: 90_000 };
+    const slow = { new: 31_000, grown: 40_000, known: 40_000, short: 19_000, other: 90_000 };
     const warnings = slowFileWarnings(['new', 'grown', 'known', 'short'], slow, { grown: 10_000, known: 20_000 }, true);
     expect(warnings.map(line => line.split('::')[1])).toEqual(['warning file=new,title=Slow test file', 'warning file=grown,title=Slow test file']);
     expect(warnings[0]).toContain('bun run scripts/test-free-shards.ts --record-file new');
@@ -139,7 +139,7 @@ describe('how a file is divided', () => {
   });
 
   test('a short, unrecorded or unmeasured file stays whole', () => {
-    for (const [ms, times] of [[30_000, TIMES], [60_000, {}], [undefined, TIMES], [60_000, { [LONG]: { only: 500 } }]] as const) expect(partsOf(LONG, ms, times)).toEqual([]);
+    for (const [ms, times] of [[20_000, TIMES], [60_000, {}], [undefined, TIMES], [60_000, { [LONG]: { only: 500 } }]] as const) expect(partsOf(LONG, ms, times)).toEqual([]);
   });
 
   test('a plan with a part missing, doubled or beside its whole file is refused', () => {

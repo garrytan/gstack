@@ -24,7 +24,7 @@ export { testFileOf };
 
 export const FREE_TEST_TIMES_FILE = 'scripts/free-test-times.json';
 /** A file recorded above this is divided; its parts aim at PART_MS. */
-export const LONG_FILE_MS = 30_000;
+export const LONG_FILE_MS = 20_000;
 export const PART_MS = 20_000;
 /** Faster tests are not recorded; they run in the last part. */
 export const RECORDED_TEST_MS = 200;
