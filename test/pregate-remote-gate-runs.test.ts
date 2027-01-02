@@ -15,6 +15,7 @@ import { buildContext } from '../lib/pregate/context';
 import { clearDecision, runPregate, type RunCheck } from '../lib/pregate/index';
 import { buildRunCheck } from '../lib/pregate/run-check';
 import { runInventory, runProfileErrors, type ApiRun, type RemoteGateRuns, type RunProfile } from '../lib/run-evidence';
+import { testFilesOf } from '../lib/free-test-part';
 import { isPaidTestFile } from './helpers/paid-test-set';
 import { BASE_PREGATE, cleanup, commit, makeFixtureRepo, type FixtureRepo } from './helpers/pregate-fixture';
 
@@ -46,7 +47,7 @@ describe.skipIf(process.platform === 'win32')('gstack declares remote_gate_runs 
     expect(plan.status).toBe(0);
     const planned = (JSON.parse(fs.readFileSync(planFile, 'utf8')) as { shards: Array<{ files: string[] }> }).shards.flatMap(s => s.files);
     expect(listed.length).toBeGreaterThan(1000);
-    expect([...listed].sort()).toEqual([...new Set(planned)].sort());
+    expect([...listed].sort()).toEqual(testFilesOf(planned).sort());
     expect(listed.filter(isPaidTestFile)).toEqual([]);
     const selected = path.join(tmp(), 'selected.txt');
     fs.writeFileSync(selected, [listed[0], PAID, 'test/codex-e2e-plan-format.test.ts', listed[1]].join('\n') + '\n');
