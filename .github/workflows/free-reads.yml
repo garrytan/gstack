@@ -12,13 +12,13 @@ name: Free reads
 
 on:
   push:
-    branches: [main]
+    branches: [ci-two-minutes-trial]
   schedule:
     - cron: '30 7 * * *'
   workflow_run:
     workflows: [Free Tests]
     types: [completed]
-    branches: [main]
+    branches: [ci-two-minutes-trial]
   workflow_dispatch:
 
 # One recording at a time; a newer push replaces the one that waits.
