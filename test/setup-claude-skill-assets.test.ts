@@ -71,6 +71,7 @@ beforeAll(() => {
     extractFn('_gstack_generated_header'),
     extractFn('_claude_entry_owned_strongly'),
     extractFn('_claude_entry_is_ours'),
+    extractFn('_claude_entry_is_foreign'),
     extractFn('_write_owned_marker'),
     extractFn('_backup_skill_md'),
     extractFn('_cleanup_weak_dir'),

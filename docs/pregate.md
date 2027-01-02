@@ -1317,8 +1317,7 @@ merge path.
 gitleaks) depend on the day, not on the tree, so they are not run profiles:
 they run on every head as before, and `--from-run` never skips them.
 Dispatched runs always run fresh. A push to main reuses
-([below](#ci-reuse)), and a Free Tests pull request run reuses only a run it
-can't control ([below](#ci-reuse-pr)).
+([below](#ci-reuse)); a pull request never does.
 
 <a id="from-run"></a>
 ### The tests stage from a Free Tests run (`--from-run`)
@@ -1664,8 +1663,9 @@ prints `CI_WAIT: green|red|running|none`, then `find`'s verdict on green.
 A squash merge whose pull request head already held main produces a push with
 the identical tree, and Free Tests and Windows Free Tests used to run on it a
 second time. Now each workflow starts with a `reuse` job that runs on a push
-to `main` (and, for Free Tests, on pull requests: [below](#ci-reuse-pr)), with job-level `contents: read` and `actions: read` (every other
-job keeps the workflow's `contents: read`). It runs
+to `main`, with job-level `contents: read` and `actions: read` (every other
+job keeps the workflow's `contents: read`, except Free Tests' `free-tests`, which
+reads its own run's jobs). It runs
 `scripts/ci-tree-reuse.ts find`, which:
 
 1. finds the pull request whose merge commit is the pushed commit
@@ -1689,18 +1689,19 @@ that wasn't cancelled (land passes cancelled runs over too) and reuses it only w
 names the pushed tree (`no_verified_run` or `tree_mismatch` otherwise; a branch
 with no such run keeps `tree_mismatch`). Only the newest run counts, newest by run id
 rather than start time, so a red retry on the same tree is never hidden
-behind an older green one, even when that older run is re-run later. Unlike a pull
-request consumer, this one needs no byte-identical check on the reuse files:
-the run executed the workflow in its own commit, whose tree is the pushed tree,
+behind an older green one, even when that older run is re-run later. It
+needs no byte-identical check on the reuse files: the run executed the workflow in its own commit, whose tree is the pushed tree,
 so the rules it ran under are the ones now on main, whoever dispatched it.
 
 It writes `reused=true` with the run's id and link, or `reused=false` and the
 reason, and prints one `REUSE:` line in the step summary. Every suite job
 needs `reuse` and runs unless it succeeded with `reused=true`; their
 conditions start with `!cancelled()` because GitHub otherwise skips a job whose
-needed job was skipped, and `reuse` is skipped on every dispatch run (and on
+needed job was skipped, and `reuse` is skipped on every pull request and dispatch run (and on
 every Windows Free Tests run). The required aggregates (`free-tests`, `windows-free-tests`)
-choose a path in their first step, before any download. A verified reuse writes
+choose a path in their first step, before any download. On a pull request nothing
+waits for `reuse`: GitHub skips it at once, and in Free Tests no shard waits for
+another job either ([how](TESTING_INTERNALS.md#no-job-waits-for-another)). A verified reuse writes
 the reused run's link to the summary and passes; anything else, a failed or
 skipped `reuse` job included, takes the strict path unchanged. Only the strict
 path records and uploads `tested-tree`, after its verification passes, so a
@@ -1710,46 +1711,6 @@ repository; a private fork of this setup would need `pull-requests: read`,
 and without it every push falls back to the full run. Windows Free Tests now
 runs nightly and by hand only (docs/support-tiers.md), never on a push, so its
 `reuse` job is always skipped and every nightly run takes the strict path.
-
-<a id="ci-reuse-pr"></a>
-#### Pull requests reuse only a run they can't control
-
-Free Tests' `reuse` job also runs on `pull_request`, as
-`find … --pull-request` (`findPrReuse`). On a pull request it checks out the
-base commit, never the merge commit, and runs bun with `--no-env-file
---config=/dev/null`, so the reuse script, everything it imports and the run
-profile are main's code. Main pushes stay the only consumers
-of anything a pull request could certify for itself, so a `pull_request` run
-is never a source. A pull request run reuses a green run only when all of these
-hold:
-
-1. the pull request's head is on this repository (`fork_head`), it targets
-   main (`not_main_pr`), and this is the run's first attempt (`rerun`: a re-run
-   never reuses, so a red earlier attempt stays visible);
-2. GitHub's merge commit has exactly two parents, main and the pull request's
-   head (`merge_mismatch`);
-3. the merge commit leaves `.github/workflows/free-tests.yml`
-   (`workflow_changed`), `scripts/ci-tree-reuse.ts` and `lib/run-evidence.ts`
-   (`script_changed`) byte-identical to its main parent, so the rules that
-   decide the reuse are main's;
-4. the source is a `push` or `workflow_dispatch` run on main, or a
-   `workflow_dispatch` run on the pull request's own branch, newest first and
-   at most 10 (`no_candidate`), whose head commit has the merge commit's tree
-   (`tree_mismatch`); and
-5. `verifyRun` accepts it under `ci-reuse/free-tests` with `push` and
-   `workflow_dispatch` as the accepted events, its `tested-tree` record names
-   the merge commit's tree, and no newer red run on its head vetoes it (the
-   pull request's own run in progress is not a veto). A dispatch that
-   overrode the runner, shards or sub-shards records `sizing_experiment` in
-   its `tested-tree`, and `verifyRun` never accepts it (`sizing_experiment`),
-   for any consumer.
-
-The aggregate's route step accepts a reuse on a `pull_request` run of
-`refs/pull/<n>/merge` as it does on a push to main. A reused pull request run
-uploads no `tested-tree`, so the main push after the merge finds the source run
-on the head (a branch dispatch) or runs every job. The usual case is a branch
-that already holds main's tip. Dispatch Free Tests on the branch, and the
-pull request run that follows reuses it instead of running the suite again.
 
 <a id="docs-only"></a>
 ## Docs-only pull requests (R81)
@@ -1787,13 +1748,12 @@ lists every tracked file. `DOCS_READER_TESTS` in `lib/docs-only.ts` names them (
 `test/docs-only.test.ts` fails on a new reader that is in neither `DOCS_READER_TESTS` nor `DOCS_READER_EXEMPT`.
 
 **CI.** In `free-tests.yml`, a `docs-scope` job checks out the merge ref with `fetch-depth: 2`
-and runs the base branch's classifier (`.github/actions/docs-scope`) on `HEAD^1..HEAD`; `windows-smoke.yml`
-runs `.github/actions/docs-scope` in-job on its own checkout so it does not spin up a duplicate Linux runner.
+and runs the base branch's classifier (`.github/actions/docs-scope`) on `HEAD^1..HEAD`.
 That is the exact tree CI tests, and a branch can't change the classifier that judges it.
-Each suite job skips only when `docs-scope` succeeded and said docs-only, so a crashed classifier runs
-everything. A required check that is itself the suite, `windows-smoke`, always runs and skips its steps
-instead (`env.DOCS_ONLY`), because gstack's land counts only a check that concluded success, never a skipped
-one. `docs-lane` runs `scripts/check-doc-links.ts --base HEAD^1` and the docs reader tests. The required
+`typecheck` skips only when `docs-scope` succeeded and said docs-only, so a
+crashed classifier runs everything. The shards, `quick-bun-default` and the macOS job don't wait for `docs-scope`,
+which would cost every other pull request 20 seconds or more, so they run on a docs-only one too, and its required
+check doesn't wait for them. `windows-smoke` runs in full on every pull request. `docs-lane` runs `scripts/check-doc-links.ts --base HEAD^1` and the docs reader tests. The required
 `free-tests` aggregator always runs. On a docs-only pull request it passes only after `docs-lane` passed, and it
 records no `tested-tree`, so a push to main never reuses that run. Use the same jobs in another
 repository: copy `.github/actions/docs-scope`, add a `docs-scope` job, and gate each suite job with
@@ -1802,7 +1762,7 @@ Never use a workflow-level `paths-ignore`: a required check that never starts st
 
 **Pregate and /gstack-ship.** On a docs-only change the `lanes` check runs the docs lane in place of the
 test lanes and owes no remote gate. The `regen` and `secrets` checks run as always. `ci-reuse/free-tests`
-declares `docs-scope` as its `skippable` gate. A pull request run that skipped every suite carries as not
+declares `docs-scope` as its `skippable` gate. A pull request run that skipped every job listed there carries as not
 owed (`CI_CARRY: accepted ci-carry tree=… not_owed=docs-only`), but only when this checkout's classifier
 also calls the head docs-only. Without that check, the run is never evidence (`artifact_missing`).
 
@@ -1864,12 +1824,12 @@ gstack, or has no `docs-scope` job, gets the class in pregate, /gstack-ship and 
 ## macOS regressions on pull requests (GST-4288)
 
 GitHub's macOS runners for a personal account are shared five at a time, so `free-tests.yml`'s
-`macos-named-regressions` job waited 20 minutes or more for a runner while every Linux shard finished in under five.
-A pull request that can't reach that job's tests now skips it. Pushes to main and dispatch runs, land's merged-tree
-run included, always run it.
+`macos-named-regressions` job can wait 20 minutes or more for a runner while every Linux shard has finished.
+The job starts with every run, on two Macs, but the required check of a pull request that can't reach its tests
+doesn't wait for it. Pushes to main and dispatch runs, land's merged-tree run included, always wait.
 
-**What runs it.** `lib/macos-scope.ts` (CLI: `bin/gstack-macos-scope --base <ref> [--head <ref>]`) runs the job when
-any changed path, a rename's or deletion's old path included, either:
+**What the check waits for.** `lib/macos-scope.ts` (CLI: `bin/gstack-macos-scope --base <ref> [--head <ref>]`) says
+`run` when any changed path, a rename's or deletion's old path included, either:
 
 - matches `MACOS_ALWAYS_RUN`: `free-tests.yml` and `.github/actions/**`, `package.json`, `bun.lock`,
   `tsconfig.json`, `bunfig.toml` and its test preload `test-setup.ts`, `setup`, `scripts/build*`, `scripts/ci-*`,
@@ -1886,28 +1846,22 @@ any changed path, a rename's or deletion's old path included, either:
   names a directory counts every file under it.
 
 Type-only imports never run, and a path named only in a data table that a helper imports is not followed, so a
-change to such a file skips the job. An empty diff, more than 300 changed paths, a workflow whose macOS job names no
-test files, a base policy that can't be read, and any error run the job. A template change needs no rule of its own:
+change to such a file doesn't count. An empty diff, more than 300 changed paths, a workflow whose macOS job names no
+test files, a base policy that can't be read, and any error do. A template change needs no rule of its own:
 the freshness check already requires its regenerated output in the same diff.
 
 **CI.** The `docs-scope` job runs the base branch's copy of the classifier on the merge commit, `HEAD^1..HEAD`, after
 the docs-scope action, so a branch can't change the rule that judges it. It writes `run_macos=false` only for a
-pull request it skips, and `run_macos=true` when the base has no classifier yet or on any error. The macOS job skips
-only when `docs-scope` succeeded and said `run_macos=false`. The required `free-tests` aggregate accepts a skipped
-macOS job only on a pull request with that same output, so a skip for any other reason, or a cancelled macOS job,
-fails it. A run that skipped the job records `os: [Linux, Windows]` in its `tested-tree`, without macOS.
+pull request that reaches none of it, and `run_macos=true` when the base has no classifier yet or on any error. The
+required `free-tests` check passes without the macOS job only on a pull request whose `docs-scope` job succeeded and
+ran the step for that answer; otherwise a skipped, cancelled or failed macOS part fails it. A run that didn't wait
+records `os: [Linux, Windows]` in its `tested-tree`, without macOS.
 
-**Reuse and the CI carry.** `ci-reuse/free-tests` lists `macos-named-regressions` as skippable behind the
-`docs-scope` gate and lists the classifier's files in `skippable.scripts`. A main push never reuses a pull request
-run that skipped the job (`job_skipped`: only the carry passes the gate-inputs check), so main runs it on every
-merged tree. `gstack-ci-carry` accepts the skip, naming it in the evidence's `skipped_jobs`, only while the
-workflow and the classifier's files match the base byte for byte. Pregate's own lane selection is looser on purpose
-(any literal path in a helper selects a test), so a branch may still owe
+**Reuse and the CI carry.** `ci-reuse/free-tests` names both macOS parts and lets nothing skip them, so a main push or
+`gstack-ci-carry` uses a pull request's run only when both passed, whether its required check waited or not. Pregate's
+own lane selection is looser on purpose (any literal path in a helper selects a test), so a branch may still owe
 `requires-remote free-tests.yml/macos-named-regressions`. `gstack-pregate clear --remote
-free-tests.yml/macos-named-regressions --run-url <green run at head>` clears it from the pull request's green run
-whether the job ran or was skipped by this scope, so nothing waits for a job CI chose not to run. The carry's
-`pregate.json/remote_gate` clear and `--stage tests --from-run` take the same skip under the same check as the
-carry: the workflow and the gate's scripts must match the base.
+free-tests.yml/macos-named-regressions --run-url <green run at head>` clears it from the pull request's green run.
 
 <a id="flaky-exception"></a>
 ## Owner-granted flaky exception

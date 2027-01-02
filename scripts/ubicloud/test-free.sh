@@ -2,8 +2,8 @@
 # bun run test:ubicloud [test:free args] — run the free suite on an ephemeral
 # 16-vCPU Ubicloud VM (standard-16 by default for the full suite; override with UBI_SIZE) with the required CI
 # lane's environment. Shard logs land in .context/ubicloud/<timestamp>/.
-# With --record-durations, the refreshed scripts/free-test-durations.json is
-# copied back into this checkout.
+# With --record-durations, the refreshed scripts/free-test-durations.json and
+# scripts/free-test-times.json are copied back into this checkout.
 #
 # --diagnostic [ship-measure free args]: /ship's free-suite flake measurement
 # (scripts/ship-measure.ts free) on one VM, rerunning one shard's exact file
@@ -33,7 +33,7 @@ args=(
   --pull "work/$(basename "$root")/.context/free-test-logs:$logs")
 [ -z "${GSTACK_FREE_JOBS:-}" ] || args+=(--env "GSTACK_FREE_JOBS=$GSTACK_FREE_JOBS")
 for arg in "$@"; do
-  [ "$arg" != --record-durations ] || args+=(--pull "work/$(basename "$root")/scripts/free-test-durations.json:$root/scripts")
+  [ "$arg" != --record-durations ] || args+=(--pull "work/$(basename "$root")/scripts/free-test-durations.json:$root/scripts" --pull "work/$(basename "$root")/scripts/free-test-times.json:$root/scripts")
 done
 
 "$here/ubi-runner.sh" run "${args[@]}" -- "xvfb-run -a bun run test:free $*"

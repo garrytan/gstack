@@ -33,6 +33,7 @@ const HELPERS = [
   extractFn('_gstack_link_target_abs'),
   extractFn('_gstack_target_is_ours'),
   extractFn('_claude_entry_is_ours'),
+  extractFn('_claude_entry_is_foreign'),
   extractFn('_write_owned_marker'),
   extractFn('_gstack_generated_header'),
   extractFn('_claude_entry_owned_strongly'),
@@ -64,7 +65,7 @@ function bash(lines: string[], tmp: string) {
 
 describe.skipIf(process.platform === 'win32')('setup: link_claude_skill_dirs never links over a foreign skill (#2119)', () => {
   for (const isWindows of ['0', '1'] as const) {
-    test(`IS_WINDOWS=${isWindows}: a foreign real SKILL.md survives byte-identical, gets no marker, is reported and counted`, () => {
+    test(`IS_WINDOWS=${isWindows}: a foreign real SKILL.md survives byte-identical, gets no marker, and gstack's goes to gstack-qa`, () => {
       const t = mkTree();
       try {
         fs.mkdirSync(path.join(t.payload, 'qa'));
@@ -76,17 +77,18 @@ describe.skipIf(process.platform === 'win32')('setup: link_claude_skill_dirs nev
         const r = bash(['set -e', `IS_WINDOWS=${isWindows}`, 'SKILL_PREFIX=0', HELPERS,
           extractFn('link_claude_skill_dirs'),
           `link_claude_skill_dirs "${t.payload}" "${t.skills}"`,
-          'echo "FOREIGN=${_FOREIGN_SKIPPED_ENTRIES[*]:-}"'], t.tmp);
+          'echo "FOREIGN=${_FOREIGN_SKIPPED_ENTRIES[*]:-}"', 'echo "RENAMED=${_RENAMED_CLAUDE[*]:-}"'], t.tmp);
         expect(r.status).toBe(0);
         const md = path.join(t.skills, 'qa', 'SKILL.md');
         expect(fs.lstatSync(md).isSymbolicLink()).toBe(false);
         expect(fs.readFileSync(md, 'utf-8')).toBe(FOREIGN);
         expect(fs.existsSync(path.join(t.skills, 'qa', '.gstack-owned'))).toBe(false);
-        expect(r.stderr).toContain('skipped qa');
-        expect(r.stdout).toContain('FOREIGN=qa');
+        expect(r.stdout).toContain('FOREIGN=\n');
+        expect(r.stdout).toContain('RENAMED=gstack-qa\n');
+        expect(fs.readFileSync(path.join(t.skills, 'gstack-qa', 'SKILL.md'), 'utf-8')).toBe(GENERATED('qa').replace('name: qa', 'name: gstack-qa'));
         // The other skill still links normally.
         expect(fs.existsSync(path.join(t.skills, 'ship', 'SKILL.md'))).toBe(true);
-        expect(r.stdout).toContain('linked skills: ship');
+        expect(r.stdout).toContain('linked skills: gstack-qa ship');
       } finally {
         fs.rmSync(t.tmp, { recursive: true, force: true });
       }
@@ -168,7 +170,7 @@ describe.skipIf(process.platform === 'win32')('setup: cleanup_prefixed_claude_sy
     fs.mkdirSync(path.join(t.payload, 'qa'));
     fs.writeFileSync(path.join(t.payload, 'qa', 'SKILL.md'), GENERATED('qa'));
     plant(t.skills, t.payload);
-    const r = bash(['set -e', `IS_WINDOWS=${isWindows}`, extractFn('_gstack_link_target_abs'), extractFn('_gstack_target_is_ours'), extractFn('_gstack_dir_only_links'), extractFn('_cleanup_linked_dir'), extractFn('_gstack_generated_header'), extractFn('_cleanup_weak_dir'), extractFn('_backup_skill_md'), '_BACKED_UP_SKILL_MDS=()', '_SKILL_BACKUP_ROOT="$HOME/.gstack/backups/skills/test"', extractFn('cleanup_prefixed_claude_symlinks'),
+    const r = bash(['set -e', `IS_WINDOWS=${isWindows}`, extractFn('_gstack_link_target_abs'), extractFn('_gstack_target_is_ours'), extractFn('_gstack_dir_only_links'), extractFn('_cleanup_linked_dir'), extractFn('_gstack_generated_header'), extractFn('_claude_entry_owned_strongly'), extractFn('_claude_entry_is_ours'), extractFn('_claude_entry_is_foreign'), extractFn('_cleanup_weak_dir'), extractFn('_backup_skill_md'), `. "${path.join(ROOT, 'bin/gstack-skill-name.sh')}"`, '_BACKED_UP_SKILL_MDS=()', '_SKILL_BACKUP_ROOT="$HOME/.gstack/backups/skills/test"', extractFn('cleanup_prefixed_claude_symlinks'),
       `cleanup_prefixed_claude_symlinks "${t.payload}" "${t.skills}"`], t.tmp);
     const names = fs.readdirSync(t.skills).sort();
     fs.rmSync(t.tmp, { recursive: true, force: true });
@@ -284,7 +286,7 @@ describe.skipIf(process.platform === 'win32')('setup: weakly-proven files are mo
       fs.mkdirSync(path.join(t.skills, 'gstack-qa', 'my-templates'), { recursive: true });
       fs.writeFileSync(path.join(t.skills, 'gstack-qa', 'SKILL.md'), GENERATED('gstack-qa'));
       fs.writeFileSync(path.join(t.skills, 'gstack-qa', 'my-templates', 'checklist.md'), '- mine\n');
-      const r = bash(['set -e', 'IS_WINDOWS=1', extractFn('_gstack_link_target_abs'), extractFn('_gstack_target_is_ours'), extractFn('_gstack_dir_only_links'), extractFn('_cleanup_linked_dir'), extractFn('_gstack_generated_header'), extractFn('_cleanup_weak_dir'), extractFn('_backup_skill_md'), '_BACKED_UP_SKILL_MDS=()', '_SKILL_BACKUP_ROOT="$HOME/.gstack/backups/skills/test"', extractFn('cleanup_prefixed_claude_symlinks'),
+      const r = bash(['set -e', 'IS_WINDOWS=1', extractFn('_gstack_link_target_abs'), extractFn('_gstack_target_is_ours'), extractFn('_gstack_dir_only_links'), extractFn('_cleanup_linked_dir'), extractFn('_gstack_generated_header'), extractFn('_claude_entry_owned_strongly'), extractFn('_claude_entry_is_ours'), extractFn('_claude_entry_is_foreign'), extractFn('_cleanup_weak_dir'), extractFn('_backup_skill_md'), `. "${path.join(ROOT, 'bin/gstack-skill-name.sh')}"`, '_BACKED_UP_SKILL_MDS=()', '_SKILL_BACKUP_ROOT="$HOME/.gstack/backups/skills/test"', extractFn('cleanup_prefixed_claude_symlinks'),
         `cleanup_prefixed_claude_symlinks "${t.payload}" "${t.skills}"`], t.tmp);
       expect(r.status).toBe(0);
       expect(fs.existsSync(path.join(t.skills, 'gstack-qa', 'SKILL.md'))).toBe(false);
@@ -359,9 +361,9 @@ describe.skipIf(process.platform === 'win32')('setup: banner census, checkout na
       fs.mkdirSync(path.join(t.skills, 'ship'));
       fs.symlinkSync(path.join(mine, 'ship', 'SKILL.md'), path.join(t.skills, 'ship', 'SKILL.md'));
       const r = bash(['set -e', 'IS_WINDOWS=0', 'SKILL_PREFIX=0', HELPERS, extractFn('link_claude_skill_dirs'),
-        `link_claude_skill_dirs "${t.payload}" "${t.skills}"`, 'echo "FOREIGN=${_FOREIGN_SKIPPED_ENTRIES[*]:-}"'], t.tmp);
+        `link_claude_skill_dirs "${t.payload}" "${t.skills}"`, 'echo "RENAMED=${_RENAMED_CLAUDE[*]:-}"'], t.tmp);
       expect(r.status).toBe(0);
-      expect(r.stdout).toContain('FOREIGN=ship\n');
+      expect(r.stdout).toContain('RENAMED=gstack-ship\n');
       expect(fs.readlinkSync(path.join(t.skills, 'ship', 'SKILL.md'))).toBe(path.join(mine, 'ship', 'SKILL.md'));
       expect(fs.readlinkSync(path.join(t.skills, 'qa', 'SKILL.md'))).toBe(path.join(t.payload, 'qa', 'SKILL.md'));
       // Re-pointed, but the directory pre-existed: no marker (only directories we create get one).
@@ -403,7 +405,7 @@ describe.skipIf(process.platform === 'win32')('setup: banner census, checkout na
         fs.symlinkSync(path.join(t.payload, 'qa', 'sections'), path.join(t.skills, name, 'sections'));
       }
       fs.writeFileSync(path.join(t.skills, 'gstack-ship', 'my-notes.md'), 'keep\n');
-      const r = bash(['set -e', 'IS_WINDOWS=0', extractFn('_gstack_link_target_abs'), extractFn('_gstack_target_is_ours'), extractFn('_gstack_dir_only_links'), extractFn('_cleanup_linked_dir'), extractFn('_gstack_generated_header'), extractFn('_cleanup_weak_dir'), extractFn('_backup_skill_md'), '_BACKED_UP_SKILL_MDS=()', '_SKILL_BACKUP_ROOT="$HOME/.gstack/backups/skills/test"', extractFn('cleanup_prefixed_claude_symlinks'),
+      const r = bash(['set -e', 'IS_WINDOWS=0', extractFn('_gstack_link_target_abs'), extractFn('_gstack_target_is_ours'), extractFn('_gstack_dir_only_links'), extractFn('_cleanup_linked_dir'), extractFn('_gstack_generated_header'), extractFn('_claude_entry_owned_strongly'), extractFn('_claude_entry_is_ours'), extractFn('_claude_entry_is_foreign'), extractFn('_cleanup_weak_dir'), extractFn('_backup_skill_md'), `. "${path.join(ROOT, 'bin/gstack-skill-name.sh')}"`, '_BACKED_UP_SKILL_MDS=()', '_SKILL_BACKUP_ROOT="$HOME/.gstack/backups/skills/test"', extractFn('cleanup_prefixed_claude_symlinks'),
         `cleanup_prefixed_claude_symlinks "${t.payload}" "${t.skills}"`], t.tmp);
       expect(r.status).toBe(0);
       expect(fs.existsSync(path.join(t.skills, 'gstack-qa'))).toBe(false);
@@ -468,9 +470,9 @@ describe.skipIf(process.platform === 'win32')('setup: cycle-3 hardening — asse
       fs.writeFileSync(path.join(userdir, 'notes.md'), 'mine\n');
       fs.symlinkSync(userdir, path.join(t.skills, 'qa'));
       const r = bash(['set -e', 'IS_WINDOWS=0', 'SKILL_PREFIX=0', HELPERS, extractFn('link_claude_skill_dirs'),
-        `link_claude_skill_dirs "${t.payload}" "${t.skills}"`, 'echo "FOREIGN=${_FOREIGN_SKIPPED_ENTRIES[*]:-}"'], t.tmp);
+        `link_claude_skill_dirs "${t.payload}" "${t.skills}"`, 'echo "RENAMED=${_RENAMED_CLAUDE[*]:-}"'], t.tmp);
       expect(r.status).toBe(0);
-      expect(r.stdout).toContain('FOREIGN=qa\n');
+      expect(r.stdout).toContain('RENAMED=gstack-qa\n');
       expect(fs.lstatSync(path.join(t.skills, 'qa')).isSymbolicLink()).toBe(true);
       expect(fs.readlinkSync(path.join(t.skills, 'qa'))).toBe(userdir);
       expect(fs.existsSync(path.join(userdir, 'SKILL.md'))).toBe(false);

@@ -1,8 +1,7 @@
 /**
  * CI reuse wiring (GSTA-156 P3b) for free-tests.yml and windows-free-tests.yml. Pins the properties that make reuse
- * safe: nothing a pull request controls certifies it (a push to main consumes; free-tests.yml's pull_request runs consume
- * only through find --pull-request run from main's checkout, whose sources and guarded files test/ci-tree-reuse.test.ts
- * pins; a sizing-experiment dispatch records sizing_experiment and is never evidence; dispatch runs never consume), the reuse job alone reads Actions with a job-level actions: read,
+ * safe: only a push to main consumes, so nothing a pull request controls certifies it; a sizing-experiment dispatch
+ * records sizing_experiment and is never evidence; only the jobs that read this repository's runs get actions: read,
  * a skipped or failed reuse job runs every job exactly as before (GitHub skips a job whose needed job was skipped
  * unless its condition uses a status function, so every dependent condition starts with !cancelled()), the
  * aggregate's reuse branch runs before any download and the strict path is otherwise unchanged, tested-tree is
@@ -19,17 +18,17 @@ const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
 const FILES = {
-  'free-tests.yml': { aggregate: 'free-tests', profile: 'ci-reuse/free-tests', plan: 'free-plan', exempt: ['docs-scope', 'docs-lane', 'free-plan', 'free-test-shadow'], manual: false, reuseIf: `(${MAIN_PUSH}) || github.event_name == 'pull_request'`, pullRequest: true, docsScope: true, skip: "steps.route.outputs.skip != 'true'" },
-  'windows-free-tests.yml': { aggregate: 'windows-free-tests', profile: 'ci-reuse/windows-free-tests', plan: 'windows-plan', exempt: ['windows-record-durations'], manual: true, reuseIf: MAIN_PUSH, pullRequest: false, docsScope: false, skip: "steps.route.outputs.reused != 'true'" },
+  'free-tests.yml': { aggregate: 'free-tests', profile: 'ci-reuse/free-tests', plan: 'free-plan', exempt: ['docs-scope', 'docs-lane', 'free-plan', 'sizing', 'free-test-shadow'], manual: false, watches: true },
+  'windows-free-tests.yml': { aggregate: 'windows-free-tests', profile: 'ci-reuse/windows-free-tests', plan: 'windows-plan', exempt: ['windows-record-durations'], manual: true, watches: false },
 };
 const PROFILES = JSON.parse(read('.gstack/pregate.json')).run_profiles as Record<string, { workflow: string; jobs: string[]; artifact: string; events: string[]; os: string }>;
 
 /** Evaluate a job condition the way the runner would for one reuse outcome (status functions true: nothing cancelled). */
-function runs(cond: string, s: { result: string; reused: string; plan?: string; docsScope?: string; docsOnly?: string; runMacos?: string }): boolean {
+function runs(cond: string, s: { result: string; reused: string; plan?: string; sizing?: string; docsScope?: string; docsOnly?: string; runMacos?: string }): boolean {
   const expr = cond.replace(/^\$\{\{\s*|\s*\}\}$/g, '')
     .replace(/!cancelled\(\)|always\(\)/g, 'true')
     .replace(/needs\.reuse\.result/g, JSON.stringify(s.result)).replace(/needs\.reuse\.outputs\.reused/g, JSON.stringify(s.reused))
-    .replace(/needs\.(free|windows)-plan\.result/g, JSON.stringify(s.plan ?? 'success')).replace(/inputs\.record_durations/g, 'false')
+    .replace(/needs\.windows-plan\.result/g, JSON.stringify(s.plan ?? 'success')).replace(/needs\.sizing\.result/g, JSON.stringify(s.sizing ?? 'skipped')).replace(/inputs\.record_durations/g, 'false')
     .replace(/needs\.docs-scope\.result/g, JSON.stringify(s.docsScope ?? 'skipped')).replace(/needs\.docs-scope\.outputs\.docs_only/g, JSON.stringify(s.docsOnly ?? '')).replace(/needs\.docs-scope\.outputs\.run_macos/g, JSON.stringify(s.runMacos ?? ''));
   expect(expr).not.toMatch(/needs\.|inputs\.|github\.|steps\./);
   return new Function(`return (${expr});`)() as boolean;
@@ -43,18 +42,17 @@ for (const [file, spec] of Object.entries(FILES)) {
     const needs = (name: string): string[] => [jobs[name].needs ?? []].flat();
     const suite = Object.keys(jobs).filter(n => n !== 'reuse' && n !== spec.aggregate && !spec.exempt.includes(n));
 
-    test(spec.pullRequest ? 'a push to main consumes, and a pull request only through find --pull-request (never a run it controls), with job-level actions: read on the reuse job alone and no secrets' : 'only a push to main consumes, with job-level actions: read on the reuse job alone and no secrets', () => {
-      expect(jobs.reuse.if).toBe(spec.reuseIf);
-      expect(jobs.reuse.permissions).toEqual({ contents: 'read', actions: 'read' });
+    test('only a push to main consumes, with job-level actions: read on the jobs that read runs alone and no secrets', () => {
+      expect(jobs.reuse.if).toBe(MAIN_PUSH);
       expect(wf.permissions).toEqual({ contents: 'read' });
-      for (const name of Object.keys(jobs).filter(n => n !== 'reuse')) expect([name, jobs[name].permissions]).toEqual([name, undefined]);
+      const readers = spec.watches ? ['reuse', spec.aggregate] : ['reuse'];
+      for (const name of Object.keys(jobs)) expect([name, jobs[name].permissions]).toEqual([name, readers.includes(name) ? { contents: 'read', actions: 'read' } : undefined]);
       expect(source.match(/secrets\s*(?:\.|\[)\s*['"]?[A-Za-z0-9_-]*|toJSON\(\s*secrets\b/gi) ?? []).toEqual([]);
       expect(source).not.toContain('pull_request_target');
       const find = jobs.reuse.steps.find((s: any) => s.id === 'find');
       expect(find.env).toEqual({ GH_TOKEN: '${{ github.token }}' });
-      expect(find.run).toBe(spec.pullRequest ? `bun --no-env-file --config=/dev/null run scripts/ci-tree-reuse.ts find --workflow ${file} --profile ${spec.profile} --pull-request` : `bun run scripts/ci-tree-reuse.ts find --workflow ${file} --profile ${spec.profile}`);
+      expect(find.run).toBe(`bun run scripts/ci-tree-reuse.ts find --workflow ${file} --profile ${spec.profile}`);
       expect(jobs.reuse.steps[0].with['persist-credentials']).toBe(false);
-      if (spec.pullRequest) expect(jobs.reuse.steps[0].with.ref).toBe('${{ github.event.pull_request.base.sha || github.sha }}');
       expect(Object.keys(jobs.reuse.outputs).sort()).toEqual(['reused', 'run_id', 'run_url', 'tree']);
     });
 
@@ -72,7 +70,7 @@ for (const [file, spec] of Object.entries(FILES)) {
       }
       for (const name of suite.filter(n => needs(n).includes(spec.plan))) expect([name, runs(jobs[name].if, { result: 'skipped', reused: '', plan: 'failure' })]).toEqual([name, false]);
       const docsGated = suite.filter(n => needs(n).includes('docs-scope'));
-      expect(docsGated.length > 0).toBe(spec.docsScope);
+      expect(docsGated.length > 0).toBe(spec.watches);
       for (const name of docsGated) {
         expect([name, runs(jobs[name].if, { result: 'skipped', reused: '', docsScope: 'success', docsOnly: 'true' })]).toEqual([name, false]);
         expect([name, runs(jobs[name].if, { result: 'skipped', reused: '', docsScope: 'failure', docsOnly: 'true' })]).toEqual([name, true]);
@@ -97,22 +95,27 @@ for (const [file, spec] of Object.entries(FILES)) {
       const steps = jobs[spec.aggregate].steps as any[];
       expect(steps[0].id).toBe('route');
       expect(steps[0].if).toBeUndefined();
-      for (const step of steps.slice(1)) expect([step.name ?? step.uses, step.if]).toEqual([step.name ?? step.uses, spec.skip]);
+      const watch = steps.findIndex(s => s.id === 'watch');
+      expect(watch > 0).toBe(spec.watches);
+      const notReused = "steps.route.outputs.reused != 'true'";
+      // The job that watches the run downloads nothing until every required job has passed.
+      for (const [at, step] of steps.entries()) if (at > 0) expect([step.name ?? step.uses, step.if]).toEqual([step.name ?? step.uses, spec.watches && at > watch ? "steps.watch.outputs.route == 'tested'" : notReused]);
       const verify = steps.findIndex(s => s.run?.includes('--ci-verify'));
       const record = steps.findIndex(s => s.run?.includes('scripts/ci-tree-reuse.ts record'));
       const upload = steps.findIndex(s => s.with?.name === 'tested-tree');
-      expect(steps.findIndex(s => s.uses?.startsWith('actions/download-artifact@'))).toBeGreaterThan(0);
+      expect(steps.findIndex(s => s.uses?.startsWith('actions/download-artifact@'))).toBeGreaterThan(Math.max(watch, 0));
       expect(verify).toBeGreaterThan(0);
       expect(record).toBe(verify + 1);
       expect(upload).toBe(record + 1);
       expect(steps.length).toBe(upload + 1);
       expect(steps[upload].uses).toStartWith('actions/upload-artifact@');
       expect(steps[upload].with['if-no-files-found']).toBe('error');
-      expect(steps[record].env).toEqual({ PR_HEAD_SHA: '${{ github.event.pull_request.head.sha }}', ...(spec.pullRequest ? { SIZING_OVERRIDE: '${{ inputs.free_runner }}${{ inputs.free_shards }}${{ inputs.free_jobs }}', MACOS_REGRESSIONS_RESULT: '${{ needs.macos-named-regressions.result }}' } : {}) });
-      expect(steps[1].run).toMatch(spec.docsScope ? /set -eu\n(test "\$[A-Z_]+_RESULT" = success\n)+if \[ "\$MACOS_REGRESSIONS_RESULT" = skipped \] && .*\n.*\nelse\n  test "\$MACOS_REGRESSIONS_RESULT" = success\nfi\n$/ : /set -eu\n(test "\$[A-Z_]+_RESULT" = success\n)+$/);
+      expect(steps[record].env).toEqual({ PR_HEAD_SHA: '${{ github.event.pull_request.head.sha }}', ...(spec.watches ? { SIZING_OVERRIDE: '${{ inputs.free_runner }}${{ inputs.free_shards }}${{ inputs.free_jobs }}', MACOS_REGRESSIONS_RESULT: '${{ steps.watch.outputs.macos }}' } : {}) });
+      if (spec.watches) expect(steps[watch].run).toBe('bun run scripts/free-tests-watch.ts --plan "$RUNNER_TEMP/free-plan.json"');
+      else expect(steps[1].run).toMatch(/set -eu\n(test "\$[A-Z_]+_RESULT" = success\n)+$/);
     });
 
-    test.skipIf(!Bun.which('bash'))(`the route step takes the reuse branch only for a well-formed reuse on a main push${spec.pullRequest ? ' or a pull request' : ''}, and fails rather than passes on anything else claiming reuse`, () => {
+    test.skipIf(!Bun.which('bash'))(`the route step takes the reuse branch only for a well-formed reuse on a main push, and fails rather than passes on anything else claiming reuse`, () => {
       const route = jobs[spec.aggregate].steps[0];
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reuse route '));
       const shell = (p: string) => p.split(path.sep).join('/');
@@ -124,27 +127,14 @@ for (const [file, spec] of Object.entries(FILES)) {
           return { status: r.status, out: fs.readFileSync(out, 'utf8'), summary: fs.readFileSync(summary, 'utf8') };
         };
         const good = { REUSE_RESULT: 'success', REUSED: 'true', REUSE_RUN_ID: '123', REUSE_RUN_URL: 'https://github.com/garrytan/gstack/actions/runs/123', REUSE_TREE: 'a'.repeat(40) };
-        const routed = (reused: boolean) => `reused=${reused}\n${spec.docsScope ? `skip=${reused}\n` : ''}`;
+        const routed = (reused: boolean) => `reused=${reused}\n`;
         expect(go({ REUSE_RESULT: 'skipped', GITHUB_EVENT_NAME: 'pull_request' })).toEqual({ status: 0, out: routed(false), summary: '' });
         expect(go({ REUSE_RESULT: 'success', REUSED: 'false' })).toEqual({ status: 0, out: routed(false), summary: '' });
         expect(go({ ...good, REUSE_RESULT: 'failure' })).toEqual({ status: 0, out: routed(false), summary: '' });
         const reused = go(good);
         expect([reused.status, reused.out]).toEqual([0, routed(true)]);
         expect(reused.summary).toContain('Reused https://github.com/garrytan/gstack/actions/runs/123');
-        const prRun = { GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/7/merge' };
-        if (spec.pullRequest) expect(go({ ...good, ...prRun }).out).toBe(routed(true));
-        if (spec.docsScope) {
-          const docs = { ...prRun, DOCS_SCOPE_RESULT: 'success', DOCS_ONLY: 'true', DOCS_LANE_RESULT: 'success' };
-          const passed = go(docs);
-          expect([passed.status, passed.out]).toEqual([0, 'reused=false\nskip=true\n']);
-          expect(passed.summary).toContain('Docs-only pull request');
-          for (const bad of <Record<string, string>[]>[{ DOCS_LANE_RESULT: 'failure' }, { DOCS_LANE_RESULT: 'skipped' }, { GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main' }]) {
-            const r = go({ ...docs, ...bad });
-            expect([JSON.stringify(bad), r.status === 0, r.out]).toEqual([JSON.stringify(bad), false, '']);
-          }
-          expect(go({ ...docs, DOCS_SCOPE_RESULT: 'failure', REUSE_RESULT: 'skipped' }).out).toBe(routed(false));
-        }
-        for (const bad of <Record<string, string>[]>[{ REUSE_RUN_ID: '' }, { REUSE_RUN_ID: '12x' }, { REUSE_RUN_URL: 'https://github.com/other/repo/actions/runs/123' }, { REUSE_TREE: '' }, { GITHUB_EVENT_NAME: 'pull_request' }, { GITHUB_REF: 'refs/heads/feature' }, { GITHUB_EVENT_NAME: 'workflow_dispatch' }, ...(spec.pullRequest ? [] : [prRun])]) {
+        for (const bad of <Record<string, string>[]>[{ REUSE_RUN_ID: '' }, { REUSE_RUN_ID: '12x' }, { REUSE_RUN_URL: 'https://github.com/other/repo/actions/runs/123' }, { REUSE_TREE: '' }, { GITHUB_EVENT_NAME: 'pull_request' }, { GITHUB_REF: 'refs/heads/feature' }, { GITHUB_EVENT_NAME: 'workflow_dispatch' }, { GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/7/merge' }]) {
           const r = go({ ...good, ...bad });
           expect([JSON.stringify(bad), r.status === 0, r.out]).toEqual([JSON.stringify(bad), false, '']);
         }
@@ -157,7 +147,8 @@ for (const [file, spec] of Object.entries(FILES)) {
       for (const [name, p] of profiles) {
         expect([name, p.events.sort()]).toEqual([name, ['pull_request', 'workflow_dispatch']]);
         expect([name, p.artifact]).toEqual([name, 'tested-tree']);
-        for (const job of p.jobs) expect([name, job, !!jobs[job] && !jobs[job].strategy]).toEqual([name, job, true]);
+        const named = Object.entries(jobs).filter(([, j]) => Array.isArray(j.strategy?.matrix?.part)).flatMap(([n, j]) => j.strategy.matrix.part.map((part: number) => `${n} (${part})`));
+        for (const job of p.jobs) expect([name, job, named.includes(job) || (!!jobs[job] && !jobs[job].strategy)]).toEqual([name, job, true]);
         expect(p.jobs).toContain(spec.aggregate);
         expect([name, /\.ya?ml\//.test(name)]).toEqual([name, false]);
       }
@@ -165,18 +156,18 @@ for (const [file, spec] of Object.entries(FILES)) {
   });
 }
 
-test('free-tests.yml plans beside reuse and docs-scope, and every job that reads the plan still waits for both and skips on a reuse or a docs-only pull request (GST-3303)', () => {
+// Value: protects=a pull request's verdict arrives within two minutes; fails_when=a test job or the required job waits for another
+//   job that runs on a pull request, or a shard starts after a size experiment that refused its settings; why_new=each such wait
+//   cost 15 to 25 s of queue and start; seam=needs and if; no_claim=how long the jobs themselves take
+test('on a pull request the shards, the quick tier and the required job wait for no other job', () => {
   const jobs = (Bun.YAML.parse(read('.github/workflows/free-tests.yml')) as any).jobs as Record<string, any>;
-  expect([jobs['free-plan'].needs, jobs['free-plan'].if]).toEqual([undefined, undefined]);
-  const readers = Object.keys(jobs).filter(n => n !== 'free-tests' && JSON.stringify(jobs[n]).includes('needs.free-plan'));
-  expect(readers).toEqual(['free-suite']);
-  for (const name of readers) {
-    expect([name, [jobs[name].needs].flat()]).toEqual([name, expect.arrayContaining(['free-plan', 'reuse', 'docs-scope'])]);
-    expect(runs(jobs[name].if, { result: 'success', reused: 'true' })).toBe(false);
-    expect(runs(jobs[name].if, { result: 'skipped', reused: '', docsScope: 'success', docsOnly: 'true' })).toBe(false);
-    expect(runs(jobs[name].if, { result: 'skipped', reused: '', plan: 'failure' })).toBe(false);
-    expect(runs(jobs[name].if, { result: 'success', reused: 'false', docsScope: 'success', docsOnly: 'false' })).toBe(true);
+  const pullRequest = (name: string) => { const cond = jobs[name].if as string | undefined; return !cond || !/^github\.event_name == '(push|workflow_dispatch)' && /.test(cond); };
+  for (const name of ['free-plan', 'free-suite', 'quick-bun-default', 'free-tests']) {
+    expect([name, [jobs[name].needs ?? []].flat().filter(pullRequest)]).toEqual([name, []]);
   }
+  expect(runs(jobs['free-suite'].if, { result: 'success', reused: 'true' })).toBe(false);
+  expect(runs(jobs['free-suite'].if, { result: 'skipped', reused: '', sizing: 'success' })).toBe(true);
+  for (const sizing of ['failure', 'cancelled']) expect(runs(jobs['free-suite'].if, { result: 'skipped', reused: '', sizing })).toBe(false);
 });
 
 test('every skippable job in the ci-reuse/free-tests profile skips on a docs-only pull request, so a docs-only run still carries as not owed (GST-3303)', () => {

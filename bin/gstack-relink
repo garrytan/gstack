@@ -199,7 +199,7 @@ OFF="$DISABLED"
 [ -z "${GSTACK_RETIRED_SKILLS:-}" ] || OFF="$(gstack_disabled_normalize "$GSTACK_RETIRED_SKILLS $DISABLED")"
 DISABLED_COUNT=0
 
-# Active skill packs (packs/skill-packs.json): default core (11 skills).
+# Active skill packs (packs/skill-packs.json): default core (12 skills).
 # GSTACK_SKILL_PACKS / GSTACK_SKILL_INCLUDES env vars override saved config for one run.
 GSTACK_ENABLED_SKILLS=""
 _PACKS_REG="$INSTALL_DIR/packs/skill-packs.json"
@@ -210,7 +210,7 @@ if [ -f "$SCRIPT_DIR/gstack-skill-packs.sh" ] && [ -f "$_PACKS_REG" ]; then
   _RELINK_INCLUDES="${GSTACK_SKILL_INCLUDES:-$(gstack_packs_known_includes "$_PACKS_REG" "$("$GSTACK_CONFIG" get skill_includes 2>/dev/null || true)")}"
   gstack_packs_resolve "$_PACKS_REG" "$_RELINK_PACKS" "$_RELINK_INCLUDES" || {
     echo "gstack-relink: invalid skill_packs/skill_includes; keeping core default." >&2
-    gstack_packs_resolve "$_PACKS_REG" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review ship captain benchmark careful freeze unfreeze "
+    gstack_packs_resolve "$_PACKS_REG" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review ship land-and-deploy captain benchmark careful freeze unfreeze "
   }
 fi
 
@@ -291,7 +291,7 @@ _target_is_ours() {
   local root
   case "$1" in
     "$INSTALL_DIR"/*|"$RENDER_DIR"/*|"$_INSTALL_REAL"/*|"$_RENDER_REAL"/*) return 0 ;;
-    gstack/*|*/gstack/*|*/.gstack/render/claude/*) return 0 ;;
+    gstack/*|*/gstack/*|*/.gstack/render/claude/*|*/.gstack/renamed/claude/*) return 0 ;;
   esac
   # A checkout named without a `gstack` segment (git worktree add
   # ../gstack-<branch>): the target's skill root is a gstack tree if it
@@ -376,6 +376,14 @@ _entry_is_ours() {
   return 1
 }
 
+# _entry_is_foreign ENTRY SKILL: something is there and it is not ours.
+_entry_is_foreign() {
+  { [ -e "$1" ] || [ -L "$1" ]; } && ! _entry_is_ours "$1" "$2"
+}
+
+_is_windows() { case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*|Windows_NT) return 0 ;; *) return 1 ;; esac; }
+
+RENAMED=()
 FOREIGN_SKIPPED=()
 _report_foreign() {
   # Same wording and bare name as setup's own line, so setup can dedupe when it
@@ -407,7 +415,9 @@ _backup_skill_md() {
 }
 
 # Helper: remove an OLD skill entry from the opposite prefix mode. Only entries
-# we can prove are ours are removed; anything else is reported and kept.
+# we can prove are ours are removed; anything else is the person's and is kept.
+# The line differs from _report_foreign's: gstack doesn't want this name now, so
+# nothing is missing and setup must not list it as not registered.
 _cleanup_skill_entry() {
   local entry="$1" skill="${2:-}" whole="${3:-whole}" e dest src
   [ -e "$entry" ] || [ -L "$entry" ] || return 0
@@ -419,7 +429,7 @@ _cleanup_skill_entry() {
     return 0
   fi
   if ! _entry_is_ours "$entry" "$skill"; then
-    _report_foreign "$entry"
+    [ "${_RETIRED_PASS:-0}" -ne 0 ] || echo "  cleanup skipped ${entry##*/}: it is your own skill, left untouched" >&2
     return 0
   fi
   if [ -n "$skill" ]; then
@@ -588,7 +598,7 @@ for skill_dir in "$INSTALL_DIR"/*/; do
   # name and collide in Claude Code's skill registry (#2201). setup owns the
   # rewritten-copy alias for those.
   [ -L "${skill_dir%/}" ] && continue
-  skill=$(basename "$skill_dir")
+  skill="${skill_dir%/}"; skill="${skill##*/}"
   # A directory is a skill iff it carries a SKILL.md (#2263): a name list
   # dropped the real browse skill. Support dirs have no SKILL.md.
   [ -f "$skill_dir/SKILL.md" ] || continue
@@ -638,17 +648,38 @@ for skill_dir in "$INSTALL_DIR"/*/; do
     # Don't remove gstack-* dirs that are their real name (e.g., gstack-upgrade)
     case "$skill" in
       gstack-*) ;; # Already the real name, no old prefixed link to clean
-      *)        _cleanup_skill_entry "$SKILLS_DIR/gstack-$skill" "$skill" ;;
+      *)
+        # The person's own skill has the plain name: gstack-<name> is ours to keep.
+        if ! _entry_is_foreign "$SKILLS_DIR/$skill" "$skill"; then
+          # It was ours there before and the person's own skill is gone: the
+          # folder may hold files the person added, so only ours go.
+          _whole=whole
+          ! gstack_was_renamed "$SKILLS_DIR/gstack-$skill" || _whole=files
+          _cleanup_skill_entry "$SKILLS_DIR/gstack-$skill" "$skill" "$_whole"
+        fi ;;
     esac
   fi
   target="$SKILLS_DIR/$link_name"
+  skill_md_src="$INSTALL_DIR/$skill/SKILL.md"
+  ! gstack_render_serves "$RENDER_DIR" "$skill" || skill_md_src="$RENDER_DIR/$skill/SKILL.md"
   # A destination that already exists and is NOT ours is a foreign skill that
   # shares our name. Never `ln -snf` over its SKILL.md (on Linux that replaces
-  # a real file with a symlink into gstack) and never mkdir into it — skip
-  # loudly and leave registration of that one name to the user.
-  if { [ -e "$target" ] || [ -L "$target" ]; } && ! _entry_is_ours "$target" "$skill"; then
-    _report_foreign "$target"
-    continue
+  # a real file with a symlink into gstack) and never mkdir into it. gstack's
+  # own goes to gstack-<name> instead (same rule as link_claude_skill_dirs in
+  # setup); when that is taken too, skip loudly.
+  if _entry_is_foreign "$target" "$skill"; then
+    if [ "$link_name" = "$skill" ] && [ "${skill#gstack-}" = "$skill" ] \
+      && ! _entry_is_foreign "$SKILLS_DIR/gstack-$skill" "$skill" \
+      && { ! _is_windows || ! gstack_is_unclaimed "$SKILLS_DIR/gstack-$skill"; } \
+      && gstack_write_renamed_skill "${skill_md_src%/*/*}" claude "$INSTALL_DIR/$skill" "gstack-$skill" "$skill_md_src"; then
+      RENAMED+=("gstack-$skill")
+      link_name="gstack-$skill"
+      target="$SKILLS_DIR/$link_name"
+      skill_md_src="$GSTACK_RENAMED_DIR/SKILL.md"
+    else
+      _report_foreign "$target"
+      continue
+    fi
   fi
   # Remember whether WE are creating this directory: only then may the marker
   # below make it deletable whole. A directory we merely link into (unclaimed,
@@ -656,12 +687,13 @@ for skill_dir in "$INSTALL_DIR"/*/; do
   # the only-links rule instead.
   _pre_exists=0
   if [ -e "$target" ] || [ -L "$target" ]; then _pre_exists=1; fi
+  # Kept once written: what the person put into the folder then is still there.
+  _taken=""
+  if [ "$skill_md_src" = "${GSTACK_RENAMED_DIR:-}/SKILL.md" ] || gstack_was_renamed "$target"; then _taken=taken-name; fi
   # Upgrade old directory symlinks to real directories
   [ -L "$target" ] && rm -f "$target"
   # Create real directory with symlinked SKILL.md (absolute path)
   mkdir -p "$target"
-  skill_md_src="$INSTALL_DIR/$skill/SKILL.md"
-  ! gstack_render_serves "$RENDER_DIR" "$skill" || skill_md_src="$RENDER_DIR/$skill/SKILL.md"
   # A real-file SKILL.md we can only WEAKLY prove ours and whose content
   # differs from what we are about to serve is moved aside, not overwritten.
   if [ -f "$target/SKILL.md" ] && [ ! -L "$target/SKILL.md" ] && ! _entry_owned_strongly "$target" \
@@ -678,7 +710,7 @@ for skill_dir in "$INSTALL_DIR"/*/; do
   # without Developer Mode `ln -snf` degrades to a copy and this is the only
   # proof), but only for a directory we created or already owned.
   if [ "$_pre_exists" -eq 0 ] || [ -f "$target/.gstack-owned" ]; then
-    printf '%s\n' "$_INSTALL_REAL" > "$target/.gstack-owned" 2>/dev/null || true
+    printf '%s\n' "$_INSTALL_REAL" $_taken > "$target/.gstack-owned" 2>/dev/null || true
   fi
   SKILL_COUNT=$((SKILL_COUNT + 1))
 done
@@ -770,6 +802,9 @@ fi
 if [ ${#OLD_BACKED_UP[@]} -gt 0 ]; then
   echo "Moved ${#OLD_BACKED_UP[@]} SKILL.md file(s) from gstack's old entries to $BACKUP_ROOT, kept because they differ from this version's: ${OLD_BACKED_UP[*]}"
 fi
+for name in ${RENAMED[@]+"${RENAMED[@]}"}; do
+  echo "You already have a skill called ${name#gstack-}. It's untouched; gstack's is called $name."
+done
 if [ ${#FOREIGN_SKIPPED[@]} -gt 0 ]; then
   echo "Skipped ${#FOREIGN_SKIPPED[@]} foreign entr$( [ ${#FOREIGN_SKIPPED[@]} -eq 1 ] && echo y || echo ies) (not gstack-managed, left untouched): ${FOREIGN_SKIPPED[*]}"
 fi

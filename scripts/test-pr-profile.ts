@@ -215,6 +215,8 @@ export const FREE_ONLY_PR_FILES = [
   'scripts/lib/shard-jobs.ts', // Free runner's --ci-run --jobs sub-shards; ship-measure loads it through test-free-shards.ts, so its touchfiles list it.
   'test/helpers/stored-zip.ts', // Read only by the free test-health report tests.
   'scripts/free-test-durations.json',
+  'scripts/free-test-times.json',
+  'scripts/lib/free-parts.ts', // Imported only by the free shard runner.
   'scripts/free-test-durations-windows.json', // Read only by the free Windows plan (scripts/test-free-shards.ts --windows-only --ci-plan).
   'scripts/free-test-seed-allowlist.json', // Read only by the free seed ratchet (test/free-seed-ratchet.test.ts).
   'scripts/paid-test-durations.json',
@@ -250,6 +252,7 @@ export const FREE_ONLY_PR_FILES = [
   '.github/workflows/actionlint.yml',
   '.github/workflows/arm-setup-smoke.yml',
   '.github/workflows/ci-audit-weekly.yml', // Monday report-only CI cost audit on free ubuntu-24.04; no paid case reads or runs it.
+  '.github/workflows/ci-caches.yml', // Saves the free suite's caches on main; runs no test.
   '.github/workflows/ci-image.yml',
   '.github/workflows/codex-hooks.yml', // Installs the pinned Codex CLI and runs the free test/codex-hooks-real-codex.test.ts; no paid case reads it.
   '.github/workflows/dependency-review.yml',

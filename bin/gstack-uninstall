@@ -421,7 +421,7 @@ _symlink_points_to_gstack() {
       ;;
   esac
   case "$_abs" in
-    */.gstack/render/*) return 0 ;;
+    */.gstack/render/*|*/.gstack/renamed/*) return 0 ;;
     */gstack/*)
       _cand="${_abs%/gstack/*}/gstack"
       _gstack_path_segment_is_ours "$_cand" "$_depth" && return 0

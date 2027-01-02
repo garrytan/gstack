@@ -30,6 +30,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import type { FreeCiPlan, FreeCiResult, FreeShardOutcome } from '../test-free-shards';
 import { guardFreeHome, sharedFreeHome, type FreeHomeGuard, type FreeHomeGuardFactory } from './free-home-guard';
+import { testFilesOf } from '../../lib/free-test-part';
 import { normalizeRelativePath } from './shard-engine';
 
 /**
@@ -90,7 +91,11 @@ export function validateJobsForShard(jobs: number, fileCount: number, shard: num
   }
 }
 
-export interface FileTestCounts { tests: number; pass: number; fail: number; skip: number; todo: number; expects: number }
+export interface FileTestCounts {
+  tests: number; pass: number; fail: number; skip: number; todo: number; expects: number;
+  /** Only for a part of a divided file, and only when its counts add up: every test bun lists for the file, run here or not. */
+  listed?: number;
+}
 export interface ShardTestCounts {
   source: 'bun-junit';
   /** Every reported file was planned and the per-file tests add up to bun's own `Ran N tests` count. */
@@ -102,7 +107,7 @@ export interface ShardTestCounts {
 
 const zeroCounts = (): FileTestCounts => ({ tests: 0, pass: 0, fail: 0, skip: 0, todo: 0, expects: 0 });
 const addCounts = (into: FileTestCounts, from: FileTestCounts) => {
-  for (const key of Object.keys(into) as Array<keyof FileTestCounts>) into[key] += from[key];
+  for (const key of Object.keys(zeroCounts()) as Array<Exclude<keyof FileTestCounts, 'listed'>>) into[key] += from[key];
 };
 const TAG = /<(\/?)(testsuites|testsuite|testcase|failure|error|skipped)\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g;
 const ATTR = /([\w:-]+)="([^"]*)"/g;
@@ -121,8 +126,12 @@ const attributes = (text: string): Record<string, string> =>
  * to the child's real cwd, so a plain relative path must match exactly; an
  * absolute or ../-prefixed path matches only when what precedes the planned
  * file is the child's root. Files that never ran a test are absent.
+ *
+ * `part` is a part of a divided file: bun lists the whole file's tests and
+ * marks those outside -t skipped, so only names the part's pattern matches
+ * count, under the part's name.
  */
-export function parseJunitCounts(xml: string | null, planned: readonly string[], testsRan: number | null, root = process.cwd()): ShardTestCounts {
+export function parseJunitCounts(xml: string | null, planned: readonly string[], testsRan: number | null, root = process.cwd(), part?: { name: string; pattern: string }): ShardTestCounts {
   const files: Record<string, FileTestCounts> = {};
   const totals = zeroCounts();
   const result = (complete: boolean, problem?: string): ShardTestCounts =>
@@ -140,6 +149,9 @@ export function parseJunitCounts(xml: string | null, planned: readonly string[],
     const matches = planned.filter(file => stripped.endsWith(`/${file}`) && isRoot(stripped.slice(0, -file.length - 1)));
     return matches.length === 1 ? matches[0] : stripped;
   };
+  const selects = part ? new RegExp(part.pattern) : null;
+  const suites: string[] = [];
+  let listed = 0;
   let current: { file: string; state: 'pass' | 'fail' | 'skip' | 'todo'; expects: number } | null = null;
   const finish = () => {
     if (!current) return;
@@ -154,8 +166,13 @@ export function parseJunitCounts(xml: string | null, planned: readonly string[],
     if (name === 'testcase') {
       if (closing) { finish(); continue; }
       const attrs = attributes(body);
+      listed += 1;
+      if (selects && !selects.test([...suites.slice(1), attrs.name ?? ''].join(' '))) continue;
       current = { file: canonical(attrs.file ?? ''), state: 'pass', expects: Number(attrs.assertions ?? 0) || 0 };
       if (selfClosing) finish();
+    } else if (name === 'testsuite') {
+      if (closing) suites.pop();
+      else if (!selfClosing) suites.push(attributes(body).name ?? '');
     } else if (current && !closing && (name === 'failure' || name === 'error')) {
       current.state = 'fail';
     } else if (current && !closing && name === 'skipped' && current.state === 'pass') {
@@ -167,7 +184,29 @@ export function parseJunitCounts(xml: string | null, planned: readonly string[],
   if (unknown.size) return result(false, `JUnit named unplanned file(s): ${[...unknown].sort().join(', ')}`);
   if (testsRan === null) return result(false, "bun's summary has no test count");
   if (totals.tests !== testsRan) return result(false, `JUnit counted ${totals.tests} tests, bun's summary ${testsRan}`);
+  if (part) {
+    const counts = files[planned[0]] ?? zeroCounts();
+    delete files[planned[0]];
+    files[part.name] = { ...counts, listed };
+  }
   return result(true);
+}
+
+/** Each test's milliseconds from a one-file JUnit report, by its full name as bun's -t reads it. */
+export function junitTestTimes(xml: string): Record<string, number> {
+  const times: Record<string, number> = {};
+  const suites: string[] = [];
+  for (const [, closing, name, body, selfClosing] of xml.matchAll(TAG)) {
+    if (name === 'testsuite') {
+      if (closing) suites.pop();
+      else if (!selfClosing) suites.push(attributes(body).name ?? '');
+    } else if (name === 'testcase' && !closing) {
+      const attrs = attributes(body);
+      const full = [...suites.slice(1), attrs.name ?? ''].join(' ');
+      times[full] = (times[full] ?? 0) + Math.round(Number(attrs.time ?? 0) * 1000);
+    }
+  }
+  return times;
 }
 
 const JUNIT_MAX_BYTES = 64 * 1024 * 1024;
@@ -358,7 +397,7 @@ export function subShardTimeoutText(
   return [
     `[test:free] ${FREE_SUBSHARD_TIMEOUT}: CI shard ${shard} sub-shard ${record.id} (${record.files.length} files) hit its ${seconds(wallTimeoutMs)}s wall at --jobs ${jobs} on ${context.runner}, run ${context.runId}.`,
     `[test:free]   in flight: ${suspects.length ? suspects.join(', ') : 'unknown (no open file chunk; see the sub-shard log)'}`,
-    `[test:free]   reproduce serially: printf '%s\\n' ${files.map(quote).join(' ')} > files.txt && GSTACK_FREE_JOBS=1 bun run scripts/test-free-shards.ts --files-from files.txt`,
+    `[test:free]   reproduce serially: printf '%s\\n' ${testFilesOf(files).map(quote).join(' ')} > files.txt && GSTACK_FREE_JOBS=1 bun run scripts/test-free-shards.ts --files-from files.txt`,
     `[test:free]   or the whole CI shard at k=1: bun run scripts/test-free-shards.ts --ci-run ${quote(context.planPath)} --shard ${shard} --result shard-${shard}.json --jobs 1`,
     `[test:free]   ${fix}. See ${DOCS}`,
   ];
