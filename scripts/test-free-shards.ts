@@ -77,9 +77,9 @@
  *   bun run scripts/test-free-shards.ts --attribute-home           # name real-home writers: each file alone, private HOME
  *   bun run scripts/test-free-shards.ts --ci-plan plan.json --shards 20
  *   bun run scripts/test-free-shards.ts --ci-run plan.json --shard 1 --result result.json
- *   bun run scripts/test-free-shards.ts --windows-only --ci-plan plan.json --shards 8 --shard-budget-seconds 720
+ *   bun run scripts/test-free-shards.ts --windows-only --ci-plan plan.json --shards 8 --shard-budget-seconds 540
  *       # --shards becomes a floor: the Windows plan adds shards, up to twice it, until every
- *       # shard predicts at most 720 s, and fails past that (GST-3440).
+ *       # shard predicts at most 540 s, and fails past that (GST-3440).
  *   bun run scripts/test-free-shards.ts --ci-plan plan.json --shards 20 --shard-jobs 2
  *       # the plan stores a per-shard k: min(k, the shard's files that may run in parallel),
  *       # kept only when above 1, so the exclusive TREE_MUTATING shard stays one child.

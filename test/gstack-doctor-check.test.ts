@@ -380,7 +380,7 @@ describe('gstack-doctor --check', () => {
     expect(hung.status).toBe(1);
     const parsedHung = JSON.parse(hung.out);
     expect(parsedHung.rows.find((x: { id: string }) => x.id === 'browser')?.detail).toContain('timed out');
-  });
+  }, 60_000);
 
   test('browser probe failures lead with the fatal diagnostic line and mask HOME', () => {
     const f = makeFixture();
