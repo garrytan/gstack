@@ -553,9 +553,9 @@ describe('workflow_dispatch path skips behind an opted-in gate (GBRA-108)', () =
     const own = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, '..', '.gstack', 'pregate.json'), 'utf8')).run_profiles as Record<string, RunProfile>;
     for (const p of Object.values(own)) expect(p.skippable?.dispatch).toBeUndefined();
     const profile = own['ci-reuse/free-tests']!;
-    const jobs = [...profile.jobs.map(name => ({ name, conclusion: name === 'macos-named-regressions' ? 'skipped' : 'success' })), { id: 7, name: 'docs-scope', conclusion: 'success' }];
+    const jobs = [...profile.jobs.map(name => ({ name, conclusion: name === 'typecheck' ? 'skipped' : 'success' })), { id: 7, name: 'docs-scope', conclusion: 'success' }];
     const w = world({ run: { ...world().run, path: '.github/workflows/free-tests.yml' }, jobs, artifact: { run_id: 100, run_attempt: 1, event: 'workflow_dispatch', sha: HEAD, tree: TREE, files: ['test/a.test.ts'], tests: 1, os: 'Linux' } });
-    const v = verify(w, { profile, log: '2026-10-29T10:01:02.1000000Z GSTACK_SKIP macos-named-regressions' });
+    const v = verify(w, { profile, log: '2026-10-29T10:01:02.1000000Z GSTACK_SKIP typecheck' });
     expect(v.ok ? 'ok' : [v.reason, v.detail.includes('workflow_dispatch')]).toEqual(['job_skipped', true]);
   });
 

@@ -3816,6 +3816,12 @@ _pw_detect_missing_libs() {
 _pw_is_sandbox_err() {
   printf '%s' "${1:-}" | grep -qiE 'No usable sandbox|Chromium sandboxing failed|apparmor_restrict_unprivileged_userns|unprivileged user namespaces|crbug\.com/357670|crbug\.com/638180|SUID sandbox helper binary|Running as root without --no-sandbox'
 }
+# On Windows the probe takes about 10 seconds to find no browser. With no
+# Chromium in Playwright's folder there is none to find, so install at once.
+_pw_no_chromium_yet() {
+  [ "$IS_WINDOWS" -eq 1 ] && [ -z "${GSTACK_CHROMIUM_PATH:-}${PLAYWRIGHT_BROWSERS_PATH:-}" ] && [ -d "${LOCALAPPDATA:-}" ] || return 1
+  ! ls "$LOCALAPPDATA/ms-playwright" 2>/dev/null | grep '^chromium' >/dev/null
+}
 _pw_probe_already_installed_os_block() {
   if [ "${_PW_PROBE_STAGE:-}" = "navigate" ] || [ "${_PW_PROBE_STAGE:-}" = "close" ]; then
     return 0
@@ -3907,7 +3913,7 @@ if [ "${GSTACK_SKIP_PLAYWRIGHT:-0}" = "1" ]; then
   _pw_fail skipped "GSTACK_SKIP_PLAYWRIGHT=1 — Chromium install skipped by request (#913)"
 elif [ -n "${_PLAYWRIGHT_UNSUPPORTED_ARCH:-}" ] && [ -z "${GSTACK_CHROMIUM_PATH:-}" ]; then
   _pw_fail unsupported-platform "Ubuntu 26.04 architecture $_PLAYWRIGHT_UNSUPPORTED_ARCH has no supported Playwright Chromium fallback; no browser install attempted"
-elif ! ensure_playwright_browser; then
+elif _pw_no_chromium_yet || ! ensure_playwright_browser; then
   if _pw_probe_already_installed_os_block; then
     _pw_record_probe_failure
   else

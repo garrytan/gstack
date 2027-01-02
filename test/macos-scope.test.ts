@@ -1,8 +1,8 @@
 /**
- * GST-4288 (docs/pregate.md#macos-scope): free-tests.yml skips macos-named-regressions on a pull request that reaches
- * none of its tests or inputs. The classifier runs the job on any doubt, the workflow skips it only on the docs-scope
- * job's explicit run_macos=false, the aggregate refuses every other skip, and a run that skipped it never records
- * macOS in its tested tree or stands in for a main push.
+ * GST-4288 (docs/pregate.md#macos-scope): the required free-tests check does not wait for macos-named-regressions on a
+ * pull request that reaches none of its tests or inputs. The classifier waits on any doubt, only the docs-scope job's
+ * explicit run_macos=false ends the wait, a run that did not wait never records macOS in its tested tree, and a run
+ * without both macOS parts never stands in for a main push.
  */
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -196,7 +196,6 @@ describe('free-tests.yml wiring', () => {
     const steps = free['docs-scope'].steps as any[];
     const at = steps.findIndex(s => s.id === 'macos');
     expect(at).toBeGreaterThan(steps.findIndex(s => s.uses === './.github/actions/docs-scope'));
-    expect(free['docs-scope'].outputs.run_macos).toBe('${{ steps.macos.outputs.run_macos }}');
     const run: string = steps[at].run;
     expect(run).toContain('bun --no-env-file --config=/dev/null .docs-scope-base/bin/gstack-macos-scope --repo "$GITHUB_WORKSPACE" --base HEAD^1 --head HEAD --github-output "$GITHUB_OUTPUT"');
     expect(run).toContain("if [ ! -f .docs-scope-base/bin/gstack-macos-scope ]; then");
@@ -204,25 +203,15 @@ describe('free-tests.yml wiring', () => {
     expect(run.trimEnd().endsWith('exit 0')).toBe(true);
   });
 
-  test('macos-named-regressions skips only when docs-scope succeeded and said run_macos=false; no other job reads it', () => {
-    const cond = (free['macos-named-regressions'].if as string).replace(/^\$\{\{\s*|\s*\}\}$/g, '');
-    const runs = (docsScope: string, runMacos: string, docsOnly = 'false') => new Function(`return (${cond
-      .replace('!cancelled()', 'true').replace(/needs\.reuse\.result/g, '"skipped"').replace(/needs\.reuse\.outputs\.reused/g, '""')
-      .replace(/needs\.docs-scope\.result/g, JSON.stringify(docsScope)).replace(/needs\.docs-scope\.outputs\.docs_only/g, JSON.stringify(docsOnly))
-      .replace(/needs\.docs-scope\.outputs\.run_macos/g, JSON.stringify(runMacos))});`)() as boolean;
-    expect(runs('success', 'false')).toBe(false);
-    expect(runs('success', 'true')).toBe(true);
-    expect(runs('success', '')).toBe(true);
-    expect(runs('failure', 'false')).toBe(true);
-    expect(runs('skipped', '')).toBe(true);
-    expect(runs('success', 'true', 'true')).toBe(false);
-    for (const [name, job] of Object.entries(free)) {
-      if (name === 'macos-named-regressions' || name === 'free-tests') continue;
-      expect([name, JSON.stringify(job).includes('run_macos') && name !== 'docs-scope']).toEqual([name, false]);
-    }
+  test('the macOS job waits for no other job of a pull request, and its parts run every step for part 1 or part 2 or both', () => {
+    const job = free['macos-named-regressions'];
+    expect(job.needs).toBe('reuse');
+    expect(job.if).toBe("${{ !cancelled() && (needs.reuse.result != 'success' || needs.reuse.outputs.reused != 'true') }}");
+    expect(job.strategy).toEqual({ 'fail-fast': false, matrix: { part: [1, 2] } });
+    for (const s of job.steps) expect([s.name ?? s.uses, [undefined, 'matrix.part == 1', 'matrix.part == 2'].includes(s.if)]).toEqual([s.name ?? s.uses, true]);
   });
 
-  test('the aggregate accepts a skipped macOS job only on a pull request whose docs-scope said run_macos=false', () => {
+  test('the required check passes without the macOS job only on a pull request whose docs-scope said run_macos=false', () => {
     expect(free['docs-scope'].steps.find((s: any) => s.name === NO_MACOS_STEP).if).toBe("steps.macos.outputs.run_macos == 'false'");
     const steps = (names: readonly string[]) => names.map(name => ({ name, conclusion: 'success' }));
     const go = (over: { event?: string; scope?: string; said?: string[]; macos?: string; typecheck?: string } = {}) => watchVerdict([
@@ -231,12 +220,13 @@ describe('free-tests.yml wiring', () => {
       { name: 'free-suite (1)', status: 'completed', conclusion: 'success', steps: steps(LAST_STEPS['free-suite']) },
       { name: 'typecheck', status: 'completed', conclusion: over.typecheck ?? 'success', steps: steps(LAST_STEPS.typecheck) },
       { name: 'quick-bun-default', status: 'completed', conclusion: 'success', steps: steps(LAST_STEPS['quick-bun-default']) },
-      { name: 'macos-named-regressions', status: 'completed', conclusion: over.macos ?? 'skipped', steps: over.macos === 'success' ? steps(LAST_STEPS['macos-named-regressions']) : [] },
+      { name: 'macos-named-regressions (1)', status: 'completed', conclusion: 'success', steps: steps(LAST_STEPS['macos-named-regressions (1)']) },
+      { name: 'macos-named-regressions (2)', status: 'completed', conclusion: over.macos ?? 'skipped', steps: over.macos === 'success' ? steps(LAST_STEPS['macos-named-regressions (2)']) : [] },
     ], { shards: [1], pullRequest: (over.event ?? 'pull_request') === 'pull_request' });
-    expect(go()).toEqual({ state: 'tested', macos: 'skipped' });
+    for (const macos of ['skipped', 'cancelled', 'failure']) expect(go({ macos })).toEqual({ state: 'tested', macos: 'skipped' });
     expect(go({ macos: 'success', said: [] })).toEqual({ state: 'tested', macos: 'success' });
     expect(go({ macos: 'success', event: 'push', scope: 'skipped', said: [] })).toEqual({ state: 'tested', macos: 'success' });
-    for (const bad of [{ event: 'push' }, { event: 'workflow_dispatch' }, { scope: 'failure' }, { said: [] }, { macos: 'cancelled' }, { macos: 'failure' }, { typecheck: 'skipped' }]) expect([bad, go(bad).state]).toEqual([bad, 'failed']);
+    for (const bad of [{ event: 'push' }, { event: 'workflow_dispatch' }, { scope: 'failure' }, { said: [] }, { said: [], macos: 'cancelled' }, { said: [], macos: 'failure' }, { typecheck: 'skipped' }]) expect([bad, go(bad).state]).toEqual([bad, 'failed']);
   });
 
   test.skipIf(!Bun.which('bash'))('the tested tree records macOS only when the macOS job succeeded', () => {
@@ -254,32 +244,30 @@ describe('free-tests.yml wiring', () => {
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test('ci-reuse/free-tests lets docs-scope skip the macOS job and declares every file the macOS step reads', () => {
+  test('ci-reuse/free-tests wants both macOS parts and lets nothing skip them', () => {
     const p = JSON.parse(fs.readFileSync(path.join(ROOT, '.gstack/pregate.json'), 'utf8')).run_profiles['ci-reuse/free-tests'];
-    expect(p.skippable.gate).toBe('docs-scope');
-    expect(p.skippable.jobs).toContain('macos-named-regressions');
-    expect(p.skippable.scripts).toEqual(expect.arrayContaining(['bin/gstack-macos-scope', 'lib/macos-scope.ts', 'lib/pregate/import-graph.ts', 'lib/pregate/workflows.ts']));
+    expect(p.jobs).toEqual(expect.arrayContaining(free['macos-named-regressions'].strategy.matrix.part.map((part: number) => `macos-named-regressions (${part})`)));
+    expect(p.skippable).toMatchObject({ gate: 'docs-scope', jobs: ['typecheck'] });
     for (const f of p.skippable.scripts) expect([f, fs.existsSync(path.join(ROOT, f))]).toEqual([f, true]);
   });
 });
 
-describe('a pull_request run that skipped the macOS job as evidence', () => {
+describe('a pull_request run as evidence when the required check did not wait for the macOS job', () => {
   const HEAD = 'a'.repeat(40), MERGE = 'b'.repeat(40), TREE = 'c'.repeat(40);
   const profile = JSON.parse(fs.readFileSync(path.join(ROOT, '.gstack/pregate.json'), 'utf8')).run_profiles['ci-reuse/free-tests'] as RunProfile;
-  const jobs: ApiJob[] = [...profile.jobs.map(name => ({ name, conclusion: name === 'macos-named-regressions' ? 'skipped' : 'success', completed_at: '2026-11-30T00:20:00Z' })), { name: 'docs-scope', conclusion: 'success', completed_at: '2026-11-30T00:05:00Z' }];
+  const jobs: ApiJob[] = [...profile.jobs.map(name => ({ name, conclusion: 'success', completed_at: '2026-11-30T00:20:00Z' })), { name: 'docs-scope', conclusion: 'success', completed_at: '2026-11-30T00:05:00Z' }];
+  let macos = { name: 'macos-named-regressions (2)', conclusion: 'success' };
   const deps: RunDeps = {
     run: id => ({ id, run_attempt: 1, status: 'completed', conclusion: 'success', event: 'pull_request', head_sha: HEAD, head_branch: 'feat', path: '.github/workflows/free-tests.yml', created_at: '2026-11-30T00:00:00Z', run_started_at: '2026-11-30T00:00:00Z', updated_at: '2026-11-30T00:21:00Z', repository: { full_name: 'garrytan/gstack' }, head_repository: { full_name: 'garrytan/gstack' } }),
     runsForHead: () => [],
-    jobs: () => jobs,
+    jobs: () => jobs.map(job => (job.name === macos.name ? { ...job, ...macos } : job)),
     artifact: id => ({ run_id: id, run_attempt: 1, event: 'pull_request', sha: MERGE, head_sha: HEAD, tree: TREE, os: ['Linux', 'Windows'], files: ['test/a.test.ts'], tests: 3 }),
     commitTree: () => TREE,
   };
-  const verify = (unchanged?: () => string | null) => verifyRun(deps, { repo: 'garrytan/gstack', runRef: '7', profileName: 'ci-reuse/free-tests', profile, now: new Date('2026-11-30T01:00:00Z'), ...(unchanged ? { unchanged } : {}) });
-  test('a main push never reuses it, so main always runs the macOS job', () => {
+  const verify = () => verifyRun(deps, { repo: 'garrytan/gstack', runRef: '7', profileName: 'ci-reuse/free-tests', profile, now: new Date('2026-11-30T01:00:00Z'), unchanged: () => null });
+  test('it counts once both macOS parts passed, and never with one skipped', () => {
+    expect(verify()).toMatchObject({ ok: true, evidence: { files: ['test/a.test.ts'] } });
+    macos = { ...macos, conclusion: 'skipped' };
     expect(verify()).toMatchObject({ ok: false, reason: 'job_skipped' });
-  });
-  test('the CI carry accepts it, naming the skipped job, while the gate inputs match the base, and refuses it when they differ', () => {
-    expect(verify(() => null)).toMatchObject({ ok: true, evidence: { skipped_jobs: ['macos-named-regressions'], files: ['test/a.test.ts'] } });
-    expect(verify(() => 'lib/macos-scope.ts differs from origin/main')).toMatchObject({ ok: false, reason: 'job_skipped' });
   });
 });

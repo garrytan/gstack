@@ -1748,15 +1748,12 @@ lists every tracked file. `DOCS_READER_TESTS` in `lib/docs-only.ts` names them (
 `test/docs-only.test.ts` fails on a new reader that is in neither `DOCS_READER_TESTS` nor `DOCS_READER_EXEMPT`.
 
 **CI.** In `free-tests.yml`, a `docs-scope` job checks out the merge ref with `fetch-depth: 2`
-and runs the base branch's classifier (`.github/actions/docs-scope`) on `HEAD^1..HEAD`; `windows-smoke.yml`
-runs `.github/actions/docs-scope` in-job on its own checkout so it does not spin up a duplicate Linux runner.
+and runs the base branch's classifier (`.github/actions/docs-scope`) on `HEAD^1..HEAD`.
 That is the exact tree CI tests, and a branch can't change the classifier that judges it.
-`typecheck` and `macos-named-regressions` skip only when `docs-scope` succeeded and said docs-only, so a
-crashed classifier runs everything. The shards and `quick-bun-default` don't wait for `docs-scope`, which would
-cost every other pull request 20 seconds or more, so they run on a docs-only one too, and its required check
-doesn't wait for them. A required check that is itself the suite, `windows-smoke`, always runs and skips its steps
-instead (`env.DOCS_ONLY`), because gstack's land counts only a check that concluded success, never a skipped
-one. `docs-lane` runs `scripts/check-doc-links.ts --base HEAD^1` and the docs reader tests. The required
+`typecheck` skips only when `docs-scope` succeeded and said docs-only, so a
+crashed classifier runs everything. The shards, `quick-bun-default` and the macOS job don't wait for `docs-scope`,
+which would cost every other pull request 20 seconds or more, so they run on a docs-only one too, and its required
+check doesn't wait for them. `windows-smoke` runs in full on every pull request. `docs-lane` runs `scripts/check-doc-links.ts --base HEAD^1` and the docs reader tests. The required
 `free-tests` aggregator always runs. On a docs-only pull request it passes only after `docs-lane` passed, and it
 records no `tested-tree`, so a push to main never reuses that run. Use the same jobs in another
 repository: copy `.github/actions/docs-scope`, add a `docs-scope` job, and gate each suite job with
@@ -1827,12 +1824,12 @@ gstack, or has no `docs-scope` job, gets the class in pregate, /gstack-ship and 
 ## macOS regressions on pull requests (GST-4288)
 
 GitHub's macOS runners for a personal account are shared five at a time, so `free-tests.yml`'s
-`macos-named-regressions` job waited 20 minutes or more for a runner while every Linux shard finished in under five.
-A pull request that can't reach that job's tests now skips it. Pushes to main and dispatch runs, land's merged-tree
-run included, always run it.
+`macos-named-regressions` job can wait 20 minutes or more for a runner while every Linux shard has finished.
+The job starts with every run, on two Macs, but the required check of a pull request that can't reach its tests
+doesn't wait for it. Pushes to main and dispatch runs, land's merged-tree run included, always wait.
 
-**What runs it.** `lib/macos-scope.ts` (CLI: `bin/gstack-macos-scope --base <ref> [--head <ref>]`) runs the job when
-any changed path, a rename's or deletion's old path included, either:
+**What the check waits for.** `lib/macos-scope.ts` (CLI: `bin/gstack-macos-scope --base <ref> [--head <ref>]`) says
+`run` when any changed path, a rename's or deletion's old path included, either:
 
 - matches `MACOS_ALWAYS_RUN`: `free-tests.yml` and `.github/actions/**`, `package.json`, `bun.lock`,
   `tsconfig.json`, `bunfig.toml` and its test preload `test-setup.ts`, `setup`, `scripts/build*`, `scripts/ci-*`,
@@ -1849,28 +1846,22 @@ any changed path, a rename's or deletion's old path included, either:
   names a directory counts every file under it.
 
 Type-only imports never run, and a path named only in a data table that a helper imports is not followed, so a
-change to such a file skips the job. An empty diff, more than 300 changed paths, a workflow whose macOS job names no
-test files, a base policy that can't be read, and any error run the job. A template change needs no rule of its own:
+change to such a file doesn't count. An empty diff, more than 300 changed paths, a workflow whose macOS job names no
+test files, a base policy that can't be read, and any error do. A template change needs no rule of its own:
 the freshness check already requires its regenerated output in the same diff.
 
 **CI.** The `docs-scope` job runs the base branch's copy of the classifier on the merge commit, `HEAD^1..HEAD`, after
 the docs-scope action, so a branch can't change the rule that judges it. It writes `run_macos=false` only for a
-pull request it skips, and `run_macos=true` when the base has no classifier yet or on any error. The macOS job skips
-only when `docs-scope` succeeded and said `run_macos=false`. The required `free-tests` check accepts a skipped
-macOS job only on a pull request where the `docs-scope` step that runs on that same answer passed, so a skip for any other reason, or a cancelled macOS job,
-fails it. A run that skipped the job records `os: [Linux, Windows]` in its `tested-tree`, without macOS.
+pull request that reaches none of it, and `run_macos=true` when the base has no classifier yet or on any error. The
+required `free-tests` check passes without the macOS job only on a pull request whose `docs-scope` job succeeded and
+ran the step for that answer; otherwise a skipped, cancelled or failed macOS part fails it. A run that didn't wait
+records `os: [Linux, Windows]` in its `tested-tree`, without macOS.
 
-**Reuse and the CI carry.** `ci-reuse/free-tests` lists `macos-named-regressions` as skippable behind the
-`docs-scope` gate and lists the classifier's files in `skippable.scripts`. A main push never reuses a pull request
-run that skipped the job (`job_skipped`: only the carry passes the gate-inputs check), so main runs it on every
-merged tree. `gstack-ci-carry` accepts the skip, naming it in the evidence's `skipped_jobs`, only while the
-workflow and the classifier's files match the base byte for byte. Pregate's own lane selection is looser on purpose
-(any literal path in a helper selects a test), so a branch may still owe
+**Reuse and the CI carry.** `ci-reuse/free-tests` names both macOS parts and lets nothing skip them, so a main push or
+`gstack-ci-carry` uses a pull request's run only when both passed, whether its required check waited or not. Pregate's
+own lane selection is looser on purpose (any literal path in a helper selects a test), so a branch may still owe
 `requires-remote free-tests.yml/macos-named-regressions`. `gstack-pregate clear --remote
-free-tests.yml/macos-named-regressions --run-url <green run at head>` clears it from the pull request's green run
-whether the job ran or was skipped by this scope, so nothing waits for a job CI chose not to run. The carry's
-`pregate.json/remote_gate` clear and `--stage tests --from-run` take the same skip under the same check as the
-carry: the workflow and the gate's scripts must match the base.
+free-tests.yml/macos-named-regressions --run-url <green run at head>` clears it from the pull request's green run.
 
 <a id="flaky-exception"></a>
 ## Owner-granted flaky exception

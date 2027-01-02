@@ -55,14 +55,22 @@ gstack_packs_list_skills() {
   _gstack_packs_parse_table "$1" | awk -F '\t' '$1 == "PACK" { print $3 }' | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/ $//'
 }
 
-gstack_packs_normalize_skill() {
-  local s
-  s="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's|^/||')"
-  case "$s" in
-    gstack-upgrade) printf '%s' "$s" ;;
-    gstack-*)       printf '%s' "${s#gstack-}" ;;
-    *)              printf '%s' "$s" ;;
+# _gstack_packs_normalize NAME — sets _GSTACK_SKILL to the normalized name. It
+# starts no process (20 ms each on Windows) unless NAME has a capital letter:
+# one setup asks this about 200 times.
+_gstack_packs_normalize() {
+  _GSTACK_SKILL="$1"
+  case "$_GSTACK_SKILL" in *[[:upper:]]*) _GSTACK_SKILL="$(printf '%s' "$_GSTACK_SKILL" | tr '[:upper:]' '[:lower:]')" ;; esac
+  _GSTACK_SKILL="${_GSTACK_SKILL#/}"
+  case "$_GSTACK_SKILL" in
+    gstack-upgrade) ;;
+    gstack-*) _GSTACK_SKILL="${_GSTACK_SKILL#gstack-}" ;;
   esac
+}
+
+gstack_packs_normalize_skill() {
+  _gstack_packs_normalize "$1"
+  printf '%s' "$_GSTACK_SKILL"
 }
 
 gstack_packs_validate_packs() {
@@ -90,7 +98,7 @@ gstack_packs_validate_includes() {
   all=" $(gstack_packs_list_skills "$file") "
   while IFS= read -r tok; do
     [ -n "$tok" ] || continue
-    norm="$(gstack_packs_normalize_skill "$tok")"
+    _gstack_packs_normalize "$tok"; norm="$_GSTACK_SKILL"
     case "$all" in
       *" $norm "*) ;;
       *)
@@ -167,7 +175,7 @@ EOF
 
   while IFS= read -r tok; do
     [ -n "$tok" ] || continue
-    norm="$(gstack_packs_normalize_skill "$tok")"
+    _gstack_packs_normalize "$tok"; norm="$_GSTACK_SKILL"
     case "$all_skills" in
       *" $norm "*) ;;
       *) echo "Error: unknown skill '$tok' in --include / skill_includes." >&2; return 1 ;;
@@ -203,7 +211,7 @@ gstack_packs_known_includes() {
   all=" $(gstack_packs_list_skills "$1") "
   while IFS= read -r tok; do
     [ -n "$tok" ] || continue
-    norm="$(gstack_packs_normalize_skill "$tok")"
+    _gstack_packs_normalize "$tok"; norm="$_GSTACK_SKILL"
     for r in ${GSTACK_RENAMED_SKILLS:-}; do [ "$norm" = "${r%%:*}" ] && norm="${r#*:}"; done
     case "$all" in *" $norm "*) out="${out:+$out,}$norm" ;; esac
   done <<EOF
@@ -219,7 +227,7 @@ gstack_packs_merge_includes() {
   all=" $(gstack_packs_list_skills "$file") "
   while IFS= read -r tok; do
     [ -n "$tok" ] || continue
-    norm="$(gstack_packs_normalize_skill "$tok")"
+    _gstack_packs_normalize "$tok"; norm="$_GSTACK_SKILL"
     case "$all" in
       *" $norm "*) ;;
       *) echo "Error: unknown skill '$tok' in --add-include / skill_includes. Check packs/skill-packs.json for valid skill names." >&2; return 1 ;;
@@ -240,7 +248,8 @@ gstack_skill_is_enabled() {
   local raw="$1" norm
   case "$raw" in gstack|_gstack-command|gstack-upgrade) return 0 ;; esac
   case "$GSTACK_ENABLED_SKILLS" in *" $raw "*) return 0 ;; esac
-  norm="$(gstack_packs_normalize_skill "$raw")"
+  _gstack_packs_normalize "$raw"
+  norm="$_GSTACK_SKILL"
   case "$norm" in gstack|gstack-upgrade) return 0 ;; esac
   case "$GSTACK_ENABLED_SKILLS" in *" $norm "*) return 0 ;; esac
   # Codex/external hosts name claude-code as gstack-claude-code (or gstack-claude).

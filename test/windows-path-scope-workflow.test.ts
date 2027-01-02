@@ -131,12 +131,12 @@ function prRepo(files: string[], lines: Record<string, string> = {}) {
 }
 
 describe('windows-smoke stays on every pull request', () => {
-  test('no paths filter, one windows-smoke job (docs-scope folded in-job), which always runs and skips smoke steps only when docs-scope said docs-only (R81)', () => {
+  test('no paths filter, and one windows-smoke job that waits for nothing', () => {
     expect(smoke.on.pull_request).toEqual({ branches: ['main'] });
     expect(smoke.on.push).toEqual({ branches: ['main'] });
     expect(Object.keys(smoke.jobs)).toEqual(['windows-smoke']);
     expect(smoke.jobs['windows-smoke'].needs).toBeUndefined();
-    expect(smoke.jobs['windows-smoke'].steps.some((st: any) => st.uses === './.github/actions/docs-scope')).toBe(true);
+    expect(smoke.jobs['windows-smoke'].if).toBeUndefined();
   });
 
   test('no Windows job that can skip is a required check, and the scoped aggregate always reports', () => {
