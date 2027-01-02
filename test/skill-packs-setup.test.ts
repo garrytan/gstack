@@ -892,8 +892,8 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     const names = () => fs.readdirSync(codexSkillsDir).filter((n) => /captain|goal/.test(n)).sort();
     const run = () => { const r = runCodex([]); expect(r.status, r.stdout + r.stderr).toBe(0); };
     run();
-    expect(names()).toEqual(['gstack-captain', 'gstack-take-goal-live-within-budget']);
-    const second = path.join(codexSkillsDir, 'gstack-take-goal-live-within-budget');
+    expect(names()).toEqual(['gstack-captain', 'gstack-use-when-goal-has-budget-or-spending-limit']);
+    const second = path.join(codexSkillsDir, 'gstack-use-when-goal-has-budget-or-spending-limit');
     const leads = /`(\.\.\/[^`]+)`/.exec(fs.readFileSync(path.join(second, 'SKILL.md'), 'utf-8'))![1]!;
     expect(fs.readFileSync(`${second}/${leads}`, 'utf-8')).toContain('gstack-crew captain');
     fs.writeFileSync(path.join(f.stateRoot, 'config.yaml'), 'disabled_skills: captain\n');
