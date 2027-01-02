@@ -31,8 +31,6 @@ One agent, the Captain, starts workers and answers to one person, the owner. Eac
 ~/.claude/skills/gstack/crew/bin/gstack-crew captain
 ```
 
-**Many tickets, or several machines?** `~/.claude/skills/gstack/crew/bin/gstack-crew backlog` says how.
-
 **Before the first worker,** write what the owner allows in `CREW.md`, with the date and their words. Ask only for what they haven't said:
 
 - What may the crew spend in a day, in dollars? No answer, no workers.
