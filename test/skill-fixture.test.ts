@@ -375,15 +375,6 @@ describe('real-skill pins: body/head extraction used by E2E fixtures', () => {
     expect(extractSkillBody(path.join(ROOT, 'context-restore'))).toContain('## If no saved contexts exist');
   });
 
-  test('the scoped Design render retains its original scope gate before the workflow', () => {
-    const file = path.join(ROOT, 'plan-design-review', 'SKILL.md');
-    const full = fs.readFileSync(file, 'utf-8');
-    const scopeStart = full.indexOf('## Scope gate');
-    const preamble = full.indexOf(SHARED_POINTER_HEADING);
-    expect(scopeStart).toBeGreaterThan(0); expect(preamble).toBeGreaterThan(scopeStart);
-    expect(extractSkillBody(file)).toContain(full.slice(scopeStart, preamble).trimEnd());
-  });
-
   // The union of skills installed by the routing + opus-47 discovery fixtures.
   const HEAD_EXTRACTED_SKILLS = [
     '', 'ship', 'review', 'plan-ceo-review', 'plan-eng-review',

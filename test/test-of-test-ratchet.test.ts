@@ -139,9 +139,12 @@ const BASELINE = [
   'test/plan-floor-review.test.ts',
   'test/plan-mode-evidence.test.ts',
   'test/plan-pending-question-pty.test.ts',
+  'test/plan-review-cases.test.ts', // replays captured DX checkpoint and handoff questions through the actor the DX finding-floor case uses; its template checks went with the pages' old hand-off menus
+  'test/plan-scope-selection.test.ts', // replays captured scope announcements through the PTY runners' detectors; its template checks went with the last scope gate
   'test/plan-seed-submission.test.ts',
   'test/plan-skill-read-permission.test.ts',
   'test/plan-skill-webfetch-permission.test.ts',
+  'test/planning-wave-prose.test.ts', // reads the generated /office-hours page, whose closing names the signals it counted
   'test/prosons-neutral-posture.test.ts', // C3: replays the two census false reds through the prosons neutral-posture detector
   'test/pty-askuserquestion-single-line.test.ts',
   'test/pty-numbered-option-indent-native.test.ts',

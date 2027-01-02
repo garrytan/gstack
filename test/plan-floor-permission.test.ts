@@ -521,7 +521,7 @@ for (const [kind, seed] of Object.entries({ceo:FORCING_FLOOR_CEO, eng:FORCING_FL
       expect(fixture.seed).toBe(seed.replace(requestedPlanPath,fixture.workingPlanPath!));
       expect(fs.readFileSync(path.join(fixture.cwd,'PLAN.md'),'utf8')).toBe(fixture.seed);
       expect(fs.readFileSync(path.join(fixture.cwd,'CLAUDE.md'),'utf8')).toContain(fixture.seed);
-      const git = Bun.spawnSync(['git','show','HEAD:PLAN.md'],{cwd:fixture.cwd});
+      const git = Bun.spawnSync(['git','show','HEAD:PLAN.md'],{cwd:fixture.cwd,timeout:30_000});
       expect(git.exitCode).toBe(0); expect(git.stdout.toString()).toBe(fixture.seed);
       expect(fs.existsSync(fixture.workingPlanPath!)).toBe(false);
     } finally { fixture.cleanup(); }

@@ -172,7 +172,6 @@ exec ${quote(Bun.which('cat')!)} "$@"
 const GENERATED_WITH_GUIDANCE = [
   // Sweep carriers (v1.79): every remaining synchronous Agent-dispatch site.
   'design-consultation/sections/proposal-and-preview.md',
-  'plan-design-review/SKILL.md',
 ];
 
 // The inverted, post-2.1.198-inert phrasings. Checked across every generated
