@@ -15,11 +15,11 @@ function planDesignSecondReader(ctx: TemplateContext): string {
   const bin = ctx.host === 'claude' ? ctx.paths.binDir : '~/.claude/skills/gstack/bin';
   const codex = ctx.host === 'codex';
   const run = codex
-    ? `cat <file> | ${bin}/gstack-claude-code --cwd . --access read-only --timeout-ms 300000`
-    : `${bin}/gstack-outside-voice run --runner codex-cli --effort medium --no-project-docs --timeout-ms 300000 --show --prompt <file>`;
+    ? `cat <file> | ${bin}/gstack-claude-code --cwd . --access read-only --role plan-review --timeout-ms 300000`
+    : `${bin}/gstack-outside-voice run --runner codex-cli --role plan-review --gate proposal --effort medium --no-project-docs --timeout-ms 300000 --show --prompt <file>`;
   return `**Then a second reader,** if \`command -v ${codex ? 'claude' : 'codex'}\` finds one: another company's model reads the finished plan once. Put this text, the user's request and the plan into a private file:
 
-> This plan for a screen is about to be built. Report only: two places that say different things; a rule that leaves the builder to guess, or that fails when the screen is empty, full, narrow, loading or changing; something users would have to find out for themselves; something added that nobody asked for and nobody needs. For each: the place, what goes wrong, the smallest fix. Nothing that would only be nice to have.
+> This plan for a screen is about to be built. Report only: two places that say different things; a rule that leaves the builder to guess, or that fails when the screen is empty, full, narrow, loading or changing; something users would have to find out for themselves; something added that nobody asked for and nobody needs. For each: the place, what goes wrong, the smallest fix. Nothing that would only be nice to have. End with one line: Recommendation: <the fix that matters most, or build it as it is> because <why>.
 
 Run \`${run}\` with a 6-minute timeout. Check each point yourself, repair the true ones and drop the rest. No answer: go on, and say so in half a sentence.`;
 }

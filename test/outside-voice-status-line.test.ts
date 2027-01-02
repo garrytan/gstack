@@ -194,6 +194,25 @@ describe('gstack-outside-voice prints its own OUTSIDE_STATUS line on every outco
     expect(argsOf([])).not.toContain('project_doc_max_bytes=0');
   });
 
+  test('--role plan-review picks the plan-review model and says so, and only when asked', () => {
+    const run = (extra: string[], config = '') => {
+      const sink = path.join(TMP, `args-${++counter}`);
+      const f = fixture({ FAKE_MODE: 'clean', ARGS_SINK: sink });
+      fs.writeFileSync(path.join(f.dir, '.codex', 'config.toml'), 'model = "gpt-5.6-terra"\n');
+      if (config) fs.writeFileSync(path.join(f.dir, 'state', 'config.yaml'), config);
+      const r = voice(f, extra);
+      expect(r.status).toBe(0);
+      return { model: fs.readFileSync(sink, 'utf8').split('\n').find(a => a.startsWith('model=')), stderr: r.stderr };
+    };
+    const general = run([]);
+    expect(general.stderr).not.toContain('plan_review_tier');
+    const frontier = run(['--role', 'plan-review']);
+    expect(frontier.model).not.toBe(general.model);
+    expect(frontier.stderr).toContain('NOTICE: gstack plan reviews now use an independent plan-review model');
+    expect(run(['--role', 'plan-review'], 'plan_review_tier: smart\n').model).not.toBe(frontier.model);
+    expect(run(['--role', 'plan-review'], 'plan_review_tier: host\n').model).toBe('model=gpt-5.6-terra');
+  });
+
   test('--effort is the default reasoning effort; GSTACK_CODEX_EFFORT outranks it and an invalid one stops before Codex', () => {
     const effortOf = (extra: Record<string, string>) => {
       const sink = path.join(TMP, `args-${++counter}`);

@@ -54,6 +54,8 @@ export interface RunnerRequest {
   binDir?: string;
   /** codex-cli: the gate's default reasoning effort, resolved by gstack-codex-probe check-effort (GSTACK_CODEX_EFFORT, then config codex_effort, then this); unset keeps high. */
   effort?: string;
+  /** codex-cli: pick the model as plan reviews do (config plan_review_tier); the autoplan and spec gates always do. */
+  role?: 'plan-review';
   /** codex-cli: start without the project's AGENTS.md, for a prompt that already holds what to read. */
   noProjectDocs?: boolean;
   /** codex-cli: grace period in milliseconds between SIGTERM and SIGKILL on cancel or timeout (defaults to 10000). */
@@ -244,7 +246,7 @@ class CodexCliRunner implements OutsideRunner {
     if (clash) return finish({ ...base, status: 'failed', exit: 2, reason: 'prompt_is_output', detail: clash }, started);
     const probe = path.join(req.binDir ?? DEFAULT_BIN, 'gstack-codex-probe');
     if (req.model) env.GSTACK_CODEX_MODEL = req.model;
-    const role = req.gate === 'autoplan' || req.gate === 'spec' ? ['--role', 'plan-review'] : [];
+    const role = req.role || req.gate === 'autoplan' || req.gate === 'spec' ? ['--role', 'plan-review'] : [];
     const select = runScriptSync(probe, ['select-model', 'exec', ...(req.model ? ['--model', req.model] : []), ...role], { cwd: req.cwd, env, encoding: 'utf8', timeout: 60_000, windowsHide: true });
     const selOut = select.stdout ?? '';
     const selected = /^CODEX_SEL: (.+)$/m.exec(selOut)?.[1]?.trim();
@@ -258,6 +260,7 @@ class CodexCliRunner implements OutsideRunner {
     if (!CODEX_SANDBOX_VALUES.has(sandbox)) {
       return finish({ ...base, status: 'unavailable', exit: 1, reason: 'model_unselected', detail: `select-model returned unsupported sandbox ${JSON.stringify(sandbox)}` }, started);
     }
+    if (role.length && select.stderr) process.stderr.write(select.stderr);
     let effort = 'high';
     if (req.effort) {
       const check = runScriptSync(probe, ['check-effort', req.effort], { cwd: req.cwd, env, encoding: 'utf8', timeout: 30_000, windowsHide: true });
