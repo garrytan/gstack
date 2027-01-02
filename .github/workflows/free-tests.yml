@@ -348,7 +348,7 @@ jobs:
           bash scripts/ci-side-by-side.sh \
             'Codex probe and shell tools: bun test --timeout=30000 test/codex-probe-subcommands.test.ts test/spec-template-invariants.test.ts test/hook-json-string.test.ts test/regression-issue3024-zsh-sourced-helpers.test.ts test/regression-issue3680-ubicloud-bsd-userland.test.ts test/regression-issue4981-bsd-mv-publish.test.ts' \
             'browser and guards: bun test --timeout=30000 browse/test/chromium-profile-isolation.test.ts browse/test/proxy-env-daemon.test.ts browse/test/proxy-direct-launch-args.test.ts test/freeze-session-scope.test.ts' \
-            'careful: bun test --timeout=30000 test/careful-search-pattern.test.ts' \
+            'careful: bun test --timeout=30000 test/careful-search-pattern.test.ts test/destructive-guard-fast.test.ts' \
             'agent ownership and linked settings: TMPDIR=/tmp bun test browse/test/terminal-agent-lifecycle.test.ts browse/test/terminal-agent-native-observation.test.ts browse/test/terminal-agent-watchdog.test.ts browse/test/server-embedder-terminal-port.test.ts browse/test/server-factory.test.ts test/gstack-settings-hook-symlink.test.ts test/gstack-settings-hook-schema-aware.test.ts'
 
   typecheck:
