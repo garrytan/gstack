@@ -35,6 +35,17 @@ const smoke = Bun.YAML.parse(read('.github/workflows/windows-smoke.yml')) as any
 const toShell = (p: string) => p.split(path.sep).join('/');
 const CAN_RUN = !!Bun.which('bash') && !!Bun.which('git');
 
+test("no Windows job ends a program with bash's own kill, which can take Windows down with it", () => {
+  const dir = path.join(ROOT, '.github/workflows');
+  const found = fs.readdirSync(dir).filter(f => f.endsWith('.yml')).flatMap(f => {
+    const jobs = (Bun.YAML.parse(fs.readFileSync(path.join(dir, f), 'utf8')) as any).jobs ?? {};
+    return Object.entries<any>(jobs).filter(([, job]) => JSON.stringify([job['runs-on'], job.strategy?.matrix ?? '']).includes('windows'))
+      .flatMap(([name, job]) => (job.steps ?? []).filter((step: any) => /(?:^|[\s;'"&|])kill\s+(?!-0\b)/m.test(String(step.run ?? '').replace(/^\s*#.*$/gm, '')))
+        .map((step: any) => `${f}/${name}: ${step.name ?? step.run}`));
+  });
+  expect(found).toEqual([]);
+});
+
 const PKG = (version: string, deps = '"a": "1.0.0"') => `{\n  "name": "gstack",\n  "version": "${version}",\n  "dependencies": {\n    ${deps}\n  }\n}\n`;
 
 function git(cwd: string, args: string[]): string {

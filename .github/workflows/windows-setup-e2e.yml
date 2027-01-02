@@ -208,7 +208,8 @@ jobs:
           test -f "$BROWSE" || (echo "MISSING: installed browse" && exit 1)
           bun -e 'Bun.serve({ hostname: "127.0.0.1", port: 47123, fetch: () => new Response("<title>gstack e2e</title><h1>gstack-windows-chain-ok</h1>", { headers: { "content-type": "text/html" } }) }); setInterval(() => {}, 1 << 30);' &
           PAGE_PID=$!
-          trap 'kill "$PAGE_PID" 2>/dev/null || true; "$BROWSE" stop >/dev/null 2>&1 || true' EXIT
+          # Not bash's own kill: on Windows it also ends programs whose long-gone parent had this number, Windows itself included.
+          trap 'taskkill //F //PID "$(cat "/proc/$PAGE_PID/winpid")" >/dev/null 2>&1 || true; "$BROWSE" stop >/dev/null 2>&1 || true' EXIT
           UNRELATED="$RUNNER_TEMP/unrelated-dir"
           mkdir -p "$UNRELATED" && cd "$UNRELATED"
           set +e
