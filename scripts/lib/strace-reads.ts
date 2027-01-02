@@ -37,6 +37,19 @@ const PRELOADED = 'test-setup.ts';
 /** A name `git ls-files` leaves out, without wildcards. */
 const LEFT_OUT = /^:(?:!|\^|\(exclude\))([^*?[\]:()!^]+)$/;
 const CODE = /\.[cm]?[jt]sx?$/;
+/** These open git's index too, but answer from its names, or from .gitignore for the paths they are given. */
+const NAMES_ONLY = new Set(['check-ignore', 'config', 'for-each-ref', 'rev-parse', 'tag']);
+
+/** The git command of a command line, what follows it, and the folder it runs in. */
+function gitCommand({ args, cwd }: Image): { command: string; rest: string[]; folder: string } {
+  let at = 1;
+  let folder = cwd;
+  for (; at < args.length && args[at]!.startsWith('-'); at += 1) {
+    if (args[at] === '-C') folder = path.resolve(folder, args[at + 1] ?? '');
+    if (args[at] === '-C' || args[at] === '-c') at += 1;
+  }
+  return { command: args[at] ?? '', rest: args.slice(at + 1), folder };
+}
 
 const unquote = (text: string) => (text.includes('\\')
   ? Buffer.from(text.replace(/\\(x[0-9a-f]{2}|[0-7]{1,3}|.)/gs, (_, e: string) => (e[0] === 'x' ? String.fromCharCode(parseInt(e.slice(1), 16))
@@ -92,12 +105,19 @@ export class StraceReads {
     for (const image of this.images) {
       const git = /^git(\.|-|$)/.test(image.program);
       for (const file of image.opened) touch.add(file);
-      index ||= image.index;
+      const { command, rest, folder } = git ? gitCommand(image) : { command: '', rest: [], folder: '' };
+      // `show <full commit>:<file>` gives the same bytes in every checkout.
+      if (command === 'show' && rest.length === 1 && /^[0-9a-f]{40}:./.test(rest[0]!)) continue;
       history ||= image.objects;
+      if (NAMES_ONLY.has(command) && !rest.some(arg => arg.startsWith(':') || arg === '--stdin')) {
+        if (command === 'check-ignore') for (const file of image.looked) touch.add(file);
+        continue;
+      }
+      index ||= image.index;
       // Git compares what it lists and looks at with its index, and both are the same in every clean checkout.
       const indexed = image.index || (git && image.listed.size > 0);
       if (indexed) {
-        const named = git && image.cwd === this.root && image.args.includes('ls-files') ? image.args.flatMap(arg => LEFT_OUT.exec(arg)?.[1]?.replace(/\/$/, '') ?? []) : [];
+        const named = command === 'ls-files' && folder === this.root ? rest.flatMap(arg => LEFT_OUT.exec(arg)?.[1]?.replace(/\/$/, '') ?? []) : [];
         except = except ? except.filter(file => named.includes(file)) : named;
       }
       if (git) { index ||= indexed; continue; }
