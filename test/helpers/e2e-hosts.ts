@@ -72,7 +72,7 @@ const CLAUDE_ONLY: Readonly<Record<ClaudeOnlyReason, readonly string[]>> = {
   pty: ['office-hours-auto-mode', 'plan-design-with-ui-scope', 'plan-mode-no-op'],
   sdk: ['auq-format-gate'],
   subagents: [],
-  'skill-tool': ['skillify-approval-reject', 'skillify-happy-path', 'skillify-provenance-refusal'],
+  'skill-tool': ['review-repairs-and-names-open', 'plan-ceo-review-finds-existing', 'skillify-approval-reject', 'skillify-happy-path', 'skillify-provenance-refusal'],
   hermetic: ['hermetic-canary', 'hermetic-sentinel'],
   'self-host': ['safety-codex-consult-embed'],
   rework: ['review-dashboard-via', 'review-gate-integrity',

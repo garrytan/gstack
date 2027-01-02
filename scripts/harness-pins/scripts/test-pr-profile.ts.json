@@ -1,1 +1,1 @@
-{"blob":"93ed846bdeb9f5a0adbcf93d58435505dcfa7a7d","since":11,"nonBehavioral":"Adds ci-caches.yml, a workflow that only saves caches, to the free-lane list; no case or verdict reads it."}
+{"blob":"e7d84353b69aa05aafedafb1f06ecad9ba277fa8","since":11,"nonBehavioral":"two new gate cases join the PR profile; no existing case, trial or verdict changes"}
