@@ -40,7 +40,7 @@ const GENERATIONS = 'generations';
 const AT_REST = ['gate_pending', 'amend_pending', 'complete', 'reviewed', 'incomplete'];
 const FOREIGN_LOCK_STALE_MS = 10 * 60_000;
 interface CheckpointManifest {
-  schema_version: 1; run: string; status: string; gate_rev: number; revision: number; at: string; host: string; gstack_version?: string;
+  schema_version: 1; run: string; status: string; gate_rev: number; revision: number; at: string; host: string; gstack_version?: string; owner?: string;
   files: Record<string, string>;
   plan_input?: { original: string; file: string; sha256: string };
 }
@@ -159,8 +159,9 @@ export function checkpointRun(out: string, env: NodeJS.ProcessEnv = process.env,
     const input = state.plan_input && !inside(state.out, path.resolve(state.plan_input)) && fs.existsSync(state.plan_input) ? state.plan_input : undefined;
     const planFile = input ? `plan-input/${path.basename(input)}` : undefined;
     if (input) copy(input, path.join(tmp, planFile!));
+    const owner = process.env.GSTACK_CHECKPOINT_OWNER;
     const m: CheckpointManifest = { schema_version: 1, run: state.run, status: state.status, gate_rev: state.gate_rev ?? 0, revision: state.revision, at: now(), host: os.hostname(),
-      ...(state.gstack_version ? { gstack_version: state.gstack_version } : {}), files, ...(input ? { plan_input: { original: input, file: planFile!, sha256: sha256File(path.join(tmp, planFile!)) } } : {}) };
+      ...(state.gstack_version ? { gstack_version: state.gstack_version } : {}), ...(owner ? { owner } : {}), files, ...(input ? { plan_input: { original: input, file: planFile!, sha256: sha256File(path.join(tmp, planFile!)) } } : {}) };
     fs.writeFileSync(path.join(tmp, 'restore.md'), restoreIndex(m, collection));
     fs.writeFileSync(path.join(tmp, MANIFEST), JSON.stringify(m, null, 2) + '\n');
     fs.mkdirSync(path.join(collection, GENERATIONS), { recursive: true });
@@ -274,4 +275,45 @@ export function restoreCheckpoint(from: string, out: string): string[] {
       fs.rmSync(staging, { recursive: true, force: true });
     }
   }));
+}
+
+/** Remove finished run collections older than `days` days. Skips runs still open (gate_pending/amend_pending). */
+export function pruneOldGenerations(root: string, days: number, nowMs: number = Date.now()): string[] {
+  const removed: string[] = [];
+  if (!fs.existsSync(root)) return removed;
+  const cutoff = nowMs - days * 86400000;
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const collection = path.join(root, entry.name);
+    if (!fs.existsSync(path.join(collection, GENERATIONS))) continue;
+    // determine open status
+    let open = false;
+    try {
+      const cur = JSON.parse(fs.readFileSync(path.join(collection, CURRENT), 'utf8'));
+      if (cur?.status === 'gate_pending' || cur?.status === 'amend_pending') open = true;
+    } catch { /* legacy: inspect generations */ }
+    if (!open) {
+      try {
+        for (const g of fs.readdirSync(path.join(collection, GENERATIONS))) {
+          const m = JSON.parse(fs.readFileSync(path.join(collection, GENERATIONS, g, MANIFEST), 'utf8'));
+          if (m?.status === 'gate_pending' || m?.status === 'amend_pending') { open = true; break; }
+        }
+      } catch { /* ignore */ }
+    }
+    if (open) continue;
+    let mtime = 0;
+    try { mtime = fs.statSync(collection).mtimeMs; } catch { continue; }
+    // use newest generation mtime if available
+    try {
+      for (const g of fs.readdirSync(path.join(collection, GENERATIONS))) {
+        const st = fs.statSync(path.join(collection, GENERATIONS, g));
+        if (st.mtimeMs > mtime) mtime = st.mtimeMs;
+      }
+    } catch { /* ignore */ }
+    if (mtime < cutoff) {
+      fs.rmSync(collection, { recursive: true, force: true });
+      removed.push(collection);
+    }
+  }
+  return removed;
 }
