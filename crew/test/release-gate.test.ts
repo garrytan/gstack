@@ -1164,7 +1164,7 @@ describe('release gate: pre-persisted nonce reconciliation', () => {
 
 describe('release gate: what a red case blocks, and what is rerun after a fix', () => {
   const FAILING = 'review-sql-injection';
-  const OTHER = 'plan-mode-no-op';
+  const OTHER = 'office-hours-auto-mode';
   /** A repository whose planner can rerun chosen cases, on Stable too. */
   function rerunFixture() {
     const f = fixture();
@@ -1267,7 +1267,7 @@ describe('release gate: what a red case blocks, and what is rerun after a fix', 
   });
 
   /** The paid report's own files for the 2026-10-03 gate run (test/fixtures/paid-report-census), after `edit`: two cases that pass, each in its own shard. */
-  const NOOP = 'plan-mode-no-op', RETRO = 'retro-base-branch';
+  const NOOP = 'office-hours-auto-mode', RETRO = 'retro-base-branch';
   function reported(inputs: Record<string, string>, edit: (dir: string, slice: any, manifest: any) => void, again: 'same' | 'overload' | 'lost' = 'same'): Outcome {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-report-'));
     roots.push(dir);
@@ -1298,7 +1298,7 @@ describe('release gate: what a red case blocks, and what is rerun after a fix', 
   const overloaded = (shard: string) => fs.writeFileSync(path.join(shard, 'session-ledger.jsonl'), JSON.stringify({ key: 'k', runner: 'agent-sdk', started_at: 't', elapsed_ms: 1, end: 'api_error', evidence: OVERLOAD, billed: false }) + '\n');
   /** One case's shard failed; `message` is what its test said. */
   const fails = (dir: string, slice: any, id: string, message: string) => {
-    const slug = id === NOOP ? 'skill-e2e-plan-mode-no-op' : 'skill-e2e-retro';
+    const slug = id === NOOP ? 'skill-e2e-office-hours-auto-mode' : 'skill-e2e-retro';
     const xml = path.join(dir, 'paid-slice-1-a1/shards', slug, 'junit.xml');
     fs.writeFileSync(xml, fs.readFileSync(xml, 'utf8').replace(/(<testcase name="[^"]*"[^>]*?) \/>/, '$1><failure type="AssertionError" message="' + message + '" /></testcase>'));
     if (message === OVERLOAD) overloaded(path.dirname(xml));
@@ -1335,7 +1335,7 @@ describe('release gate: what a red case blocks, and what is rerun after a fix', 
   // failure and one lost shard is green, or the fix of the failure reuses a pass the lost case never had; why_new=a lost shard is one unparsed line in the
   // printed report; seam=fake gh, with the paid report's own output
   test('a case that never ran beside a failing one is not a pass: an existing failure does not release it, and a fix runs it', () => {
-    const lost = (dir: string, slice: any) => { fails(dir, slice, RETRO, BUG); slice.outcomes = slice.outcomes.filter((o: any) => !o.files[0].includes('no-op')); };
+    const lost = (dir: string, slice: any) => { fails(dir, slice, RETRO, BUG); slice.outcomes = slice.outcomes.filter((o: any) => !o.files[0].includes('auto-mode')); };
     const existing = rerunFixture();
     const same = fakeGh((inputs) => reported(inputs, (dir, slice) => (inputs.expected_sha === existing.stable ? fails(dir, slice, RETRO, BUG) : lost(dir, slice))));
     expect(run(existing, same.gh).action).toBe('failed');
