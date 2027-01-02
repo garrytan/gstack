@@ -22,7 +22,7 @@ import { reassertDevice, refuseWhileDevice, screenshotTab } from './device-emula
 import { resolveConfig } from './config';
 import { filterSessionCookies } from './session-persist';
 import { didCommandResultNotReachPage, isProvablyReadOnlyCommand } from './error-diagnostics';
-import { containsNestedRunCode } from './run-code-constants';
+import { containsNestedRunCode, parseStrictPositiveTabId } from './run-code-constants';
 import type { Frame } from 'playwright';
 
 /**
@@ -345,8 +345,10 @@ export async function handleMetaCommand(
     }
 
     case 'tab': {
-      const id = parseInt(args[0], 10);
-      if (isNaN(id)) throw new Error('Usage: browse tab <id>');
+      // terminal-agent.ts adds --no-focus when it mirrors the user's own tab switch.
+      const ids = args.filter(a => a !== '--no-focus');
+      const id = ids.length === 1 ? parseStrictPositiveTabId(ids[0]) : null;
+      if (id === null) throw new Error('Usage: browse tab <id>');
       bm.switchTab(id);
       return `Switched to tab ${id}`;
     }
@@ -368,9 +370,11 @@ export async function handleMetaCommand(
     }
 
     case 'closetab': {
-      const id = args[0] ? parseInt(args[0], 10) : undefined;
+      if (args.length > 1) throw new Error('Usage: browse closetab [id]');
+      const id = args.length === 1 ? parseStrictPositiveTabId(args[0]) : undefined;
+      if (id === null) throw new Error('Usage: browse closetab [id]');
       await bm.closeTab(id);
-      return `Closed tab${id ? ` ${id}` : ''}`;
+      return `Closed tab${id !== undefined ? ` ${id}` : ''}`;
     }
 
     case 'tab-each': {
