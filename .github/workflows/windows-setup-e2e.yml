@@ -104,7 +104,7 @@ env:
   BUN_CONFIG_HTTP_IDLE_TIMEOUT: '30'
 
 jobs:
-  windows-setup:
+  windows-setup-browse:
     runs-on: windows-latest
     timeout-minutes: 35
 
@@ -233,7 +233,7 @@ jobs:
           echo "$EMPTY_OUT" | grep -q 'no flow to run' || (echo "empty chain lacks the usage error" && exit 1)
         shell: bash
 
-  windows-setup-ps1:
+  windows-setup:
     # setup.ps1, and the checks of this checkout that need no installed gstack.
     runs-on: windows-latest
     timeout-minutes: 35

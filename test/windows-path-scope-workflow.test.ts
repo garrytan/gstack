@@ -154,7 +154,7 @@ describe('Windows Setup E2E runs by install path', () => {
       'bin/gstack-state-root.sh', 'bin/gstack-migrate-claude-code', 'hosts/claude/hooks/**', 'docs/troubleshooting.md', `.github/workflows/${SETUP_FILE}`]) expect(paths).toContain(p);
     expect(new Set(paths).size).toBe(paths.length);
     for (const p of paths.filter(p => !p.includes('*'))) expect([p, fs.existsSync(path.join(ROOT, p))]).toEqual([p, true]);
-    expect(Object.keys(setupE2e.jobs)).toEqual(['windows-setup', 'windows-setup-ps1', 'windows-setup-recovery', 'held-install-journey', 'held-install-trial', 'held-install-later-release']);
+    expect(Object.keys(setupE2e.jobs)).toEqual(['windows-setup-browse', 'windows-setup', 'windows-setup-recovery', 'held-install-journey', 'held-install-trial', 'held-install-later-release']);
     for (const [name, job] of Object.entries<any>(setupE2e.jobs)) expect([name, job['runs-on'], job.needs, job.if]).toEqual([name, 'windows-latest', undefined, undefined]);
   });
 
