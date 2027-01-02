@@ -147,7 +147,8 @@ for (const [file, spec] of Object.entries(FILES)) {
       for (const [name, p] of profiles) {
         expect([name, p.events.sort()]).toEqual([name, ['pull_request', 'workflow_dispatch']]);
         expect([name, p.artifact]).toEqual([name, 'tested-tree']);
-        for (const job of p.jobs) expect([name, job, !!jobs[job] && !jobs[job].strategy]).toEqual([name, job, true]);
+        const named = Object.entries(jobs).filter(([, j]) => Array.isArray(j.strategy?.matrix?.part)).flatMap(([n, j]) => j.strategy.matrix.part.map((part: number) => `${n} (${part})`));
+        for (const job of p.jobs) expect([name, job, named.includes(job) || (!!jobs[job] && !jobs[job].strategy)]).toEqual([name, job, true]);
         expect(p.jobs).toContain(spec.aggregate);
         expect([name, /\.ya?ml\//.test(name)]).toEqual([name, false]);
       }

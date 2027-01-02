@@ -155,7 +155,7 @@ test('a record_durations dispatch times each Windows-safe file alone and uploads
   expect(job.steps.at(-1).if).toBe("always() && steps.seed.outcome == 'success'");
 });
 
-test('windows-smoke is the PR gate: every pull request and main push, one windows-latest job (in-job docs-scope, no separate observer or runner) that always runs, its steps skipped only when docs-scope said docs-only (R81)', () => {
+test('windows-smoke is the PR gate: every pull request and main push, one windows-latest job that always runs in full', () => {
   expect(Object.keys(smoke.on).sort()).toEqual(['pull_request', 'push', 'workflow_dispatch']);
   expect(smoke.on.pull_request).toEqual({ branches: ['main'] });
   expect(smoke.on.push).toEqual({ branches: ['main'] });
@@ -164,7 +164,7 @@ test('windows-smoke is the PR gate: every pull request and main push, one window
   const job = smoke.jobs['windows-smoke'];
   expect(job['runs-on']).toBe('windows-latest');
   expect(job.needs).toBeUndefined();
-  expect(job.steps.some((st: any) => st.uses === './.github/actions/docs-scope')).toBe(true);
+  expect(job.if).toBeUndefined();
   const step = (name: string) => job.steps.find((s: any) => s.name === name);
   expect(step('./setup installs into an isolated HOME').run).toContain('./setup --host claude');
   const start = step('The core skills start').run;

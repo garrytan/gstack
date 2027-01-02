@@ -221,8 +221,10 @@ made under another plan. The required `free-tests` job starts with the others an
 reads GitHub's list of the run's jobs every 3 seconds
 (`scripts/free-tests-watch.ts`). A job counts as passed once its last test step
 has, the first failure turns the check red, and a planned shard or required job
-that is missing never passes. `docs-scope` and `macos-named-regressions` keep
-their order, because a pull request that doesn't need a Mac should not take one.
+that is missing never passes. `macos-named-regressions` starts with the others on
+two Macs, each with its files side by side (`scripts/ci-side-by-side.sh`), and a
+pull request that reaches none of its tests doesn't wait for them
+([macOS scope](pregate.md#macos-scope)).
 
 A `workflow_dispatch` run may
 override them with `free_runner` (`ubuntu-24.04` or `ubicloud-standard-2`, `-4`, `-8` or `-16`),
