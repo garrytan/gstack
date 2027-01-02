@@ -889,8 +889,9 @@ EOI
     for _tk in "${_ROOT_DIR%/*}"/gstack-*/.gstack-owned; do
       [ -f "$_tk" ] || continue
       _tk="${_tk%/*}"; _tk="${_tk##*/}"
-      # A folder name goes into instructions, so only what a skill name can hold.
+      # A folder name goes into instructions, so only the name of a skill gstack has.
       case "$_tk" in gstack-upgrade|gstack-ship|*[!a-z0-9-]*) continue ;; esac
+      grep -qF "\"${_tk#gstack-}\"" "$_ROOT_DIR/packs/skill-packs.json" 2>/dev/null || continue
       _TAKEN="$_TAKEN${_TAKEN:+, }$_tk"
     done
   fi

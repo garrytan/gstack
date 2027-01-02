@@ -4282,6 +4282,7 @@ link_claude_skill_dirs() {
       if _claude_entry_is_foreign "$target" "$gstack_dir/$dir_name/SKILL.md" "$gstack_dir"; then
         if [ "${link_name#gstack-}" = "$link_name" ] \
           && ! _claude_entry_is_foreign "$skills_dir/gstack-$link_name" "$gstack_dir/$dir_name/SKILL.md" "$gstack_dir" \
+          && { [ "$IS_WINDOWS" -ne 1 ] || ! gstack_is_unclaimed "$skills_dir/gstack-$link_name"; } \
           && gstack_write_renamed_skill "${_skill_md_src%/*/*}" claude "$gstack_dir/$dir_name" "gstack-$link_name" "$_skill_md_src"; then
           link_name="gstack-$link_name"
           target="$skills_dir/$link_name"

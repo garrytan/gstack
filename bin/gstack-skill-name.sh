@@ -57,6 +57,13 @@ gstack_write_renamed_skill() {
   return 1
 }
 
+# gstack_is_unclaimed DIR succeeds for a folder without a SKILL.md or our marker.
+# Where installs are copies, a page put into one makes it look like an old
+# install of ours, whose folders are replaced: there it counts as taken.
+gstack_is_unclaimed() {
+  [ -d "$1" ] && [ ! -e "$1/SKILL.md" ] && [ ! -L "$1/SKILL.md" ] && [ ! -f "$1/.gstack-owned" ]
+}
+
 # gstack_was_renamed ENTRY succeeds when setup or gstack-relink made ENTRY for
 # a taken name: its marker has the second line they write then. It holds
 # through a new render, and on Windows, where SKILL.md is a copy. The person may

@@ -381,6 +381,8 @@ _entry_is_foreign() {
   { [ -e "$1" ] || [ -L "$1" ]; } && ! _entry_is_ours "$1" "$2"
 }
 
+_is_windows() { case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*|Windows_NT) return 0 ;; *) return 1 ;; esac; }
+
 RENAMED=()
 FOREIGN_SKIPPED=()
 _report_foreign() {
@@ -668,6 +670,7 @@ for skill_dir in "$INSTALL_DIR"/*/; do
   if _entry_is_foreign "$target" "$skill"; then
     if [ "$link_name" = "$skill" ] && [ "${skill#gstack-}" = "$skill" ] \
       && ! _entry_is_foreign "$SKILLS_DIR/gstack-$skill" "$skill" \
+      && { ! _is_windows || ! gstack_is_unclaimed "$SKILLS_DIR/gstack-$skill"; } \
       && gstack_write_renamed_skill "${skill_md_src%/*/*}" claude "$INSTALL_DIR/$skill" "gstack-$skill" "$skill_md_src"; then
       RENAMED+=("gstack-$skill")
       link_name="gstack-$skill"
