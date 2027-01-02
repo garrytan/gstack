@@ -14,6 +14,17 @@ It uses the tool below, which holds three lines for you:
 
 It works in Codex too, as `$captain`. The list that opens when you type `$` shows it as `gstack-captain` and puts `$captain` into your message. Typing `$gstack-captain` yourself isn't the same: Codex doesn't load the skill for it, though its model may open the page on its own. Since version 0.176 Codex shows its model only the names of the skills, so there it has a second name that says what it is for, `$take-goal-live-within-budget`; that one only leads to the same page. In Codex it starts by itself when your goal names a budget and says to put the result live. When you allow less, such as merging only, it may not: type `$captain` then, or ask for several agents. The Captain's spending is counted from Codex's own session files at list price, and it keeps its turn open while the workers work, because Codex doesn't wake a session when a command ends. On Windows its process can't be found, so a second Captain isn't noticed there; it says so before anything starts.
 
+### Many tickets
+
+For a backlog, say so and name one amount for all of it. The Captain writes a board: each ticket with what it waits for, the files it may change, the kind of machine it needs, its cap and the command that proves it. `gstack-crew backlog` explains the format, and `gstack-crew backlog --board <board.json>` says what may start now and why the rest waits:
+
+- The caps of all started tickets together stay within the amount. When a worker is done, its real cost counts instead. What the Captain itself spends isn't in there; the daily limit covers that.
+- Two tickets that may change the same file never run together, and a finished ticket keeps its files until its change is merged and checked.
+- `--take` writes a start down before it happens, so after a crash or a lost answer the same ticket isn't started twice.
+- A ticket that waits for another starts only when `--check` has run that one's command in a fresh copy of the base branch and it passed. When its files change later, it has to be checked again.
+
+Without Capy all workers run on this machine. On Capy they can have machines of their own, such as a cloud Mac for an iOS ticket.
+
 ## The tool
 `crew/bin/gstack-crew` lets one local controller run multiple coding-agent workers in parallel on a single machine using plain **Claude Code** (`claude -p`) or **Codex CLI** (`codex exec`) inside isolated git worktrees. You do not need Capy, cloud threads, or external orchestration services.
 
@@ -157,6 +168,7 @@ crew/bin/gstack-crew clean --finished
 | `captain` | What `/captain` follows without Capy, and where the crew stands; `--workers`: how it leads workers. |
 | `limit` | Show what today has cost and what is left; `--day <usd>` saves the owner's daily limit. |
 | `wait` | Return when every running worker is done, or as soon as one ends any other way, then print `status`. With `--first`, return when one more worker is done. Makes no model calls. |
+| `backlog` | How to work off many tickets; with `--board <file>`: what may start now, and `--take`, `--done`, `--give-back`, `--check`. |
 | `status` | Reconcile process liveness, recover crashed workers, and show worktree SHA, dirty state, spend vs cap, and stop reason. |
 | `resume` | Restart a `crashed`, `stopped`, `failed`, or `completed` (non-landed) worker in its existing worktree and branch (reattaching the worktree from the branch if needed). |
 | `stop` | Send `SIGTERM` then `SIGKILL` to one worker's process group (or `--all`), settle the current attempt's spend, and preserve its worktree and branch. |
