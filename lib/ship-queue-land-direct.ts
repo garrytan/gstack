@@ -299,7 +299,10 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   const blocked = merge.mergeable === 'MERGEABLE' && merge.mergeStateStatus === 'BLOCKED';
   const whyNot = blocked ? blockedMergeRefusal(ctx, { pr: o.pr, base: ctx.base, passed }) : null;
   if (whyNot) return fail(lines, { code: 'QUEUE_LAND_NOT_CLEAN', message: `GitHub reports #${o.pr} mergeable=MERGEABLE mergeStateStatus=BLOCKED, and ${whyNot}`, fix: 'meet the branch rule, or have a person who may merge do it' });
-  if (!blocked && (merge.mergeable !== 'MERGEABLE' || merge.mergeStateStatus !== 'CLEAN')) return fail(lines, { code: 'QUEUE_LAND_NOT_CLEAN', message: `GitHub reports #${o.pr} mergeable=${merge.mergeable ?? 'unknown'} mergeStateStatus=${merge.mergeStateStatus ?? 'unknown'}`, fix: merge.mergeable === 'CONFLICTING' ? `the lane merges origin/${ctx.base} into the branch, resolves, runs /gstack-ship and ready at the new head` : 'UNKNOWN means GitHub is still computing after half a minute: rerun land; BEHIND: merge the base into the branch first' });
+  // UNSTABLE: mergeable, but a check no rule requires hasn't passed. Every check was judged above, so only one set aside can be meant.
+  const aside = merge.mergeStateStatus === 'UNSTABLE' ? ci.advisory.filter(c => c.status !== 'completed').map(c => c.name) : [];
+  if (aside.length) lines.push(`NOT WAITED FOR: ${aside.join(', ')} (free-tests passed without ${aside.length > 1 ? 'them' : 'it'}: nothing this change touches needs ${aside.length > 1 ? 'them' : 'it'})`);
+  if (!blocked && (merge.mergeable !== 'MERGEABLE' || (merge.mergeStateStatus !== 'CLEAN' && !aside.length))) return fail(lines, { code: 'QUEUE_LAND_NOT_CLEAN', message: `GitHub reports #${o.pr} mergeable=${merge.mergeable ?? 'unknown'} mergeStateStatus=${merge.mergeStateStatus ?? 'unknown'}`, fix: merge.mergeable === 'CONFLICTING' ? `the lane merges origin/${ctx.base} into the branch, resolves, runs /gstack-ship and ready at the new head` : 'UNKNOWN means GitHub is still computing after half a minute: rerun land; BEHIND: merge the base into the branch first' });
   let held: HeldLandLock | undefined;
   if (!o.dryRun) {
     const got = takeLock();

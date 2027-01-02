@@ -2,7 +2,11 @@
  * ci-advisory — post-partitions judged CI check runs in ciAtHead
  * (lib/ship-queue.ts) to separate completed learning-only observers and
  * completed ordinary-PR eval summary wrappers without altering latestSuites,
- * candidates, or in-progress/cancelled workflow semantics.
+ * candidates, or in-progress/cancelled workflow semantics. It also sets aside
+ * the jobs of a free-tests.yml run that are still going when its required check
+ * `free-tests` has passed: that check waits for every job the change needs
+ * (scripts/free-tests-watch.ts), such as the macOS tests only when a changed
+ * path reaches them, and a Mac can take half an hour to come.
  *
  * Fail-closed invariants (by check name, workflow path, event, and completion):
  * - Standard repository checks, security/supply-chain workflows, and bot
@@ -15,7 +19,8 @@
  *   any pull_request run where a paid eval job is active or non-skipped) stay
  *   blocking.
  * - In-progress, queued, cancelled, and unexplained failed workflows are never
- *   classified as advisory.
+ *   classified as advisory, except those unfinished free-tests.yml jobs of a
+ *   pull_request run. One that finished red stays blocking.
  */
 
 export interface AdvisoryCheck {
@@ -27,6 +32,7 @@ export interface AdvisoryCheck {
 
 const LEARNING_OBSERVER_RE = /^Trunk Dynamic CI \(learning only(?:, [^)]+)?\)$/i;
 export const EVALS_WORKFLOW_PATH_RE = /(?:^|\/)\.github\/workflows\/evals\.yml$/;
+const FREE_TESTS_WORKFLOW_PATH_RE = /(?:^|\/)\.github\/workflows\/free-tests\.yml$/;
 const PASSING_CONCLUSIONS = new Set(['success', 'skipped', 'neutral']);
 const CONCRETE_FAILURE_CONCLUSIONS = new Set(['failure', 'timed_out']);
 
@@ -149,6 +155,9 @@ export function partitionAdvisoryChecks(
     if (hasPrSummary && buildImageRan) ordinaryPrEvalSuites.add(suite);
   }
 
+  const freeTestsSuites = new Set(workflowRuns.filter(w => FREE_TESTS_WORKFLOW_PATH_RE.test(String(w.path ?? '')) && normEvent(w) === 'pull_request').map(w => String(w.check_suite_id ?? '')).filter(Boolean));
+  const freeTestsPassedSuites = new Set(judged.filter(r => r.name === 'free-tests' && r.status === 'completed' && r.conclusion === 'success').map(suiteIdOf).filter(suite => freeTestsSuites.has(suite)));
+
   const gating: Array<Record<string, unknown>> = [];
   const advisory: AdvisoryCheck[] = [];
 
@@ -165,6 +174,11 @@ export function partitionAdvisoryChecks(
 
     if (status === 'completed' && suite && ordinaryPrEvalSuites.has(suite) && EVALS_PR_WRAPPER_JOBS.has(name)) {
       advisory.push({ name, status, conclusion, reason: 'ordinary-pr eval wrapper' });
+      continue;
+    }
+
+    if (status !== 'completed' && freeTestsPassedSuites.has(suite)) {
+      advisory.push({ name, status, conclusion, reason: 'free-tests passed without waiting for it' });
       continue;
     }
 
