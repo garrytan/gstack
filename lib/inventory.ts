@@ -42,8 +42,11 @@ export const DISPATCHES: Dispatch[] = [
   { skill: 'autoplan', what: 'reserved per voice on Capy or under a spend cap', count: '$5', file: 'lib/autoplan-budget.ts', quote: 'export const DEFAULT_HOST_ESTIMATE_USD = 5;' },
 ];
 
-export const STATUSES = ['helps', 'no-effect', 'hurts', 'untested', 'safety'] as const;
+export const STATUSES = ['helps', 'mixed', 'no-effect', 'hurts', 'untested', 'safety'] as const;
 export type Status = (typeof STATUSES)[number];
+/** The statuses that say a fair comparison against no gstack was made. */
+export const RESULT_STATUSES = ['helps', 'mixed', 'no-effect', 'hurts'] as const satisfies readonly Status[];
+const isResult = (s: unknown) => (RESULT_STATUSES as readonly unknown[]).includes(s);
 export const R48_VERDICTS = ['KEEP', 'FIX-METHOD', 'CUT-CANDIDATE'] as const;
 /** R54: current frontier models under test (Opus 5.6 and Gemini 4 Neon); historical grandfathered rows with pre-cutoff Sol evidence stay accepted below. */
 export const FRONTIER_MODELS = [evalFrontier('anthropic/opus'), evalFrontier('google/frontier')];
@@ -131,7 +134,7 @@ function frontierModels(v: unknown, historical = false): boolean {
   return ids.length > other.length && other.length <= 1;
 }
 
-/** Problems with one ledger row, by its status's own fields (helps, no-effect, hurts, untested, safety). */
+/** Problems with one ledger row, by its status's own fields (helps, mixed, no-effect, hurts, untested, safety). */
 export function validateEntry(key: string, entry: unknown): LedgerProblem[] {
   const problems: LedgerProblem[] = [];
   const add = (code: LedgerCode, message: string) => problems.push({ key, code, message });
@@ -142,15 +145,15 @@ export function validateEntry(key: string, entry: unknown): LedgerProblem[] {
     add('LEDGER_PRIOR_INVALID', `prior needs [{ref, why: [...]}] with why from: ${Object.keys(PRIOR_WHY).join(', ')}`);
   if (entry.aliases !== undefined && !(Array.isArray(entry.aliases) && entry.aliases.length > 0 && entry.aliases.every(str))) add('LEDGER_FIELD_INVALID', 'aliases needs a list of names');
   const status = entry.status;
-  if (entry.caveats !== undefined && !((status === 'helps' || status === 'no-effect' || status === 'hurts') && Array.isArray(entry.caveats) && entry.caveats.length > 0 && entry.caveats.every(str)))
-    add('LEDGER_FIELD_INVALID', 'caveats is a list of limits on a helps, no-effect or hurts result');
-  if (status === 'helps' || status === 'no-effect' || status === 'hurts') {
+  if (entry.caveats !== undefined && !(isResult(status) && Array.isArray(entry.caveats) && entry.caveats.length > 0 && entry.caveats.every(str)))
+    add('LEDGER_FIELD_INVALID', 'caveats is a list of limits on a helps, mixed, no-effect or hurts result');
+  if (isResult(status)) {
     if (!Array.isArray(entry.sources) || !entry.sources.length || !entry.sources.every(str)) add('LEDGER_SOURCES_MISSING', `${status} needs sources: one or more run ids or results files`);
     if (!frontierModels(entry.models, hasHistoricalFrontierEvidence(entry))) add('LEDGER_MODELS_NOT_FRONTIER', `models must include ${FRONTIER_MODELS.join(' or ')} plus at most one named low-cost primary, never Haiku or Sonnet (R54)`);
     if (entry.prompt !== 'preset') add('LEDGER_PROMPT_NOT_PRESET', 'prompt must be "preset" (the claude_code system prompt, not the Agent SDK stub)');
     if (!str(entry.scope)) add('LEDGER_SCOPE_MISSING', 'scope must say what was measured');
     if (entry.masked !== true) add('LEDGER_UNMASKED', 'masked must be true: the no-gstack arm was masked from the Capy drives and gstack installs');
-    if (status !== 'helps' && !validR48(entry.r48)) add('LEDGER_R48_MISSING', `${status} needs r48: {verdict: ${R48_VERDICTS.join('|')}, ref}`);
+    if ((status === 'no-effect' || status === 'hurts') && !validR48(entry.r48)) add('LEDGER_R48_MISSING', `${status} needs r48: {verdict: ${R48_VERDICTS.join('|')}, ref}`);
   } else if (status === 'untested') {
     const grandfathered = entry.grandfathered === true;
     if (!str(entry.plan)) add('LEDGER_PLAN_MISSING', 'untested needs plan: a reference, or "none" on a grandfathered row');
@@ -212,7 +215,7 @@ export function evidenceRef(e: LedgerEntry): string {
 }
 
 /** The word the public skill table shows for each status. */
-export const EVIDENCE_LABELS: Record<Status, string> = { helps: 'helps', 'no-effect': 'no difference', hurts: 'hurts', untested: 'untested', safety: 'safety' };
+export const EVIDENCE_LABELS: Record<Status, string> = { helps: 'helps', mixed: 'mixed', 'no-effect': 'no difference', hurts: 'hurts', untested: 'untested', safety: 'safety' };
 
 /** gstack-skill-bill's EVIDENCE line for one skill folder in a gstack checkout. */
 export function skillEvidence(root: string, dir: string): { key: string; status: Status | 'missing' | 'unreadable'; ref: string; line: string } {
@@ -357,7 +360,7 @@ export function docsProblems(root: string, ledger: Ledger, keys: string[]): Ledg
     const statuses = keys.map(k => parts[k]).filter((p): p is LedgerEntry => !!p);
     const count = (s: string) => statuses.filter(p => p.status === s).length;
     const planned = statuses.filter(p => p.status === 'untested' && p.plan !== 'none').length;
-    const summary = [...(['helps', 'no-effect', 'hurts'] as const).map(s => `| ${s} | ${count(s)} |`), `| untested, with a plan | ${planned} |`, `| untested, plan none | ${count('untested') - planned} |`, `| safety | ${count('safety')} |`];
+    const summary = [...RESULT_STATUSES.map(s => `| ${s} | ${count(s)} |`), `| untested, with a plan | ${planned} |`, `| untested, plan none | ${count('untested') - planned} |`, `| safety | ${count('safety')} |`];
     for (const line of summary) if (!doc.includes(line)) problems.push({ key: DOC_PATH, code: 'INVENTORY_DOC_STALE', message: `its status counts lack "${line}"; ${fix}` });
     const start = doc.indexOf('## Parts by load per run');
     const rows = new Map<string, string[]>();
@@ -444,7 +447,7 @@ export function renderInventory(inv: Inventory): string {
     `Generated by \`bin/gstack-inventory\` from [evidence.json](inventory/evidence.json), the hand-kept ledger, and lib/context-bill.ts. Measured at commit ${inv.commit} (${inv.date}). This is a dated snapshot: rerun \`bin/gstack-inventory\` to refresh it; \`bin/gstack-inventory --check\` validates the ledger. The rule: [ETHOS.md: 9. Earn Its Place](../ETHOS.md#9-earn-its-place).`, '',
     `Token counts are offline estimates (${inv.tokenSource}, about ±40%), not billed tokens.`, '',
     '| Status | Parts |', '|---|---|',
-    ...(['helps', 'no-effect', 'hurts'] as const).map(s => `| ${s} | ${count(s)} |`),
+    ...RESULT_STATUSES.map(s => `| ${s} | ${count(s)} |`),
     `| untested, with a plan | ${planned} |`, `| untested, plan none | ${count('untested') - planned} |`, `| safety | ${count('safety')} |`, '',
     ...renderRanking(inv), '', ...renderMeasureNext(inv), '', ...renderShared(inv), '', ...renderDispatches(inv), '',
     ...renderPrior(inv), '', ...renderKeys(inv), '', ...renderNotHere(inv), '',
