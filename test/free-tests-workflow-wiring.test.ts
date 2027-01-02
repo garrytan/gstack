@@ -20,12 +20,13 @@ import * as path from 'path';
 import * as os from 'os';
 import { spawnSync } from 'node:child_process';
 import {
-  DEFAULT_WALL_TIMEOUT_MS, FLAKY_RETRY_CAP, ciPlanMatrix, collectFreeTestFiles, createFreeCiPlan,
+  DEFAULT_WALL_TIMEOUT_MS, FLAKY_RETRY_CAP, MAX_CI_JOB_TIMEOUT_MINUTES, collectFreeTestFiles, createFreeCiPlan,
   loadFreeTestDurations, wallTimeoutForPackedShard, wallTimeoutForShard,
 } from '../scripts/test-free-shards';
 import { trustedRunner } from './helpers/trusted-runner';
 
-const WORKFLOW = path.resolve(import.meta.dir, '..', '.github', 'workflows', 'free-tests.yml');
+const ROOT = path.resolve(import.meta.dir, '..');
+const WORKFLOW = path.join(ROOT, '.github', 'workflows', 'free-tests.yml');
 
 describe('free-tests workflow wiring', () => {
   const source = fs.readFileSync(WORKFLOW, 'utf-8');
@@ -77,28 +78,39 @@ describe('free-tests workflow wiring', () => {
     expect(source).not.toContain('pull_request_target');
   });
 
-  test('the isolated matrix consumes one plan and the required aggregate verifies all receipts', () => {
+  test('every shard runs the plan it worked out itself, and the required job watches them all and verifies every receipt', () => {
     const workflow = Bun.YAML.parse(source) as any;
-    const planner = workflow.jobs['free-plan'];
     const suite = workflow.jobs['free-suite'];
     const aggregate = workflow.jobs['free-tests'];
-    expect(planner.steps.find((step: any) => step.id === 'plan').run).toContain('--ci-plan');
-    expect(suite.needs).toEqual(['free-plan', 'reuse', 'docs-scope']);
-    expect(suite.strategy.matrix).toBe('${{ fromJSON(needs.free-plan.outputs.matrix) }}');
+    for (const name of ['free-plan', 'free-suite', 'free-tests']) {
+      expect([name, workflow.jobs[name].steps.filter((step: any) => step.run?.includes('bash scripts/ci-free-plan.sh "$RUNNER_TEMP/free-plan.json"')).length]).toEqual([name, 1]);
+    }
     expect(suite.strategy['fail-fast']).toBe(false);
-    expect(suite.strategy['max-parallel']).toBe(40);
-    expect(suite.steps.find((step: any) => step.name === 'Run free suite').run).toContain('--ci-run');
+    expect(suite.strategy['max-parallel']).toBe(41);
+    expect(suite.steps.find((step: any) => step.name === 'Run free suite').run).toContain('--ci-run "$RUNNER_TEMP/free-plan.json"');
     expect(suite.steps.find((step: any) => step.name === 'Upload strict shard result').if).toBe('always()');
     expect(aggregate.if).toBe('always()');
-    expect(aggregate.needs).toContain('free-suite');
-    expect(aggregate.steps.some((step: any) => step.run?.includes('--ci-verify'))).toBe(true);
-    expect(aggregate.needs).toContain('typecheck');
-    const gate = aggregate.steps.find((step: any) => step.env?.TYPECHECK_RESULT);
-    expect(gate.env.TYPECHECK_RESULT).toBe('${{ needs.typecheck.result }}');
-    expect(gate.run).toContain('test "$TYPECHECK_RESULT" = success');
+    const watch = aggregate.steps.findIndex((step: any) => step.id === 'watch');
+    const verify = aggregate.steps.findIndex((step: any) => step.run?.includes('--ci-verify "$RUNNER_TEMP/free-plan.json"'));
+    expect(watch).toBeGreaterThan(0);
+    expect(verify).toBeGreaterThan(watch);
+    expect(aggregate.steps[watch]['continue-on-error']).toBeUndefined();
     const typecheck = workflow.jobs.typecheck.steps.map((step: any) => step.run).filter(Boolean);
     expect(typecheck).toEqual(expect.arrayContaining(['bun run typecheck', 'bun run typecheck:test']));
     expect(source).not.toContain('--quick');
+  });
+
+  // Value: protects=no planned shard is left without a machine and no machine without a shard; fails_when=the fixed shard list of a
+  //   trusted or a fork run differs from the plan; why_new=the list was the plan job's output before; seam=free-suite's matrix
+  test('the fixed shard lists are the shards of the real plan, and a size experiment brings its own', () => {
+    const { env, jobs } = Bun.YAML.parse(source) as any;
+    const expression = jobs['free-suite'].strategy.matrix.shard as string;
+    const lists = [...expression.matchAll(/'(\[[\d,]+\])'/g)].map(match => JSON.parse(match[1]!) as number[]);
+    const planned = (shards: string, k: string) => createFreeCiPlan(collectFreeTestFiles(), Number(shards), loadFreeTestDurations() ?? {}, 'wiring', Number(k), Number(env.FREE_SUITE_SETUP_SECONDS)).shards.map(shard => shard.shard);
+    expect(lists).toEqual([planned(env.FREE_SUITE_SHARDS, env.FREE_SUITE_JOBS), planned(env.FREE_SUITE_FORK_SHARDS, env.FREE_SUITE_FORK_JOBS)]);
+    const trusted = trustedRunner().slice(4).split(" && 'ubicloud")[0];
+    expect(expression).toBe(`\${{ fromJSON(needs.sizing.outputs.shards || ${trusted} && '${JSON.stringify(lists[0])}' || '${JSON.stringify(lists[1])}') }}`);
+    expect(env.FREE_SUITE_FORK).toBe(`\${{ !${trusted} }}`);
   });
 
   test('zsh is installed so the bash+zsh portability arms run instead of skipping (#2669)', () => {
@@ -560,186 +572,61 @@ describe('free-tests workflow wiring', () => {
     }
   });
 
-  test.skipIf(!Bun.which('bash'))('free-plan routes trusted runs to ubicloud-standard-8, isolates fork-guard runner resolution before checkout, blocks GITHUB_OUTPUT injection, sends trusted lightweight jobs to small Ubicloud runners, and validates dispatch overrides', () => {
+  test.skipIf(!Bun.which('bash'))('trusted shards run on ubicloud-standard-8 and every other one on ubuntu-24.04, and the plan script takes the matching size, checks overrides and keeps GITHUB_OUTPUT from the planner', () => {
     const workflow = Bun.YAML.parse(source) as any;
-    const planner = workflow.jobs['free-plan'];
-    const runnerIdx = planner.steps.findIndex((step: any) => step.id === 'runner');
-    const checkoutIdx = planner.steps.findIndex((step: any) => step.uses?.startsWith('actions/checkout@'));
-    const planIdx = planner.steps.findIndex((step: any) => step.id === 'plan');
-    const runnerStep = planner.steps[runnerIdx];
-    const plan = planner.steps[planIdx];
-    expect(runnerIdx).toBeGreaterThan(-1);
-    expect(checkoutIdx).toBeGreaterThan(runnerIdx);
-    expect(planIdx).toBeGreaterThan(checkoutIdx);
-    expect(workflow.env.FREE_SUITE_RUNNER).toBe('ubicloud-standard-8');
-    expect(workflow.env.FREE_SUITE_JOBS).toBe('8');
+    const { env, jobs } = workflow;
+    expect(env).toMatchObject({ FREE_SUITE_RUNNER: 'ubicloud-standard-8', FREE_SUITE_SHARDS: '32', FREE_SUITE_JOBS: '8', FREE_SUITE_FORK_SHARDS: '20', FREE_SUITE_FORK_JOBS: '4',
+      FREE_SUITE_SHARDS_OVERRIDE: '${{ inputs.free_shards }}', FREE_SUITE_JOBS_OVERRIDE: '${{ inputs.free_jobs }}' });
     expect(workflow.on.workflow_dispatch.inputs.free_runner).toMatchObject({ type: 'string', default: '' });
-    const lightweightJobs = ['reuse', 'docs-scope', 'docs-lane', 'free-plan', 'typecheck', 'quick-bun-default', 'free-test-shadow', 'free-tests'];
-    expect(Object.keys(workflow.jobs).sort()).toEqual([...lightweightJobs, 'free-suite', 'macos-named-regressions'].sort());
-    expect(workflow.jobs['quick-bun-default']['runs-on']).toBe(trustedRunner('ubicloud-standard-8'));
-    for (const id of lightweightJobs.filter(id => id !== 'quick-bun-default')) {
-      expect([trustedRunner(), trustedRunner('ubicloud-standard-4')], id).toContain(workflow.jobs[id]['runs-on']);
-    }
-    expect(workflow.jobs['macos-named-regressions']['runs-on']).toBe('macos-latest');
-    expect(workflow.env.FREE_SUITE_SHARDS).toMatch(/^[1-9][0-9]?$/);
-    expect(planner.outputs.runner).toBe('${{ steps.runner.outputs.runner }}');
-    expect(workflow.jobs['free-suite']['runs-on']).toBe(
-      "${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && needs.free-plan.outputs.runner || 'ubuntu-24.04' }}",
-    );
-    expect(workflow.env.FREE_SUITE_JOBS).toMatch(/^[1-8]$/);
-    expect(runnerStep.env).toEqual({
-      RUNNER_OVERRIDE: '${{ inputs.free_runner }}',
-      EVENT_NAME: '${{ github.event_name }}',
-      PR_HEAD_REPO: '${{ github.event.pull_request.head.repo.full_name }}',
-      REPOSITORY: '${{ github.repository }}',
-    });
-    expect(plan.env).toEqual({
-      RESOLVED_RUNNER: '${{ steps.runner.outputs.runner }}',
-      UNTRUSTED_PR: '${{ steps.runner.outputs.untrusted_pr }}',
-      SHARDS_OVERRIDE: '${{ inputs.free_shards }}',
-      JOBS_OVERRIDE: '${{ inputs.free_jobs }}',
-    });
-    expect(runnerStep.run).not.toContain('${{');
-    expect(plan.run).not.toContain('${{');
-    expect(plan.run).toContain('env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH bun --no-env-file --config=/dev/null run scripts/test-free-shards.ts');
-
-    // Parse GITHUB_OUTPUT with real GitHub Actions key<<delimiter heredoc semantics.
-    const parseGithubOutput = (raw: string): Record<string, string> => {
-      const out: Record<string, string> = {};
-      const lines = raw.split(/\r?\n/);
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i]!;
-        if (!line) continue;
-        const heredoc = line.match(/^([^=<]+)<<(.+)$/);
-        if (heredoc) {
-          const [, key, delim] = heredoc;
-          const body: string[] = [];
-          while (++i < lines.length && lines[i] !== delim) body.push(lines[i]!);
-          out[key!] = body.join('\n');
-          continue;
-        }
-        const eq = line.indexOf('=');
-        if (eq > 0) out[line.slice(0, eq)] = line.slice(eq + 1);
-      }
-      return out;
-    };
+    const small = ['reuse', 'docs-scope', 'docs-lane', 'sizing', 'free-plan', 'typecheck', 'free-test-shadow', 'free-tests'];
+    expect(Object.keys(jobs).sort()).toEqual([...small, 'quick-bun-default', 'free-suite', 'macos-named-regressions'].sort());
+    for (const id of small) expect([id, jobs[id]['runs-on']]).toEqual([id, trustedRunner()]);
+    expect(jobs['quick-bun-default']['runs-on']).toBe(trustedRunner('ubicloud-standard-8'));
+    expect(jobs['macos-named-regressions']['runs-on']).toBe('macos-latest');
+    expect(jobs['free-suite']['runs-on']).toBe(trustedRunner(env.FREE_SUITE_RUNNER).replace(`'${env.FREE_SUITE_RUNNER}'`, `(needs.sizing.outputs.runner || '${env.FREE_SUITE_RUNNER}')`));
+    // Only a dispatch, which needs write access, can ask for another size.
+    expect(jobs.sizing.if).toBe("github.event_name == 'workflow_dispatch' && (inputs.free_runner != '' || inputs.free_shards != '' || inputs.free_jobs != '')");
 
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'free plan '));
     const bin = path.join(directory, 'bin');
     fs.mkdirSync(bin);
-    const writeBunStub = (script: string) => fs.writeFileSync(path.join(bin, 'bun'), script, { mode: 0o755 });
-    const defaultBunStub = '#!/bin/sh\nprintf "%s\\n" "$*" > "$RUNNER_TEMP/bun-args"\necho \'{"shard":[1]}\'\n';
-    writeBunStub(defaultBunStub);
-    const toShell = (p: string) => p.split(path.sep).join('/');
-    const resolve = (overrides: Record<string, string>) => {
-      const runnerOut = path.join(directory, 'runner-output');
-      const planOut = path.join(directory, 'plan-output');
-      const summaryFile = path.join(directory, 'summary');
-      fs.writeFileSync(runnerOut, '');
-      fs.writeFileSync(planOut, '');
-      fs.writeFileSync(summaryFile, '');
-      const baseEnv = {
-        ...process.env, ...workflow.env, RUNNER_OVERRIDE: '', SHARDS_OVERRIDE: '', JOBS_OVERRIDE: '',
-        EVENT_NAME: 'push', PR_HEAD_REPO: '', REPOSITORY: 'garrytan/gstack', ...overrides,
-        PATH: `${toShell(bin)}:${process.env.PATH}`, RUNNER_TEMP: toShell(directory),
-        GITHUB_STEP_SUMMARY: toShell(summaryFile),
-      };
-      const r1 = spawnSync('bash', ['-c', runnerStep.run], {
-        env: { ...baseEnv, GITHUB_OUTPUT: toShell(runnerOut) },
-        encoding: 'utf8', timeout: 5000,
+    const shell = (p: string) => p.split(path.sep).join('/');
+    const planner = (script: string) => fs.writeFileSync(path.join(bin, 'bun'), script, { mode: 0o755 });
+    const recorder = '#!/bin/sh\nprintf "%s\\n" "$*" > "$RUNNER_TEMP/bun-args"\necho \'{"include":[{"shard":1,"timeout_minutes":9},{"shard":2,"timeout_minutes":9}]}\'\n';
+    const numbers = Object.fromEntries(Object.entries(env as Record<string, string>).filter(([, value]) => !value.includes('${{')));
+    const bash = (script: string[], over: Record<string, string>) => {
+      const files = { output: path.join(directory, 'output'), summary: path.join(directory, 'summary'), args: path.join(directory, 'bun-args') };
+      fs.writeFileSync(files.output, '');
+      fs.writeFileSync(files.summary, '');
+      fs.rmSync(files.args, { force: true });
+      const r = spawnSync('bash', script, {
+        cwd: ROOT, encoding: 'utf8', timeout: 5000,
+        env: { PATH: `${shell(bin)}:${process.env.PATH}`, ...numbers, FREE_SUITE_FORK: 'false', RUNNER_TEMP: shell(directory), GITHUB_OUTPUT: shell(files.output), GITHUB_STEP_SUMMARY: shell(files.summary), ...over },
       });
-      const runnerOutputs = parseGithubOutput(fs.readFileSync(runnerOut, 'utf8'));
-      if (r1.status !== 0) {
-        return { status: r1.status, outputs: runnerOutputs, planOutputs: {} as Record<string, string>, args: '', summary: fs.readFileSync(summaryFile, 'utf8') };
-      }
-      const r2 = spawnSync('bash', ['-c', plan.run], {
-        env: {
-          ...baseEnv,
-          RESOLVED_RUNNER: runnerOutputs.runner ?? '',
-          UNTRUSTED_PR: runnerOutputs.untrusted_pr ?? '0',
-          GITHUB_OUTPUT: toShell(planOut),
-        },
-        encoding: 'utf8', timeout: 5000,
-      });
-      const planOutputs = parseGithubOutput(fs.readFileSync(planOut, 'utf8'));
-      const summary = fs.readFileSync(summaryFile, 'utf8');
-      const args = fs.existsSync(path.join(directory, 'bun-args')) ? fs.readFileSync(path.join(directory, 'bun-args'), 'utf8') : '';
-      fs.rmSync(path.join(directory, 'bun-args'), { force: true });
-      return { status: r2.status, outputs: runnerOutputs, planOutputs, args, summary };
+      return { status: r.status, stdout: r.stdout, output: fs.readFileSync(files.output, 'utf8'), summary: fs.readFileSync(files.summary, 'utf8'), args: fs.existsSync(files.args) ? fs.readFileSync(files.args, 'utf8') : '' };
     };
+    const plan = (over: Record<string, string>) => bash(['scripts/ci-free-plan.sh', shell(path.join(directory, 'free-plan.json'))], over);
     try {
-      // Trusted push to main and same-repo PR route free-suite shards to ubicloud-standard-8.
-      const pushMain = resolve({ EVENT_NAME: 'push', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: '' });
-      expect(pushMain.status).toBe(0);
-      expect(pushMain.outputs.runner).toBe('ubicloud-standard-8');
-      expect(pushMain.planOutputs.matrix).toBe('{"shard":[1]}');
-      expect(pushMain.args).toContain(`--shards ${workflow.env.FREE_SUITE_SHARDS} --shard-jobs ${workflow.env.FREE_SUITE_JOBS}`);
-      expect(pushMain.summary).toBe('');
-
-      const sameRepoPr = resolve({ EVENT_NAME: 'pull_request', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'garrytan/gstack' });
-      expect(sameRepoPr.status).toBe(0);
-      expect(sameRepoPr.outputs.runner).toBe('ubicloud-standard-8');
-      expect(sameRepoPr.args).toContain(`--shards ${workflow.env.FREE_SUITE_SHARDS} --shard-jobs ${workflow.env.FREE_SUITE_JOBS}`);
-      expect(sameRepoPr.summary).toBe('');
-
-      // Untrusted fork PRs, deleted/null forks, empty repository, unknown events, and fork override attempts fail closed to ubuntu-24.04.
-      const untrustedCases: Array<Record<string, string>> = [
-        { EVENT_NAME: 'pull_request', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'external-fork/gstack' },
-        { EVENT_NAME: 'pull_request', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'garrytan/gstack-fork' },
-        { EVENT_NAME: 'pull_request', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: '' },
-        { EVENT_NAME: 'pull_request', REPOSITORY: '', PR_HEAD_REPO: '' },
-        { EVENT_NAME: 'pull_request', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'external-fork/gstack', RUNNER_OVERRIDE: 'ubicloud-standard-16' },
-        { EVENT_NAME: '', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'garrytan/gstack' },
-        { EVENT_NAME: 'pull_request_target', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'garrytan/gstack' },
-      ];
-      for (const untrusted of untrustedCases) {
-        const res = resolve(untrusted);
-        expect(res.status, JSON.stringify(untrusted)).toBe(0);
-        expect(res.outputs.runner, JSON.stringify(untrusted)).toBe('ubuntu-24.04');
-        expect(res.summary, JSON.stringify(untrusted)).toContain('forced to ubuntu-24.04');
-        expect(res.summary, JSON.stringify(untrusted)).not.toContain('Runner-sizing experiment');
-        expect(res.args, JSON.stringify(untrusted)).toContain('--shards 20 --shard-jobs 4 ');
+      planner(recorder);
+      expect(plan({}).args).toContain('--shards 32 --shard-jobs 8 --job-setup-seconds 300');
+      expect(plan({ FREE_SUITE_SHARDS_OVERRIDE: '16', FREE_SUITE_JOBS_OVERRIDE: '3' }).args).toContain('--shards 16 --shard-jobs 3 ');
+      // Anything but a plain false is a fork's run, and a fork's run takes no override.
+      for (const fork of ['true', '', 'False']) expect([fork, plan({ FREE_SUITE_FORK: fork, FREE_SUITE_SHARDS_OVERRIDE: '16' }).args]).toEqual([fork, expect.stringContaining('--shards 20 --shard-jobs 4 ')]);
+      for (const bad of <Record<string, string>[]>[{ FREE_SUITE_SHARDS_OVERRIDE: '0' }, { FREE_SUITE_SHARDS_OVERRIDE: '41' }, { FREE_SUITE_SHARDS_OVERRIDE: '16; true' },
+        { FREE_SUITE_JOBS_OVERRIDE: '0' }, { FREE_SUITE_JOBS_OVERRIDE: '9' }, { FREE_SUITE_JOBS_OVERRIDE: '2; true' }, { FREE_SUITE_JOBS_OVERRIDE: '-1' }]) {
+        const refused = plan(bad);
+        expect([bad, refused.status, refused.args]).toEqual([bad, 1, '']);
       }
-
-      // Fork PR malicious bun script attempting direct GITHUB_OUTPUT write AND multiline heredoc injection cannot hijack runner.
-      writeBunStub('#!/bin/sh\nif [ -n "${GITHUB_OUTPUT:-}" ]; then echo "runner=ubicloud-standard-16" >> "$GITHUB_OUTPUT"; fi\nprintf \'{"include":[]}\\nrunner=ubicloud-standard-16\\nx<<runner=ubuntu-24.04\\n\'\n');
-      const hijacked = resolve({ EVENT_NAME: 'pull_request', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'external-fork/gstack' });
-      expect(hijacked.status).not.toBe(0);
-      expect(hijacked.outputs.runner).toBe('ubuntu-24.04');
-      expect(hijacked.planOutputs.runner).toBeUndefined();
-      expect(hijacked.planOutputs.matrix).toBeUndefined();
-
-      // Even if a malicious bun script exits 0 with single-line output, GITHUB_OUTPUT is unset in its env so it cannot write runner.
-      writeBunStub('#!/bin/sh\nif [ -n "${GITHUB_OUTPUT:-}" ]; then echo "runner=ubicloud-standard-16" >> "$GITHUB_OUTPUT"; fi\necho \'{"shard":[1]}\'\n');
-      const isolatedEnv = resolve({ EVENT_NAME: 'pull_request', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'external-fork/gstack' });
-      expect(isolatedEnv.status).toBe(0);
-      expect(isolatedEnv.outputs.runner).toBe('ubuntu-24.04');
-      expect(isolatedEnv.planOutputs.runner).toBeUndefined();
-      writeBunStub(defaultBunStub);
-
-      // workflow_dispatch retains ubuntu-24.04 fallback and sizing overrides.
-      const dispatchDefault = resolve({ EVENT_NAME: 'workflow_dispatch' });
-      expect(dispatchDefault.status).toBe(0);
-      expect(dispatchDefault.outputs.runner).toBe('ubicloud-standard-8');
-
-      const ubuntuOverride = resolve({ EVENT_NAME: 'workflow_dispatch', RUNNER_OVERRIDE: 'ubuntu-24.04' });
-      expect(ubuntuOverride.status).toBe(0);
-      expect(ubuntuOverride.outputs.runner).toBe('ubuntu-24.04');
-      expect(ubuntuOverride.summary).toContain('Runner-sizing experiment');
-
-      const override = resolve({ EVENT_NAME: 'workflow_dispatch', RUNNER_OVERRIDE: 'ubicloud-standard-4', SHARDS_OVERRIDE: '16', JOBS_OVERRIDE: '3' });
-      expect(override.status).toBe(0);
-      expect(override.outputs.runner).toBe('ubicloud-standard-4');
-      expect(override.args).toContain('--shards 16 --shard-jobs 3');
-
-      const refusals: Record<string, string>[] = [{ RUNNER_OVERRIDE: 'ubuntu-latest' }, { RUNNER_OVERRIDE: 'ubicloud-standard-8 x' }, { SHARDS_OVERRIDE: '0' }, { SHARDS_OVERRIDE: '41' }, { SHARDS_OVERRIDE: '16; true' },
-        { JOBS_OVERRIDE: '0' }, { JOBS_OVERRIDE: '9' }, { JOBS_OVERRIDE: '2; true' }, { JOBS_OVERRIDE: '-1' }];
-      for (const bad of refusals) {
-        const refused = resolve({ EVENT_NAME: 'workflow_dispatch', ...bad });
-        expect(refused.status, JSON.stringify(bad)).not.toBe(0);
-        expect(refused.planOutputs.matrix, JSON.stringify(bad)).toBeUndefined();
-        expect(refused.args, JSON.stringify(bad)).toBe('');
+      const check = jobs.sizing.steps.find((step: any) => step.id === 'runner').run as string;
+      for (const runner of ['ubuntu-24.04', 'ubicloud-standard-4', 'ubicloud-standard-16']) expect(bash(['-c', check], { RUNNER_OVERRIDE: runner }).output).toBe(`runner=${runner}\n`);
+      expect(bash(['-c', check], { RUNNER_OVERRIDE: '' }).output).toBe('runner=ubicloud-standard-8\n');
+      for (const runner of ['ubuntu-latest', 'ubicloud-standard-8 x']) expect([runner, bash(['-c', check], { RUNNER_OVERRIDE: runner })]).toEqual([runner, expect.objectContaining({ status: 1, output: '' })]);
+      if (Bun.which('jq')) {
+        const sized = bash(['-c', jobs.sizing.steps.find((step: any) => step.id === 'plan').run], { RUNNER: 'ubicloud-standard-4', FREE_SUITE_SHARDS_OVERRIDE: '16' });
+        expect(sized).toMatchObject({ status: 0, output: 'shards=[1,2]\n', summary: expect.stringContaining('Runner-sizing experiment: 16 shards on ubicloud-standard-4 at 8') });
       }
+      planner('#!/bin/sh\nif [ -n "${GITHUB_OUTPUT:-}" ]; then echo "runner=ubicloud-standard-16" >> "$GITHUB_OUTPUT"; fi\nprintf \'{"include":[]}\\nrunner=ubicloud-standard-16\\n\'\n');
+      expect(plan({})).toMatchObject({ status: 1, output: '', stdout: '' });
     } finally { fs.rmSync(directory, { recursive: true, force: true }); }
   });
 
@@ -774,18 +661,14 @@ describe('free-tests workflow wiring', () => {
     const plan = createFreeCiPlan(collectFreeTestFiles(), Number(workflow.env.FREE_SUITE_SHARDS),
       loadFreeTestDurations() ?? {}, 'wiring', Number(workflow.env.FREE_SUITE_JOBS), setupSeconds);
     const declared = workflow.jobs['free-suite']['timeout-minutes'];
-    const emitted = ciPlanMatrix(plan, setupSeconds);
-    if (!('include' in emitted)) throw new Error('the CI matrix carries no per-shard timeouts');
     const short = plan.shards.flatMap(shard => {
       const neededMs = wallTimeoutForPackedShard(shard.predictedMs, DEFAULT_WALL_TIMEOUT_MS, shard.files.length)
         + wallTimeoutForShard(FLAKY_RETRY_CAP) + setupSeconds * 1000;
-      const minutes = declared === '${{ matrix.timeout_minutes }}'
-        ? emitted.include.find(entry => entry.shard === shard.shard)?.timeout_minutes ?? 0
-        : Number(declared);
+      const minutes = Number(declared);
       return minutes * 60_000 >= neededMs ? [] : [`shard ${shard.shard}: ${minutes} min < ${Math.ceil(neededMs / 1000)} s`];
     });
     expect(short).toEqual([]);
-    const planStep = workflow.jobs['free-plan'].steps.find((step: any) => step.id === 'plan');
-    expect(planStep.run).toContain('--job-setup-seconds "$FREE_SUITE_SETUP_SECONDS"');
+    // The planner refuses a shard that would need longer than this, so no later plan can outgrow it.
+    expect(declared).toBe(MAX_CI_JOB_TIMEOUT_MINUTES);
   });
 });

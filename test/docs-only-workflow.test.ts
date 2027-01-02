@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from '../lib/spawn-sync';
+import { DOCS_ONLY_STEP, LAST_STEPS, watchVerdict } from '../scripts/free-tests-watch';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const load = (f: string) => (Bun.YAML.parse(fs.readFileSync(path.join(ROOT, '.github/workflows', f), 'utf8')) as any).jobs as Record<string, any>;
@@ -38,14 +39,13 @@ describe('docs-scope', () => {
 });
 
 describe('free-tests', () => {
-  const suites = ['free-suite', 'typecheck', 'quick-bun-default', 'macos-named-regressions'];
-  test('every suite job skips only when docs-scope succeeded and said docs-only', () => {
-    for (const name of suites) {
+  const gated = ['typecheck', 'macos-named-regressions'];
+  test('each job that docs-scope gates skips only when docs-scope succeeded and said docs-only', () => {
+    for (const name of gated) {
       expect([name, needs(free[name])]).toEqual([name, expect.arrayContaining(['reuse', 'docs-scope'])]);
       expect([name, free[name].if]).toEqual([name, expect.stringContaining(GATE)]);
       expect([name, free[name].if]).toEqual([name, expect.stringContaining('!cancelled()')]);
     }
-    expect(free['free-suite'].if).toContain("needs.free-plan.result == 'success'");
   });
   test('docs-lane runs the link check and the registered docs tests', () => {
     const lane = free['docs-lane'];
@@ -57,16 +57,21 @@ describe('free-tests', () => {
   test('the required free-tests aggregator always runs and passes a docs-only pull request only after docs-lane passed', () => {
     const agg = free['free-tests'];
     expect(agg.if).toBe('always()');
-    expect(needs(agg)).toEqual(expect.arrayContaining(['docs-scope', 'docs-lane']));
-    const route = agg.steps[0];
-    expect(route.id).toBe('route');
-    expect(route.run).toContain('test "$GITHUB_EVENT_NAME" = pull_request');
-    expect(route.run).toContain('test "$DOCS_LANE_RESULT" = success');
-    expect(route.run.indexOf('DOCS_ONLY')).toBeLessThan(route.run.indexOf('REUSE_RESULT'));
+    const said = free['docs-scope'].steps.find((s: any) => s.name === DOCS_ONLY_STEP);
+    expect(said.if).toBe("steps.scope.outputs.docs_only == 'true'");
+    const done = (name: string, conclusion: string, steps: readonly string[] = []) => ({ name, status: 'completed', conclusion, steps: steps.map(step => ({ name: step, conclusion: 'success' })) });
+    const verdict = (scope: string, steps: string[], lane: string, pullRequest = true) => watchVerdict([done('docs-scope', scope, steps), done('typecheck', 'skipped'), done('docs-lane', lane, LAST_STEPS['docs-lane'])], { shards: [1], pullRequest }).state;
+    expect(verdict('success', [DOCS_ONLY_STEP], 'success')).toBe('docs-only');
+    expect(verdict('success', [DOCS_ONLY_STEP], 'failure')).toBe('failed');
+    expect(verdict('success', [DOCS_ONLY_STEP], 'skipped')).toBe('failed');
+    expect(verdict('success', [], 'success')).toBe('failed');
+    expect(verdict('failure', [DOCS_ONLY_STEP], 'success')).toBe('failed');
+    expect(verdict('success', [DOCS_ONLY_STEP], 'success', false)).toBe('failed');
   });
   test('a docs-only run never records or uploads a tested tree, so a push to main cannot reuse it', () => {
-    const steps = free['free-tests'].steps.slice(1);
-    for (const s of steps) expect([s.name ?? s.uses, s.if]).toEqual([s.name ?? s.uses, "steps.route.outputs.skip != 'true'"]);
+    const all = free['free-tests'].steps;
+    const steps = all.slice(all.findIndex((s: any) => s.id === 'watch') + 1);
+    for (const s of steps) expect([s.name ?? s.uses, s.if]).toEqual([s.name ?? s.uses, "steps.watch.outputs.route == 'tested'"]);
     expect(steps.some((s: any) => String(s.run ?? '').includes('ci-tree-reuse.ts record'))).toBe(true);
   });
 });

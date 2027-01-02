@@ -13,6 +13,7 @@ import { bunIsolationArgs } from '../lib/bun-isolation';
 import { classifyMacosScope, decideMacosScope, macosClosure, MACOS_ALWAYS_RUN, MACOS_ENTRY_POINTS, MACOS_LANE, MACOS_SCOPE_MAX_FILES } from '../lib/macos-scope';
 import { matchesAny } from '../lib/ship-policy';
 import { discoverLanes } from '../lib/pregate/workflows';
+import { LAST_STEPS, NO_MACOS_STEP, watchVerdict } from '../scripts/free-tests-watch';
 import { verifyRun, type ApiJob, type RunDeps, type RunProfile } from '../lib/run-evidence';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -221,23 +222,21 @@ describe('free-tests.yml wiring', () => {
     }
   });
 
-  test.skipIf(!Bun.which('bash'))('the aggregate accepts a skipped macOS job only on a pull request whose docs-scope said run_macos=false', () => {
-    const step = (free['free-tests'].steps as any[]).find(s => s.env?.RUN_MACOS);
-    expect(step.env).toMatchObject({ MACOS_REGRESSIONS_RESULT: '${{ needs.macos-named-regressions.result }}', DOCS_SCOPE_RESULT: '${{ needs.docs-scope.result }}', RUN_MACOS: '${{ needs.docs-scope.outputs.run_macos }}' });
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'macos-aggregate-'));
-    try {
-      const summary = path.join(dir, 'summary');
-      const go = (env: Record<string, string>) => {
-        fs.writeFileSync(summary, '');
-        const r = spawnSync('bash', ['-e', '-c', step.run], { env: { PATH: process.env.PATH ?? '', GITHUB_STEP_SUMMARY: summary, GITHUB_EVENT_NAME: 'pull_request', FREE_SUITE_RESULT: 'success', TYPECHECK_RESULT: 'success', QUICK_BUN_DEFAULT_RESULT: 'success', MACOS_REGRESSIONS_RESULT: 'skipped', DOCS_SCOPE_RESULT: 'success', RUN_MACOS: 'false', ...env }, encoding: 'utf8', timeout: 5000 });
-        return r.status;
-      };
-      expect(go({})).toBe(0);
-      expect(fs.readFileSync(summary, 'utf8')).toContain('macos-named-regressions skipped');
-      expect(go({ MACOS_REGRESSIONS_RESULT: 'success', RUN_MACOS: 'true' })).toBe(0);
-      expect(go({ MACOS_REGRESSIONS_RESULT: 'success', GITHUB_EVENT_NAME: 'push', DOCS_SCOPE_RESULT: 'skipped', RUN_MACOS: '' })).toBe(0);
-      for (const bad of <Record<string, string>[]>[{ GITHUB_EVENT_NAME: 'push' }, { GITHUB_EVENT_NAME: 'workflow_dispatch' }, { DOCS_SCOPE_RESULT: 'failure' }, { RUN_MACOS: '' }, { RUN_MACOS: 'true' }, { MACOS_REGRESSIONS_RESULT: 'cancelled' }, { MACOS_REGRESSIONS_RESULT: 'failure' }, { TYPECHECK_RESULT: 'skipped' }]) expect([bad, go(bad)]).toEqual([bad, 1]);
-    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  test('the aggregate accepts a skipped macOS job only on a pull request whose docs-scope said run_macos=false', () => {
+    expect(free['docs-scope'].steps.find((s: any) => s.name === NO_MACOS_STEP).if).toBe("steps.macos.outputs.run_macos == 'false'");
+    const steps = (names: readonly string[]) => names.map(name => ({ name, conclusion: 'success' }));
+    const go = (over: { event?: string; scope?: string; said?: string[]; macos?: string; typecheck?: string } = {}) => watchVerdict([
+      { name: 'docs-scope', status: 'completed', conclusion: over.scope ?? 'success', steps: steps(over.said ?? [NO_MACOS_STEP]) },
+      { name: 'free-plan', status: 'completed', conclusion: 'success', steps: steps(LAST_STEPS['free-plan']) },
+      { name: 'free-suite (1)', status: 'completed', conclusion: 'success', steps: steps(LAST_STEPS['free-suite']) },
+      { name: 'typecheck', status: 'completed', conclusion: over.typecheck ?? 'success', steps: steps(LAST_STEPS.typecheck) },
+      { name: 'quick-bun-default', status: 'completed', conclusion: 'success', steps: steps(LAST_STEPS['quick-bun-default']) },
+      { name: 'macos-named-regressions', status: 'completed', conclusion: over.macos ?? 'skipped', steps: over.macos === 'success' ? steps(LAST_STEPS['macos-named-regressions']) : [] },
+    ], { shards: [1], pullRequest: (over.event ?? 'pull_request') === 'pull_request' });
+    expect(go()).toEqual({ state: 'tested', macos: 'skipped' });
+    expect(go({ macos: 'success', said: [] })).toEqual({ state: 'tested', macos: 'success' });
+    expect(go({ macos: 'success', event: 'push', scope: 'skipped', said: [] })).toEqual({ state: 'tested', macos: 'success' });
+    for (const bad of [{ event: 'push' }, { event: 'workflow_dispatch' }, { scope: 'failure' }, { said: [] }, { macos: 'cancelled' }, { macos: 'failure' }, { typecheck: 'skipped' }]) expect([bad, go(bad).state]).toEqual([bad, 'failed']);
   });
 
   test.skipIf(!Bun.which('bash'))('the tested tree records macOS only when the macOS job succeeded', () => {

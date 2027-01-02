@@ -22,6 +22,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { LAST_STEPS } from '../scripts/free-tests-watch';
 
 const ROOT = path.resolve(__dirname, '..');
 const WORKFLOWS_DIR = path.join(ROOT, '.github', 'workflows');
@@ -212,10 +213,11 @@ describe('install default Bun (A2, A-g)', () => {
   test('one CI job runs the quick free tier on GSTACK_BUN_DEFAULT and the launch tests on the minimum, and the free-tests aggregate requires it', () => {
     const inJob = collectPins().filter(p => p.job === DEFAULT_BUN_JOB);
     expect(inJob.map(p => p.version)).toEqual([installDefault, tested]);
-    const workflow = Bun.YAML.parse(fs.readFileSync(path.join(WORKFLOWS_DIR, 'free-tests.yml'), 'utf-8')) as { jobs: Record<string, { needs?: string[]; steps: { run?: string }[] }> };
+    const workflow = Bun.YAML.parse(fs.readFileSync(path.join(WORKFLOWS_DIR, 'free-tests.yml'), 'utf-8')) as { jobs: Record<string, { needs?: string[]; steps: { name?: string; run?: string }[] }> };
     expect(workflow.jobs[DEFAULT_BUN_JOB].steps.some(step => step.run?.includes('bun run test:quick'))).toBe(true);
     expect(workflow.jobs[DEFAULT_BUN_JOB].steps.at(-1)?.run).toContain('test/bun-isolation-launch.test.ts');
-    expect(workflow.jobs['free-tests'].needs).toContain(DEFAULT_BUN_JOB);
+    // free-tests-watch.test.ts shows that a missing step or job of LAST_STEPS keeps the required check from passing.
+    expect(LAST_STEPS[DEFAULT_BUN_JOB] as readonly string[]).toEqual(workflow.jobs[DEFAULT_BUN_JOB].steps.filter(step => /test:quick|bun-isolation-launch/.test(step.run ?? '')).map(step => step.name ?? ''));
   });
 });
 
