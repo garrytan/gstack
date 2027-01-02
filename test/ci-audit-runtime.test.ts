@@ -12,8 +12,8 @@ import { collectRepoRuntimeData, inferLocalGitHubOriginRepo, parseGitHubOriginUr
 import { runLiveAudit } from '../lib/ci-audit/runtime';
 import { expectedAttemptCalls, reconcileFetchedRunWeights, selectPassBAndPassARuns } from '../lib/ci-audit/sampling';
 import { extractSnapshotsFromText, formatSnapshotMarker } from '../lib/ci-audit/snapshot';
-import { DEFAULT_THRESHOLDS, type AuditReport, type CiAuditWeeklySnapshot } from '../lib/ci-audit/types';
-import { GitHubActionsHistoryClient, HistoryDiskCache, jobAttemptCacheKey, type HistoryRun, type HistoryTransport, type TransportResponse } from '../lib/github-actions-history';
+import { CiAuditError, DEFAULT_THRESHOLDS, type AuditReport, type CiAuditWeeklySnapshot } from '../lib/ci-audit/types';
+import { FetchGitHubTransport, GitHubActionsHistoryClient, HistoryDiskCache, jobAttemptCacheKey, type HistoryRun, type HistoryTransport, type TransportResponse } from '../lib/github-actions-history';
 import { spawnSync } from '../lib/spawn-sync';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -2895,3 +2895,101 @@ describe('historical rate lookup and hardened date/SKU normalization in billing 
   });
 });
 
+
+/** A transport over makeReplayTransport's data that answers through the real HTTP client, with a 502 for every path `fails` names. */
+function flakyTransport(data: HistoryTransport, fails: (apiPath: string) => boolean): HistoryTransport {
+  return new FetchGitHubTransport({
+    token: 'test-tok',
+    apiBaseUrl: 'https://api.example.test',
+    sleep: async () => {},
+    fetchFn: (async (input: string | URL | Request) => {
+      const apiPath = String(input).replace('https://api.example.test/', '');
+      if (fails(apiPath)) return new Response('Bad Gateway', { status: 502 });
+      const res = await data.getJson(apiPath);
+      return new Response(JSON.stringify(res.data), { status: res.status, headers: res.headers });
+    }) as typeof fetch,
+  });
+}
+
+describe('run when GitHub fails on some requests', () => {
+  const yml = 'name: CI\non: push\njobs:\n  j: { runs-on: ubicloud-standard-4, steps: [{ run: echo hi }] }\n';
+  const repo = (firstId: number): ReplayFixtures => ({
+    visibility: 'public',
+    workflows: [
+      { id: 1, name: 'CI', path: '.github/workflows/ci.yml', yaml: yml },
+      { id: 2, name: 'Docs', path: '.github/workflows/docs.yml', yaml: yml },
+    ],
+    runs: Array.from({ length: 4 }, (_, i) => ({
+      id: firstId + i, workflow_id: i < 3 ? 1 : 2, path: i < 3 ? '.github/workflows/ci.yml' : '.github/workflows/docs.yml', name: i < 3 ? 'CI' : 'Docs',
+      head_sha: `h${i}`, head_branch: 'main', event: 'push', conclusion: 'success',
+      created_at: `2026-11-0${i + 2}T10:00:00Z`, run_started_at: `2026-11-0${i + 2}T10:00:00Z`, updated_at: `2026-11-0${i + 2}T10:10:00Z`,
+      jobs: [{ id: firstId * 10 + i, name: 'j', conclusion: 'success', started_at: `2026-11-0${i + 2}T10:00:00Z`, completed_at: `2026-11-0${i + 2}T10:10:00Z`, labels: ['ubicloud-standard-4'] }],
+    })),
+    mergedPrs: [],
+    caches: [],
+  });
+  const audit = (fails: (apiPath: string) => boolean, repos = ['acme/a'], allowPartial = false) => {
+    const dir = makeDir('ci-audit-flaky-');
+    return runLiveAudit({
+      repos, repoRoot: dir, since: '2026-11-01', until: '2026-11-07', todayIsoDate: '2026-11-08', noCache: true, allowPartial,
+      transport: flakyTransport(makeReplayTransport({ 'acme/a': repo(10), 'acme/b': repo(50) }), fails),
+    });
+  };
+  const gaps = (res: Awaited<ReturnType<typeof audit>>) => res.report.runtime!.uncovered_ranges.map((u) => `${u.repo} ${u.workflow} ${u.reason}`);
+
+  test('a job page that keeps failing costs only that run', async () => {
+    const whole = await audit(() => false);
+    const res = await audit((p) => p.includes('/runs/11/attempts/'));
+    expect(whole.exitCode).toBe(0);
+    expect(res.exitCode).toBe(4);
+    expect(res.incompleteCode).toBe('CI_AUDIT_TRUNCATED');
+    expect(res.incompleteDetail).toContain('.github/workflows/ci.yml');
+    expect(res.incompleteDetail).not.toContain('raise');
+    expect(gaps(res)).toEqual(['acme/a .github/workflows/ci.yml api_error']);
+    expect(res.report.coverage).toBe('lower_bound');
+    expect(res.report.runtime!.total_minutes).toBeGreaterThan(0);
+    expect((await audit((p) => p.includes('/runs/11/attempts/'), ['acme/a'], true)).exitCode).toBe(0);
+  });
+
+  test('a workflow whose runs cannot be counted or listed is named, and the other one is still measured', async () => {
+    for (const perPage of ['per_page=1&', 'per_page=100&']) {
+      const res = await audit((p) => p.includes('/workflows/2/runs') && p.includes(perPage));
+      expect(res.exitCode).toBe(4);
+      expect(gaps(res)).toEqual(['acme/a .github/workflows/docs.yml api_error']);
+      expect(res.report.runtime!.total_minutes).toBe(30);
+    }
+  });
+
+  test('an unread pull request or cache list leaves its check unverified instead of passed', async () => {
+    const res = await audit((p) => p.includes('/pulls?') || p.includes('/actions/caches'));
+    expect(res.exitCode).toBe(4);
+    const status = (id: string) => res.report.checks.find((c) => c.id === id)?.status;
+    expect([status('CI-02'), status('CI-03b')]).toEqual(['unverified', 'unverified']);
+    expect(res.report.runtime!.total_minutes).toBe(40);
+  });
+
+  test('one repository out of reach leaves the others in the report', async () => {
+    const res = await audit((p) => p.startsWith('repos/acme/a'), ['acme/a', 'acme/b']);
+    expect(res.exitCode).toBe(4);
+    expect(gaps(res)).toEqual(['acme/a * api_error']);
+    expect(res.incompleteDetail).toContain('acme/a');
+    expect(res.report.runtime!.total_minutes).toBe(40);
+  });
+
+  test('when GitHub answers nothing, or no workflow can be counted, it stops with the error', async () => {
+    await expect(audit(() => true)).rejects.toMatchObject({ code: 'CI_AUDIT_GH_API_ERROR', exitCode: 3 });
+    await expect(audit((p) => p.includes('/runs?'))).rejects.toMatchObject({ code: 'CI_AUDIT_GH_API_ERROR', exitCode: 3 });
+  });
+
+  test('a refused request still stops it', async () => {
+    const data = makeReplayTransport({ 'acme/a': repo(10) });
+    const refused: HistoryTransport = {
+      async getJson(apiPath: string) {
+        if (apiPath.includes('/jobs')) throw new CiAuditError('CI_AUDIT_GH_API_ERROR', 3, 'HTTP 403');
+        return data.getJson(apiPath);
+      },
+    };
+    await expect(runLiveAudit({ repos: ['acme/a'], repoRoot: makeDir('ci-audit-refused-'), since: '2026-11-01', until: '2026-11-07', todayIsoDate: '2026-11-08', noCache: true, transport: refused }))
+      .rejects.toMatchObject({ exitCode: 3 });
+  });
+});

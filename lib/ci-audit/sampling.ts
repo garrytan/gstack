@@ -363,7 +363,7 @@ export function reconcileFetchedRunWeights(
   repo: string,
   startIso: string,
   endIso: string,
-  stopReason: 'deadline' | 'job_call_cap',
+  stopReason: 'deadline' | 'job_call_cap' | 'api_error',
 ): {
   allRunsFetched: boolean;
   effectiveStrata: StratumSample[];

@@ -41,7 +41,7 @@ interface RunSample {
   longest_job: string;
   longest_job_s: number;
   runner_min: number;
-  tests: { ran: number; failed: number; skipped: number } | null;
+  tests: { ran: number; failed: number; skipped: number | null } | null;
 }
 
 export interface CompareSide {
@@ -55,7 +55,8 @@ export interface CompareSide {
   median_queue_s: number | null;
   median_runner_min: number | null;
   /** Median per run. Null when the logs did not say. */
-  tests: { ran: number; skipped: number; runners: string[] } | null;
+  /** `skipped` is null when the logs give only a total, which `ran` then is. */
+  tests: { ran: number; skipped: number | null; runners: string[] } | null;
   runner_labels: string[];
 }
 
@@ -85,7 +86,8 @@ interface Attempt {
 
 interface Side {
   side: CompareSide;
-  labels: Set<string>;
+  /** Runner labels by job, without part numbers and matrix values. */
+  labels: Map<string, Set<string>>;
   jobTimes: Map<string, number[]>;
   runners: Set<string>;
   moreAttempts: string[];
@@ -141,6 +143,11 @@ function jobQueueSeconds(j: HistoryJob): number | null {
 /** The end of a job name that only says which part of the same work it does: "e2e 3", "e2e 1/4". */
 const PART_NUMBER = / \d+(?:\/\d+)?$/;
 
+/** A job's name without its part number or matrix values. */
+function jobFamily(name: string): string {
+  return name.replace(PART_NUMBER, '').replace(/ \([^()]*\)$/, '');
+}
+
 /** A job's own name, or all its matrix entries and numbered parts. */
 function isNamedJob(name: string, wanted: string): boolean {
   const w = wanted.trim().toLowerCase();
@@ -188,6 +195,7 @@ async function loadAttempts(
 async function countTests(transport: HistoryTransport, repo: string, jobs: HistoryJob[], runners: Set<string>): Promise<RunSample['tests']> {
   if (!transport.getText) return null;
   const sum = { ran: 0, failed: 0, skipped: 0 };
+  let skipsKnown = true;
   let found = false;
   let missing = false;
   await runWithConcurrency(jobs.filter((j) => jobSeconds(j) > 0), 4, async (j) => {
@@ -198,10 +206,12 @@ async function countTests(transport: HistoryTransport, repo: string, jobs: Histo
     found = true;
     sum.ran += counts.ran;
     sum.failed += counts.failed;
-    sum.skipped += counts.skipped;
+    sum.skipped += counts.skipped ?? 0;
+    if (counts.skipped === null) skipsKnown = false;
     for (const r of counts.runners) runners.add(r);
   });
-  return found && !missing ? sum : null;
+  if (!found || missing) return null;
+  return skipsKnown ? sum : { ran: sum.ran + sum.skipped, failed: sum.failed, skipped: null };
 }
 
 async function measureSide(
@@ -212,7 +222,7 @@ async function measureSide(
   moreAttempts: string[],
   opts: CompareOptions,
 ): Promise<Side> {
-  const labels = new Set<string>();
+  const labels: Side['labels'] = new Map();
   const jobTimes = new Map<string, number[]>();
   const runners = new Set<string>();
   const runs: RunSample[] = [];
@@ -225,7 +235,7 @@ async function measureSide(
     if (conclusion !== 'success' && conclusion !== 'failure' && conclusion !== 'timed_out') { leftOut.push({ ref: a.ref, reason: `ended as ${conclusion ?? 'unknown'}` }); continue; }
     const queues = ran.map(jobQueueSeconds).filter((q): q is number => q !== null);
     const longest = ran.reduce((x, j) => (jobSeconds(j) > jobSeconds(x) ? j : x));
-    for (const j of ran) for (const l of j.labels) labels.add(l);
+    for (const j of ran) labels.set(jobFamily(j.name), new Set([...(labels.get(jobFamily(j.name)) ?? []), ...j.labels]));
     if (conclusion === 'success') for (const j of ran) jobTimes.set(j.name, [...(jobTimes.get(j.name) ?? []), jobSeconds(j)]);
     runs.push({
       ref: a.ref,
@@ -242,20 +252,22 @@ async function measureSide(
   const green = runs.filter((r) => r.conclusion === 'success');
   const mid = (pick: (r: RunSample) => number) => (green.length > 0 ? medianOf(green.map(pick)) : null);
   const counted = green.length > 0 && green.every((r) => r.tests !== null);
+  const skipsKnown = counted && green.every((r) => r.tests!.skipped !== null);
+  const total = (t: NonNullable<RunSample['tests']>) => t.ran + (skipsKnown ? 0 : t.skipped ?? 0);
   return {
     labels, jobTimes, runners, moreAttempts,
     side: {
       runs,
       left_out: leftOut,
-      commits: [...new Set(runs.map((r) => r.commit))],
+      commits: [...new Set([...attempts].sort((x, y) => x.run.created_at.localeCompare(y.run.created_at)).filter((a) => runs.some((r) => r.ref === a.ref)).map((a) => a.run.head_sha))],
       green: green.length,
       failed: runs.length - green.length,
       median_s: mid((r) => r.time_s),
       slowest_s: green.length > 0 ? Math.max(...green.map((r) => r.time_s)) : null,
       median_queue_s: mid((r) => r.queue_s),
       median_runner_min: mid((r) => r.runner_min),
-      tests: counted ? { ran: medianOf(green.map((r) => r.tests!.ran)), skipped: medianOf(green.map((r) => r.tests!.skipped)), runners: [...runners].sort() } : null,
-      runner_labels: [...labels].sort(),
+      tests: counted ? { ran: Math.round(medianOf(green.map((r) => total(r.tests!)))), skipped: skipsKnown ? Math.round(medianOf(green.map((r) => r.tests!.skipped!))) : null, runners: [...runners].sort() } : null,
+      runner_labels: [...new Set([...labels.values()].flatMap((l) => [...l]))].sort(),
     },
   };
 }
@@ -270,14 +282,14 @@ async function readWorkflow(transport: HistoryTransport, repo: string, file: str
   }
 }
 
-async function readCodeChange(transport: HistoryTransport, repo: string, file: string, before: CompareSide, after: CompareSide): Promise<{ blockers: string[]; notes: string[] }> {
+async function readCodeChange(transport: HistoryTransport, repo: string, file: string, before: CompareSide, after: CompareSide, job?: string): Promise<{ blockers: string[]; notes: string[]; skipsChecked: boolean }> {
   const b = before.commits.at(-1);
   const a = after.commits.at(-1);
-  if (!b || !a) return { blockers: [], notes: [] };
+  if (!b || !a) return { blockers: [], notes: [], skipsChecked: false };
   const notes: string[] = [];
   const mixed = [before, after].filter((s) => s.commits.length > 1).length;
   if (mixed > 0) notes.push('One side mixes several commits, so other changes may be part of the difference.');
-  if (b === a) return { blockers: [], notes: [...notes, 'Both sides ran the same commit, so the difference comes from an input, a variable or chance.'] };
+  if (b === a) return { blockers: [], notes: [...notes, 'Both sides ran the same commit, so the difference comes from an input, a variable or chance.'], skipsChecked: true };
   const [wfBefore, wfAfter, change] = await Promise.all([
     readWorkflow(transport, repo, file, b),
     readWorkflow(transport, repo, file, a),
@@ -287,29 +299,45 @@ async function readCodeChange(transport: HistoryTransport, repo: string, file: s
   if (!wfBefore || !wfAfter) notes.push('The workflow file could not be read at both commits, so new retries, continue-on-error and longer timeouts were not checked.');
   if (tests === null) notes.push('The change between the commits is too large to read through the API, so new skips and retries in test files were not checked.');
   notes.push('The sides ran different commits: anything else in that change counts as part of the difference.');
-  return { blockers: [...(wfBefore && wfAfter ? findWeakenedChecks(wfBefore, wfAfter) : []), ...(tests ?? [])], notes };
+  return { blockers: [...(wfBefore && wfAfter ? findWeakenedChecks(wfBefore, wfAfter, job ? (j) => isNamedJob(j.id, job) || isNamedJob(j.name ?? '', job) : undefined) : []), ...(tests ?? [])], notes, skipsChecked: tests !== null };
 }
 
-function fewerChecks(before: CompareSide, after: CompareSide, noTests: boolean): string[] {
+function fewerChecks(before: CompareSide, after: CompareSide, noTests: boolean, skipsChecked: boolean): string[] {
   const out: string[] = [];
   const share = (s: CompareSide) => (s.runs.length > 0 ? s.failed / s.runs.length : 0);
   if (after.failed > 0 && share(after) > share(before)) out.push(`${after.failed} of ${after.runs.length} after-runs failed, ${before.failed} of ${before.runs.length} before`);
   if (noTests) return out;
   if (!before.tests || !after.tests) out.push('the number of tests could not be read from the logs on both sides (pass --no-tests if this runs no tests)');
   else {
-    if (after.tests.ran < before.tests.ran) out.push(`fewer tests ran: ${after.tests.ran} instead of ${before.tests.ran}`);
-    if (after.tests.skipped > before.tests.skipped) out.push(`more tests were skipped: ${after.tests.skipped} instead of ${before.tests.skipped}`);
+    const [b, a] = [before.tests, after.tests];
+    if (b.skipped === null || a.skipped === null) {
+      const [was, is] = [b, a].map((t) => t.ran + (t.skipped ?? 0)) as [number, number];
+      if (is < was) out.push(`fewer tests in all: ${is} instead of ${was}`);
+      if (!skipsChecked) out.push('the logs do not say how many tests were skipped, and the change could not be checked for new skips');
+      return out;
+    }
+    if (a.ran < b.ran) out.push(`fewer tests ran: ${a.ran} instead of ${b.ran}`);
+    if (a.skipped > b.skipped) out.push(`more tests were skipped: ${a.skipped} instead of ${b.skipped}`);
   }
   return out;
 }
 
 /** A job split into other matrix entries is not gone: the test counts say whether anything was lost. */
 function missingJobs(before: Side, after: Side, noTests: boolean): string[] {
-  const family = (name: string) => name.replace(PART_NUMBER, '').replace(/ \([^()]*\)$/, '');
-  const families = new Set([...after.jobTimes.keys()].map(family));
+  const families = new Set([...after.jobTimes.keys()].map(jobFamily));
   return [...before.jobTimes]
-    .filter(([name, times]) => times.length === before.side.green && !after.jobTimes.has(name) && (noTests || !families.has(family(name))))
+    .filter(([name, times]) => times.length === before.side.green && !after.jobTimes.has(name) && (noTests || !families.has(jobFamily(name))))
     .map(([name]) => `job "${name}" ran before but not after`);
+}
+
+/** Jobs on both sides that ran on other runners. Without a shared job, the sides are compared as a whole. */
+function otherRunners(before: Side, after: Side): string[] {
+  const text = (labels: Iterable<string>) => [...labels].sort().join(', ') || 'unknown';
+  const shared = [...before.labels.keys()].filter((job) => after.labels.has(job));
+  const pairs = shared.length > 0
+    ? shared.map((job) => [`job "${job}" ran on other runners`, text(before.labels.get(job)!), text(after.labels.get(job)!)] as const)
+    : [['the runners differ', text(before.side.runner_labels), text(after.side.runner_labels)] as const];
+  return pairs.filter(([, b, a]) => b !== a).map(([what, b, a]) => `${what}: ${b} before, ${a} after`);
 }
 
 /** Which jobs set the workflow's time: a change to any other job cannot show up in it. */
@@ -369,11 +397,9 @@ export async function runCompare(opts: CompareOptions): Promise<CompareReport> {
   const times = (s: CompareSide) => s.runs.filter((r) => r.conclusion === 'success').map((r) => r.time_s);
   const timing = b.side.green > 0 && a.side.green > 0 ? compareTimings(times(b.side), times(a.side)) : null;
 
-  const change = await readCodeChange(transport, repo, workflows[0] ?? '', b.side, a.side);
-  const blockers = [...fewerChecks(b.side, a.side, opts.noTests === true), ...(a.side.green > 0 ? missingJobs(b, a, opts.noTests === true) : []), ...change.blockers];
-  if (b.side.runner_labels.join() !== a.side.runner_labels.join()) {
-    blockers.push(`the runners differ: ${b.side.runner_labels.join(', ') || 'unknown'} before, ${a.side.runner_labels.join(', ') || 'unknown'} after`);
-  }
+  const change = await readCodeChange(transport, repo, workflows[0] ?? '', b.side, a.side, opts.job);
+  const blockers = [...fewerChecks(b.side, a.side, opts.noTests === true, change.skipsChecked), ...(a.side.green > 0 ? missingJobs(b, a, opts.noTests === true) : []), ...change.blockers];
+  blockers.push(...otherRunners(b, a));
   const verdict: CompareReport['verdict'] = !timing ? 'cant_tell' : timing.verdict === 'faster' && blockers.length > 0 ? 'cant_tell' : timing.verdict;
 
   const notes = [...change.notes];
@@ -403,7 +429,7 @@ export async function runCompare(opts: CompareOptions): Promise<CompareReport> {
 
 export function renderCompareReport(r: CompareReport, opts: { publicSafe?: boolean; repoRoot?: string } = {}): string {
   const time = (v: number | null) => (v === null ? '-' : secondsText(v));
-  const tests = (s: CompareSide) => (s.tests ? `${s.tests.ran} / ${s.tests.skipped}` : 'not measured');
+  const tests = (s: CompareSide) => (s.tests ? (s.tests.skipped === null ? `${s.tests.ran} in all, skipped not in the logs` : `${s.tests.ran} / ${s.tests.skipped}`) : 'not measured');
   const row = (name: string, pick: (s: CompareSide) => string) => `| ${name} | ${pick(r.before)} | ${pick(r.after)} |`;
   const lines = [
     '# CI Comparison', '',

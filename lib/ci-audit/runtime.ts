@@ -5,6 +5,7 @@ import {
   HistoryDiskCache,
   type HistoryTransport,
 } from '../github-actions-history';
+import { formatTruncationMessage, GITHUB_ERRORS_FLAG, markUnreadLists, skippablePage } from './gaps';
 import { assertCsvPeriodOverlap, loadBillingCsvFiles, type ParsedBillingCsv } from './billing-csv';
 import { summarizeChecks } from './check-summary';
 import { applyWaivers, loadWorktreeConfig, resolveThresholds } from './config';
@@ -22,7 +23,6 @@ import {
   type CiAuditWeeklySnapshot,
   type FailOnLevel,
   type Finding,
-  type Lead,
   type RepoRuntimeBreakdown,
   type RuntimeSection,
   type SpeedSection,
@@ -38,8 +38,7 @@ import { runCi03aReuseHitRate, runCi03bCacheChurn } from './checks/ci03-runtime-
 import { runCi04Runtime, runCi05Runtime, runCi06Runtime, runCi07FailedWaste, type OwnerConcurrencyHeadroom } from './checks/ci04-07-runtime-jobs';
 import { runCi09bLiveVms, type LiveVmRecord } from './checks/ci09b-live-vms';
 import { ci14StaticJobKey, extractCi14StaticJobRef } from './checks/ci14-cache-static';
-import { computeCounts, findingsTriggerFailOn, isNonBlockingAdvisoryFinding, unwaivedLeads } from './checks/registry';
-import { collectLeads, collectRunLeads } from './leads';
+import { computeCounts, findingsTriggerFailOn, isNonBlockingAdvisoryFinding } from './checks/registry';
 import { runStaticCheckSuite } from './checks/static-suite';
 import { analyzeRepoSpeed, isWorkflowIgnored } from './speed';
 import { rejectRepoDotSegments } from './speed-collect';
@@ -126,17 +125,6 @@ function resolveAuditWindow(
   return { startIso, endIso, windowDays };
 }
 
-function formatTruncationMessage(flags: string[], ranges: UncoveredRangeSummary[]): string {
-  const parts: string[] = [];
-  const raiseFlags = flags.filter((f) => f.startsWith('--'));
-  if (raiseFlags.length > 0) parts.push(`raise ${raiseFlags.join(' / ')}`);
-  if (flags.includes('unsplittable-1s-burst')) {
-    parts.push('unsplittable 1-second burst (>1,000 runs in 1s cannot be bisected further)');
-  }
-  const detail = parts.length > 0 ? parts.join('; ') : 'history coverage incomplete';
-  return `History collection truncated (${ranges.length} uncovered range(s)): ${detail}. Pass --allow-partial to accept a lower-bound report.`;
-}
-
 function evaluateCollectedRepo(
   collected: CollectedRepoRuntime,
   config: CiAuditConfig | null,
@@ -146,7 +134,7 @@ function evaluateCollectedRepo(
   attributor: SavingsAttributor,
   repoRoot: string,
   opts: { ownerHeadroom?: OwnerConcurrencyHeadroom; scopeRepoInFp: boolean; noSpeed?: boolean },
-): { checks: CheckSummary[]; findings: Finding[]; leads: Lead[]; speed?: SpeedSection } {
+): { checks: CheckSummary[]; findings: Finding[]; speed?: SpeedSection } {
   const thresholds = resolveThresholds(config);
   const reuseJobs = config?.reuse_jobs ?? ['reuse'];
   const staticCtx: StaticCheckContext = {
@@ -169,6 +157,7 @@ function evaluateCollectedRepo(
   const c2 = runCi02RedundantPrRuns(collected.repo, collected.runs, collected.mergedPrs, collected.jobMetrics, thresholds, reuseJobs, attributor, collected.sources.workflows);
   const c3a = runCi03aReuseHitRate(collected.repo, collected.jobMetrics, reuseJobs, thresholds, collected.sources.workflows);
   const c3b = runCi03bCacheChurn(collected.repo, collected.caches, thresholds, endIso);
+  markUnreadLists(collected.unreadLists, { 'merged pull requests': c2, 'Actions caches': c3b });
   const c4Runtime = runCi04Runtime(collected, thresholds, config?.rates, attributor);
   const c5Runtime = runCi05Runtime(collected, thresholds, attributor, opts.ownerHeadroom);
   const c6Runtime = runCi06Runtime(collected, attributor);
@@ -247,14 +236,13 @@ function evaluateCollectedRepo(
     ...c7Runtime.findings,
     ...speedFindings,
   ];
-  return { checks, findings, leads: collectRunLeads(staticCtx, collected, opts.scopeRepoInFp ? collected.repo : undefined), speed };
+  return { checks, findings, speed };
 }
 
 interface CollectedTargetsBundle {
   collectedRepos: CollectedRepoRuntime[];
   offlineChecks: CheckSummary[];
   offlineFindings: Finding[];
-  offlineLeads: Lead[];
   workflowsFailed: WorkflowParseFailure[];
   uncoveredRanges: UncoveredRangeSummary[];
   truncationFlags: Set<string>;
@@ -277,7 +265,6 @@ async function collectAuditTargets(
   const collectedRepos: CollectedRepoRuntime[] = [];
   const offlineChecks: CheckSummary[] = [];
   const offlineFindings: Finding[] = [];
-  const offlineLeads: Lead[] = [];
   const workflowsFailed: WorkflowParseFailure[] = [];
   const uncoveredRanges: UncoveredRangeSummary[] = [];
   const truncationFlags = new Set<string>();
@@ -306,7 +293,6 @@ async function collectAuditTargets(
     const offlineSuite = runStaticCheckSuite(staticCtx, { includeCi05Static: false, includeLocalScripts: true });
     offlineChecks.push(...offlineSuite.checks);
     offlineFindings.push(...offlineSuite.findings);
-    offlineLeads.push(...collectLeads(staticCtx));
   } else {
     const deadlineMs = nowMsFn() + (opts.deadlineSeconds ?? 120) * 1000;
     const transport = opts.transport ?? new FetchGitHubTransport({ deadlineMs, nowMs: nowMsFn });
@@ -315,6 +301,7 @@ async function collectAuditTargets(
     let remListCalls = opts.maxListCalls ?? 200;
     let remJobCalls = opts.maxJobCalls ?? 200;
 
+    let unreadRepoError: unknown = null;
     for (const repo of targetRepos) {
       if (nowMsFn() >= deadlineMs) {
         truncationFlags.add('--deadline-s');
@@ -334,7 +321,14 @@ async function collectAuditTargets(
         deadlineMs,
         forceRemote: opts.forceRemote,
         nowMs: nowMsFn,
+      }).catch((err) => {
+        if (skippablePage(err)?.reason !== 'api_error') throw err;
+        unreadRepoError = err;
+        truncationFlags.add(GITHUB_ERRORS_FLAG);
+        uncoveredRanges.push({ repo, workflow: '*', start_iso: startIso, end_iso: endIso, reason: 'api_error' });
+        return null;
       });
+      if (!col) continue;
       collectedRepos.push(col);
       workflowsDiscovered += col.sources.workflowsDiscovered;
       workflowsParsed += col.sources.workflows.length;
@@ -346,13 +340,13 @@ async function collectAuditTargets(
       remJobCalls = Math.max(0, remJobCalls - col.jobCallsUsed);
     }
     cache?.prune({ maxMb: opts.cacheMaxMb ?? 100, nowMs: nowMsFn() });
+    if (unreadRepoError && collectedRepos.length === 0) throw unreadRepoError;
   }
 
   return {
     collectedRepos,
     offlineChecks,
     offlineFindings,
-    offlineLeads,
     workflowsFailed,
     uncoveredRanges,
     truncationFlags,
@@ -505,11 +499,10 @@ function evaluateFleetCollectedRepos(
   repoRoot: string,
   noSpeed: boolean,
   multiRepo: boolean,
-): { checks: CheckSummary[]; findings: Finding[]; leads: Lead[]; combinedSpeed?: SpeedSection } {
+): { checks: CheckSummary[]; findings: Finding[]; combinedSpeed?: SpeedSection } {
   const headroomByOwner = buildOwnerHeadroomMap(collectedRepos);
   const checks: CheckSummary[] = [];
   const findings: Finding[] = [];
-  const leads: Lead[] = [];
   const repoSpeeds: SpeedSection[] = [];
   for (const col of collectedRepos) {
     const owner = (col.repo.split('/')[0] ?? col.repo).toLowerCase();
@@ -520,7 +513,6 @@ function evaluateFleetCollectedRepos(
     });
     checks.push(...ev.checks);
     findings.push(...ev.findings);
-    leads.push(...ev.leads);
     if (ev.speed) repoSpeeds.push(ev.speed);
   }
   const combinedSpeed: SpeedSection | undefined = repoSpeeds.length === 1
@@ -578,7 +570,7 @@ function evaluateFleetCollectedRepos(
           note: 'Multi-repo fleet: per-repository PR latency percentiles live in per_repo[]; top-level percentiles stay null to avoid blending distinct repositories.',
         }
       : undefined;
-  return { checks, findings, leads, combinedSpeed };
+  return { checks, findings, combinedSpeed };
 }
 
 /** Full live/CSV runtime audit entrypoint for `gstack-ci-audit run` (supports fleet rollup via repeatable --repo). */
@@ -670,7 +662,6 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
     opts.noWaivers,
     multiRepo ? { unscopedWaiverRepo } : undefined,
   );
-  const leads = unwaivedLeads([...bundle.offlineLeads, ...fleetEval.leads], config, todayIsoDate, opts.noWaivers, multiRepo ? { unscopedWaiverRepo } : undefined);
   const counts = computeCounts(active, waived, expired.length);
 
   const perRepo = buildPerRepoBreakdowns(collectedRepos, billing, attrSummary);
@@ -718,7 +709,6 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
     waived,
     expired,
     counts,
-    leads,
     runtime,
     speed: combinedSpeed,
     coverage,
@@ -745,7 +735,6 @@ function finalizeRuntimeAuditResult(p: {
   waived: Finding[];
   expired: AuditReport['expired_waivers'];
   counts: AuditReport['counts'];
-  leads: Lead[];
   runtime: RuntimeSection;
   speed?: SpeedSection;
   coverage: AuditReport['coverage'];
@@ -775,7 +764,6 @@ function finalizeRuntimeAuditResult(p: {
     waived_findings: p.waived,
     expired_waivers: p.expired,
     counts: p.counts,
-    leads: p.leads,
     runtime: p.runtime,
     ...(p.speed ? { speed: p.speed } : {}),
   };

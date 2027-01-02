@@ -226,6 +226,14 @@ two Macs, each with its files side by side (`scripts/ci-side-by-side.sh`), and a
 pull request that reaches none of its tests doesn't wait for them
 ([macOS scope](pregate.md#macos-scope)).
 
+Inside `free-suite` and `quick-bun-default` the setup steps run side by side
+(`background: true`, collected by a `- wait:` step): the cached downloads arrive
+together, and the system packages install while the plan is made and the
+generated files are built. Only what needs a browser comes after the last
+`- wait:`. When Ubicloud's own machines are full, some shards run on machines it
+rents from AWS. They start about 30 seconds later and read each file for the first
+time over the network, so the first step reads dpkg's package list ahead.
+
 A `workflow_dispatch` run may
 override them with `free_runner` (`ubuntu-24.04` or `ubicloud-standard-2`, `-4`, `-8` or `-16`),
 `free_shards` (1–40) and `free_jobs` (1–8), which the `sizing` job checks and turns into the shard list, for runner-sizing experiments or
@@ -1852,13 +1860,13 @@ test list in its last step, where each file's reason sits beside it.
 `test/windows-native-workflows.test.ts` keeps that list Windows-safe and fast.
 
 Windows checks run by path. `windows-scoped-tests.yml` (Windows Scoped Tests)
-runs on every PR, and when the diff touches path, file-name or process code (the
-filter is described at the top of the workflow), one `windows-latest` job runs
-the PR's changed test files that are in the curated subset below, serially
+runs on every PR as one `windows-latest` job. When the diff touches path,
+file-name or process code (the filter is described at the top of the workflow),
+it runs the PR's changed test files that are in the curated subset below, serially
 (`GSTACK_FREE_JOBS=1`, `--wall-timeout 1500`, 55-minute job). Its
 `windows-scoped-tests` check passes when nothing is in scope, and a red run
-blocks its PR. `windows-setup-e2e.yml` skips its Windows jobs when the only
-install change is `package.json`'s version line. Both filters are pinned by
+blocks its PR. `windows-setup-e2e.yml` runs on install paths, all its jobs at
+once. Both filters are pinned by
 `test/windows-path-scope-workflow.test.ts`. To rerun chosen Windows-safe files on
 a branch, dispatch `windows-scoped-tests.yml` with `-f files='<file> <file>'`.
 

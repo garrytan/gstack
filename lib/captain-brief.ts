@@ -109,6 +109,9 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
   const rec = parseReply('rec', list, undefined, prior).choices;
   const recKey = (i: GateItem) => rec.find(c => c.id === i.id)?.chosen ?? i.recommended;
   const recOption = (i: GateItem) => i.options.find(x => x.key === recKey(i));
+  const open = items.filter(i => i.owner_picks && !rec.some(c => c.id === i.id));
+  const openLetters = open.map(i => choiceLabel(asked.indexOf(i)));
+  const doIt = open.length ? ['1', '2'].map(k => `**${choiceId}: do it ${openLetters.map(l => l + k).join(' ')}**`).join(' or ') : `**${choiceId}: do it**`;
   const kept = items.filter(i => rec.find(c => c.id === i.id)?.prior);
   const keptNote = (i: GateItem) => i.carried?.chosen === recKey(i) ? ` (your answer at gate_rev ${i.carried.gate_rev}, carried forward)` : ' (your answer at this gate)';
 
@@ -123,8 +126,9 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
     header = [`**Not ready for approval:** the plan "${title}" is missing ${missing.join(', ')}. The thread will add them and send this again; do not approve from this draft.`];
   } else {
     header = [
-      `**Decision needed:** approve the plan "${title}". Reply **${choiceId}: do it** to ${kept.length ? 'keep the answers you already gave and take every other recommendation' : 'take every recommendation'} (recommended), or name an option from the lettered list.`,
-      `${asked.length} lettered choice${asked.length === 1 ? '' : 's'} below; do it ${kept.length ? `keeps the ${kept.length} you already answered and takes the recommendation for the rest` : 'takes the recommendation for each'}. Nothing is built until you answer.`,
+      open.length ? `**Decision needed:** approve the plan "${title}". Reply ${doIt}, with your own pick, 1 or 2, for ${openLetters.join(' and ')}: there is no recommendation there, and **do it** alone leaves the plan open. The rest ${kept.length ? 'keeps your answers or takes its recommendation' : 'takes its recommendation'}.`
+        : `**Decision needed:** approve the plan "${title}". Reply **${choiceId}: do it** to ${kept.length ? 'keep the answers you already gave and take every other recommendation' : 'take every recommendation'} (recommended), or name an option from the lettered list.`,
+      `${asked.length} lettered choice${asked.length === 1 ? '' : 's'} below${open.length ? '' : `; do it ${kept.length ? `keeps the ${kept.length} you already answered and takes the recommendation for the rest` : 'takes the recommendation for each'}`}. Nothing is built until you answer.`,
     ];
   }
 
@@ -145,10 +149,12 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
       const ask = i === p1 ? `Approve the plan "${title}"` : stripRef(i.title);
       const note = kept.includes(i) ? keptNote(i) : opts[0]?.changes_plan ? ' (changes the plan)' : '';
       const because = i.recommended_basis?.trim() ? ` (why: ${i.recommended_basis.trim()})` : '';
-      need.push(`- ${letter(n)}: ${ask}. We could: ${opts.map((x, k) => `${k + 1}) ${plainOption(x.text, direct)}`).join('; ')}. Recommendation: ${plainOption(opts[0]?.text ?? recKey(i), direct)}${note}${because}. ${letter(n)}1 to take recommendation.`);
+      const could = `- ${letter(n)}: ${ask}. We could: ${opts.map((x, k) => `${k + 1}) ${plainOption(x.text, direct)}`).join('; ')}.`;
+      if (open.includes(i)) need.push(`${could} No recommendation${because}: name ${letter(n)}1 or ${letter(n)}2.`);
+      else need.push(`${could} Recommendation: ${plainOption(opts[0]?.text ?? recKey(i), direct)}${note}${because}. ${letter(n)}1 to take recommendation.`);
     });
     need.push('', `**do it** takes every recommendation in this list at full scope, the follow-ons the plan names (docs, trains, cleanups) included, carried through to done with no further ask. A named option${example >= 0 ? ` (for example "${letter(example)}2")` : ''} takes that option instead. Anything else, say it in words: ${direct ? 'the plan is changed first, and nothing is built before that' : 'a change that alters the plan reopens its review before anything is built'}.`, '');
-    need.push(`Reply: **${choiceId}: do it**${example >= 0 ? `, or name options such as **${choiceId}: ${letter(example)}2**` : ''}. The choice id ${choiceId} ties your reply to this ask, so it cannot answer a different one.`, '');
+    need.push(`Reply: ${doIt}${example >= 0 && !open.length ? `, or name options such as **${choiceId}: ${letter(example)}2**` : ''}. The choice id ${choiceId} ties your reply to this ask, so it cannot answer a different one.`, '');
   }
   const tokens = rec.map(c => `${c.id}${c.chosen}`).join(' ');
   const letters = pending && !missing.length ? asked.flatMap((i, n) => ordered(i).map((x, k) => `${letter(n)}${k + 1}=${i.id}${x.key}`)).join(' ') : '';
@@ -182,13 +188,13 @@ export function captainChoiceSpec(inputs: BriefInputs, o: { outDir: string; capt
   const prior = priorChoices(o.outDir, list.gate_rev);
   const context = (item: GateItem, first: string | undefined) => [
     prior[item.id] === first && first ? 'Option 1 is your answer at this gate.' : item.carried?.chosen === first && first ? `Option 1 is your answer at gate_rev ${item.carried!.gate_rev}, carried forward.` : '',
-    item.recommended_basis?.trim() ? `Why option 1 is recommended: ${item.recommended_basis.trim()}` : '',
+    item.recommended_basis?.trim() ? `${item.owner_picks ? 'No recommendation' : 'Why option 1 is recommended'}: ${item.recommended_basis.trim()}` : '',
   ].filter(Boolean).join(' ');
   return {
     choice_id: o.choiceId ?? expectedChoiceId(o.outDir, list, prior), title: `Approve the plan "${title}"`, captain: o.captainName, intro,
     subtitle: 'Pick an option for each choice, or take all recommendations, then Copy choices and paste the line back as your reply.',
     decisions: letteredItems(list, prior).map(({ letter, item, options }) => ({
-      letter, title: item.id === 'p1' ? `Approve the plan "${title}"` : stripRef(item.title), recommended: 1,
+      letter, title: item.id === 'p1' ? `Approve the plan "${title}"` : stripRef(item.title), ...(item.owner_picks && prior[item.id] === undefined && !item.carried ? {} : { recommended: 1 }),
       ...(context(item, options[0]?.key) ? { context: context(item, options[0]?.key) } : {}),
       options: options.map(x => ({ label: plainOption(x.text, list.review !== undefined) + (x.changes_plan ? ' (changes the plan)' : '') })),
     })),

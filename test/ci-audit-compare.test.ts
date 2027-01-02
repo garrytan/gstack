@@ -110,6 +110,12 @@ describe('test totals from a job log', () => {
     test(runner, () => expect(readTestCounts(stamp(log))).toEqual({ ...want, runners: [runner] }));
   }
 
+  test('reads the total from bun\'s last line when a wrapper hides the rest', () => {
+    expect(readTestCounts(stamp('Ran 1293 tests across 52 files. [136.50s]\nRan 1 test across 1 file. [7.54s]'))).toEqual({ ran: 1294, failed: 0, skipped: null, runners: ['bun'] });
+    expect(readTestCounts(stamp(' 10 pass\n 2 skip\n 1 fail\nRan 13 tests across 2 files. [1.00s]'))).toEqual({ ran: 11, failed: 1, skipped: 2, runners: ['bun'] });
+    expect(readTestCounts(stamp(' 10 pass\n 2 skip\n 0 fail\nRan 12 tests across 2 files. [1.00s]\nRan 5 tests across 1 file. [1.00s]'))).toMatchObject({ ran: 17, skipped: null });
+  });
+
   test('adds up several commands, and says nothing when no test runner spoke', () => {
     expect(readTestCounts(stamp(' 10 pass\n 0 fail\nmore\n 5 pass\n 0 fail'))?.ran).toBe(15);
     expect(readTestCounts(stamp('Compiling...\n3 files changed\nDone in 4.1s'))).toBeNull();
@@ -141,6 +147,7 @@ describe('changes that make a run green or short without making it faster', () =
     expect(findWeakenedTests(files('+  @pytest.mark.skip\n', 'test_a.py'))).toHaveLength(1);
     expect(findWeakenedTests(files('-test.skip("a")\n+test("a")'))).toEqual([]);
     expect(findWeakenedTests(files('+Use test.skip( sparingly', 'docs/a.md'))).toEqual([]);
+    expect(findWeakenedTests({ files: [{ filename: 'test/new.test.ts', status: 'added', patch: '+test.skip("a")', changes: 1 }] })).toEqual([]);
     expect(findWeakenedTests(files(undefined))).toBeNull();
     expect(findWeakenedTests(null)).toBeNull();
   });
@@ -220,7 +227,7 @@ describe('comparing real runs', () => {
     expect(await blocked({ log: ' 90 pass\n 0 fail\n' })).toContain('fewer tests ran: 90 instead of 100');
     expect(await blocked({ log: ' 100 pass\n 7 skip\n 0 fail\n' })).toContain('more tests were skipped');
     expect(await blocked({ log: null })).toContain('could not be read');
-    expect(await blocked({ labels: ['ubuntu-latest-16-cores'] })).toContain('the runners differ');
+    expect(await blocked({ labels: ['ubuntu-latest-16-cores'] })).toContain('job "test" ran on other runners: ubuntu-latest before, ubuntu-latest-16-cores after');
     expect(await blocked({}, { workflows: { bbb: WORKFLOW.replace('minutes: 10', 'minutes: 60') } })).toContain('longer timeout');
     expect(await blocked({}, { compare: { files: [{ filename: 'a.test.ts', changes: 1, patch: '+it.skip("x")' }] } })).toContain('a.test.ts skips more tests');
   });
@@ -253,6 +260,38 @@ describe('comparing real runs', () => {
     const r = await compare(side(1, BEFORE, { jobs: ['test', 'lint'] }), side(11, AFTER, { jobs: ['test', 'lint'] }), {}, { job: 'test' });
     expect(r).toMatchObject({ job: 'test', verdict: 'faster', jobs: [] });
     await expect(compare(side(1, BEFORE), side(1, BEFORE))).rejects.toThrow('on both sides');
+  });
+
+  test('a log with only a total counts when the change itself shows no new skip', async () => {
+    const before = side(1, BEFORE, { log: 'Ran 100 tests across 9 files. [9.00s]' });
+    const after = (total: number) => side(11, AFTER, { sha: 'bbb', log: `Ran ${total} tests across 9 files. [9.00s]` });
+    const r = await compare(before, after(100), { compare: { files: [{ filename: 'scripts/times.json', changes: 9000 }] } });
+    expect(r).toMatchObject({ verdict: 'faster', after: { tests: { ran: 100, skipped: null } } });
+    expect((await compare(before, after(90))).blockers).toEqual(['fewer tests in all: 90 instead of 100']);
+    expect((await compare(before, after(100), { compare: { files: [{ filename: 'a.test.ts', changes: 9000 }] } })).blockers.join()).toContain('do not say how many tests were skipped');
+    expect((await compare(before, side(11, AFTER, { sha: 'bbb', log: ' 90 pass\n 10 skip\n 0 fail\n' }))).blockers).toEqual([]);
+  });
+
+  test('a job that only one side ran does not make the runners differ', async () => {
+    const before = side(1, BEFORE, { jobs: ['test', 'plan'] });
+    const after = side(11, AFTER, { jobs: ['test'] });
+    const gh = fakeGitHub([...before, ...after]);
+    const transport: HistoryTransport = { ...gh, async getJson(route) {
+      const res = await gh.getJson(route);
+      for (const j of (res.data as { jobs?: Array<{ name: string; labels: string[] }> }).jobs ?? []) if (j.name === 'plan') j.labels = ['small'];
+      return res;
+    } };
+    expect((await compare(before, after, {}, { transport })).blockers).toEqual(['job "plan" ran before but not after']);
+  });
+
+  test('with --job, only that job\'s part of the workflow file counts', async () => {
+    const two = (test: string, lint: string) => `on: pull_request\njobs:\n  lint:\n    runs-on: a\n    timeout-minutes: 5\n    steps: [{ run: ${lint} }]\n  test:\n    runs-on: a\n    timeout-minutes: 5\n    steps: [{ run: ${test} }]\n`;
+    const jobs = { jobs: ['test', 'lint'] };
+    const against = async (after: string, opts: Partial<CompareOptions>) => (await compare(side(1, BEFORE, { ...jobs, sha: 'aaa' }), side(11, AFTER, { ...jobs, sha: 'bbb' }), { workflows: { aaa: two('bun test', 'lint'), bbb: after } }, opts)).blockers;
+    const looseLint = two('bun test', 'lint || true').replace('timeout-minutes: 5', 'timeout-minutes: 50');
+    expect(await against(looseLint, {})).toHaveLength(2);
+    expect(await against(looseLint, { job: 'test' })).toEqual([]);
+    expect(await against(two('bun test || true', 'lint'), { job: 'test' })).toEqual(['the workflow ignores more failed commands than before']);
   });
 
   test('one job covers its numbered parts, and only those', async () => {

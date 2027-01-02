@@ -46,7 +46,7 @@ function classifyPushTrigger(triggers: Record<string, unknown>): 'none' | 'tags_
   return onlyDefault ? 'default_only' : 'feature_branches';
 }
 
-export function isDeployOrReleaseWorkflow(wf: ParsedWorkflow): boolean {
+function isDeployOrReleaseWorkflow(wf: ParsedWorkflow): boolean {
   if (DEPLOY_HINT_RE.test(wf.file) || (wf.name && DEPLOY_HINT_RE.test(wf.name))) return true;
   if ('release' in wf.triggers || 'deployment' in wf.triggers) return true;
   for (const job of Object.values(wf.jobs)) {

@@ -1,5 +1,6 @@
 import { spawnSync } from './spawn-sync';
 import { HistoryDiskCache, pruneHistoryCache, type CachePruneResult } from './ci-audit/cache';
+import { skippablePage, TRANSIENT } from './ci-audit/gaps';
 import { CiAuditError, type RepoVisibility, type UncoveredRangeSummary } from './ci-audit/types';
 import {
   assertEnvelopeArrayField,
@@ -226,7 +227,7 @@ export class FetchGitHubTransport implements HistoryTransport {
           await this.sleepFn(Math.min(500 * (attempt + 1), Math.max(0, this.deadlineMs - this.nowMs())));
           continue;
         }
-        throw new CiAuditError('CI_AUDIT_GH_API_ERROR', 3, `GitHub API GET /${cleanPath} failed (${(err as Error).message}); any previously cached pages remain reusable on retry.`);
+        throw new CiAuditError('CI_AUDIT_GH_API_ERROR', 3, `GitHub API GET /${cleanPath} failed (${(err as Error).message}); any previously cached pages remain reusable on retry.`, TRANSIENT);
       }
 
       const headers: Record<string, string> = {};
@@ -328,11 +329,10 @@ export class FetchGitHubTransport implements HistoryTransport {
       'CI_AUDIT_GH_API_ERROR',
       3,
       `GitHub API GET /${cleanPath} returned HTTP ${status}${reqTag}${snippet ? `: ${snippet}` : ''}. Cached pages are preserved for retry.`,
+      status >= 500 ? TRANSIENT : undefined,
     );
   }
 }
-
-
 
 export async function runWithConcurrency<T, R>(
   items: T[],
@@ -353,8 +353,6 @@ export async function runWithConcurrency<T, R>(
   );
   return results;
 }
-
-
 
 /** Adaptive disjoint UTC bisection down to 1s with 2,500-clamp-safe leaf sums. */
 export function isDeadlineTruncated(err: unknown): boolean {
@@ -399,12 +397,11 @@ export async function collectWorkflowRunsBisected(
     listCallsUsed++;
     let page1: TransportResponse;
     try { page1 = await transport.getJson(`${baseQuery}&page=1`); } catch (err) {
-      if (isDeadlineTruncated(err)) {
-        truncationFlags.add('--deadline-s');
-        uncoveredRanges.push({ repo: opts.repo, workflow: opts.workflowPath, start_iso: segStartIso, end_iso: segEndIso, reason: 'deadline' });
-        continue;
-      }
-      throw err;
+      const skip = skippablePage(err);
+      if (!skip) throw err;
+      truncationFlags.add(skip.flag);
+      uncoveredRanges.push({ repo: opts.repo, workflow: opts.workflowPath, start_iso: segStartIso, end_iso: segEndIso, reason: skip.reason });
+      continue;
     }
     const runs1 = page1.status >= 200 && page1.status < 300
       ? assertEnvelopeArrayField(page1.data, 'workflow_runs', `${baseQuery}&page=1`)
@@ -444,13 +441,12 @@ export async function collectWorkflowRunsBisected(
       listCallsUsed++;
       let pRes: TransportResponse;
       try { pRes = await transport.getJson(`${baseQuery}&page=${page}`); } catch (err) {
-        if (isDeadlineTruncated(err)) {
-          truncationFlags.add('--deadline-s');
-          uncoveredRanges.push({ repo: opts.repo, workflow: opts.workflowPath, start_iso: segStartIso, end_iso: segEndIso, reason: 'deadline', reported_total_count: reportedTotal, fetched_count: fetchedInLeaf });
-          abortedMidLeaf = true;
-          break;
-        }
-        throw err;
+        const skip = skippablePage(err);
+        if (!skip) throw err;
+        truncationFlags.add(skip.flag);
+        uncoveredRanges.push({ repo: opts.repo, workflow: opts.workflowPath, start_iso: segStartIso, end_iso: segEndIso, reason: skip.reason, reported_total_count: reportedTotal, fetched_count: fetchedInLeaf });
+        abortedMidLeaf = true;
+        break;
       }
       const pRuns = pRes.status >= 200 && pRes.status < 300
         ? assertEnvelopeArrayField(pRes.data, 'workflow_runs', `${baseQuery}&page=${page}`)
@@ -532,6 +528,7 @@ export async function collectJobsForRuns(
       const jobs: HistoryJob[] = [];
       let page = 1;
       let attemptTruncated = false;
+      let failedPage = false;
       while (true) {
         if (nowMs() >= opts.deadlineMs) {
           stoppedReason = 'deadline';
@@ -552,8 +549,14 @@ export async function collectJobsForRuns(
         try {
           res = await transport.getJson(`repos/${opts.repo}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=${GITHUB_PAGE_SIZE}&page=${page}`);
         } catch (err) {
-          if (isDeadlineTruncated(err)) { stoppedReason = 'deadline'; truncationFlags.add('--deadline-s'); attemptTruncated = true; runComplete = false; break; }
-          throw err;
+          const skip = skippablePage(err);
+          if (!skip) throw err;
+          if (skip.reason === 'deadline') stoppedReason = 'deadline';
+          else failedPage = true;
+          truncationFlags.add(skip.flag);
+          attemptTruncated = true;
+          runComplete = false;
+          break;
         }
         const is2xx = res.status >= 200 && res.status < 300;
         if (!is2xx) {
@@ -577,7 +580,7 @@ export async function collectJobsForRuns(
           workflow: run.workflow_path,
           start_iso: run.created_at,
           end_iso: run.updated_at || run.created_at,
-          reason: stoppedReason === 'deadline' ? 'deadline' : 'job_call_cap',
+          reason: failedPage ? 'api_error' : stoppedReason === 'deadline' ? 'deadline' : 'job_call_cap',
         });
         break;
       }
@@ -661,6 +664,7 @@ export class GitHubActionsHistoryClient {
     const nowMs = budgetOpts?.nowMs ?? (() => Date.now());
     let listCallsUsed = 0;
     let plannedListCalls = 0;
+    let lastApiError: unknown = null;
 
     await runWithConcurrency(workflows, DEFAULT_CONCURRENCY, async (wf) => {
       if (nowMs() >= deadlineMs) { truncationFlags.add('--deadline-s'); uncoveredRanges.push({ repo, workflow: wf.path, start_iso: startIso, end_iso: endIso, reason: 'deadline' }); return; }
@@ -672,10 +676,14 @@ export class GitHubActionsHistoryClient {
         countsByWorkflowId.set(wf.id, count);
         if (count > 0) plannedListCalls += Math.max(1, Math.ceil(Math.min(count, 2500) / GITHUB_PAGE_SIZE));
       } catch (err) {
-        if (isDeadlineTruncated(err)) { truncationFlags.add('--deadline-s'); uncoveredRanges.push({ repo, workflow: wf.path, start_iso: startIso, end_iso: endIso, reason: 'deadline' }); return; }
-        throw err;
+        const skip = skippablePage(err);
+        if (!skip) throw err;
+        if (skip.reason === 'api_error') lastApiError = err;
+        truncationFlags.add(skip.flag);
+        uncoveredRanges.push({ repo, workflow: wf.path, start_iso: startIso, end_iso: endIso, reason: skip.reason });
       }
     });
+    if (lastApiError && countsByWorkflowId.size === 0) throw lastApiError;
 
     const totalDetected = [...countsByWorkflowId.values()].reduce((s, n) => s + n, 0);
     const plannedCalls = plannedListCalls + Math.min(totalDetected, maxJobCalls) + 4;

@@ -122,7 +122,7 @@ Skill packs (packs/skill-packs.json):
                     and skill_includes without replacing them.
 
 Examples:
-  ./setup                          # install Core pack (13 skills) for Claude Code
+  ./setup                          # install Core pack (12 skills) for Claude Code
   ./setup --pack design,ios        # Core + Design + iOS packs
   ./setup --pack full              # install all gstack skills
   ./setup --add-include digital-twin         # add one opt-in skill without wiping packs
@@ -1412,8 +1412,8 @@ _resolve_active_skill_packs() {
     _EFFECTIVE_SKILL_INCLUDES="$(_saved_skill_includes)"
   fi
   if ! gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "$_EFFECTIVE_SKILL_PACKS" "$_EFFECTIVE_SKILL_INCLUDES"; then
-    echo "  warning: stored skill_packs/skill_includes invalid; falling back to Core pack (13 skills)." >&2
-    gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review ship land-and-deploy captain benchmark ci-audit careful freeze unfreeze "
+    echo "  warning: stored skill_packs/skill_includes invalid; falling back to Core pack (12 skills)." >&2
+    gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review ship land-and-deploy captain benchmark careful freeze unfreeze "
   fi
   _EFFECTIVE_SKILL_PACKS="$GSTACK_SELECTED_PACKS"
   _EFFECTIVE_SKILL_INCLUDES="$GSTACK_SELECTED_INCLUDES"

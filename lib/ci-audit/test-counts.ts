@@ -2,7 +2,8 @@
 export interface TestCounts {
   ran: number;
   failed: number;
-  skipped: number;
+  /** Null when the log gives a total but not how many of it were skipped. `ran` then includes them. */
+  skipped: number | null;
   runners: string[];
 }
 
@@ -78,6 +79,8 @@ export function readTestCounts(log: string): TestCounts | null {
   const goNamed = { passed: 0, failed: 0, skipped: 0 };
   const goPackages = { ran: 0, failed: 0, cached: 0 };
   let unittestRan: number | null = null;
+  let bunTotal = 0;
+  let bunNamed = 0;
   for (const raw of log.split('\n')) {
     const line = raw.replace(LOG_TIME_RE, '').replace(ANSI_RE, '').trimEnd();
     if (!line) continue;
@@ -93,11 +96,14 @@ export function readTestCounts(log: string): TestCounts | null {
     if (split) {
       const n = Number(split[0].exec(line)![1]);
       runners.add(split[1]);
+      if (split[1] === 'bun') bunNamed += n;
       if (split[2] !== 'skipped') total.ran += n;
       if (split[2] === 'failed') total.failed += n;
       if (split[2] === 'skipped') total.skipped += n;
       continue;
     }
+    const bunRan = /^Ran (\d+) tests? across \d+ files?\./.exec(line);
+    if (bunRan) { runners.add('bun'); bunTotal += Number(bunRan[1]); continue; }
     const goTest = /^--- (PASS|FAIL|SKIP): /.exec(line);
     if (goTest) { goNamed[goTest[1] === 'PASS' ? 'passed' : goTest[1] === 'FAIL' ? 'failed' : 'skipped']++; continue; }
     const goPackage = /^(ok|FAIL)\s+\S+\s+(?:([\d.]+s)|(\(cached\)))/.exec(line);
@@ -126,5 +132,12 @@ export function readTestCounts(log: string): TestCounts | null {
     total.failed += goTests > 0 ? goNamed.failed : goPackages.failed;
     total.skipped += goNamed.skipped + goPackages.cached;
   }
-  return runners.size === 0 ? null : { ...total, runners: [...runners].sort() };
+  // Bun's last line counts skipped tests too. It is all that's left when a wrapper hides the lines above it.
+  const unnamed = Math.max(0, bunTotal - bunNamed);
+  return runners.size === 0 ? null : {
+    ran: total.ran + unnamed + (unnamed > 0 ? total.skipped : 0),
+    failed: total.failed,
+    skipped: unnamed > 0 ? null : total.skipped,
+    runners: [...runners].sort(),
+  };
 }

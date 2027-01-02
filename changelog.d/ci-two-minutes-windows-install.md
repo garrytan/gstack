@@ -1,0 +1,1 @@
+Installing and updating gstack on Windows takes less time: `./setup` moves the generated skills of agents you don't use to the backup folder in one step instead of file by file (more than a minute less when a full build left them there), and an update starts far fewer programs when your skills have the `gstack-` prefix.

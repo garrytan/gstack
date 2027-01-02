@@ -33,9 +33,24 @@ function jobWeakened(before: WorkflowJob, after: WorkflowJob): string[] {
   return out;
 }
 
-/** What the after-side workflow file allows that the before-side file did not. Each of these can turn a run green or short without making it faster. */
-export function findWeakenedChecks(before: ParsedWorkflow, after: ParsedWorkflow): string[] {
+/** The lines of the file that belong to these jobs. */
+function jobsText(wf: ParsedWorkflow, jobs: WorkflowJob[]): string {
+  const starts = Object.values(wf.jobs).map((j) => j.line ?? 0).sort((x, y) => x - y);
+  const lines = wf.rawText.split('\n');
+  return jobs.map((j) => lines.slice((j.line ?? 1) - 1, (starts.find((s) => s > (j.line ?? 0)) ?? lines.length + 1) - 1).join('\n')).join('\n');
+}
+
+/**
+ * What the after-side workflow file allows that the before-side file did not. Each of these can turn a run green or short without making it faster.
+ * With `only`, it looks at those jobs alone, unless a side has none of them.
+ */
+export function findWeakenedChecks(before: ParsedWorkflow, after: ParsedWorkflow, only?: (job: WorkflowJob) => boolean): string[] {
   const count = (text: string, re: RegExp) => [...text.matchAll(re)].length;
+  const named = only ? [before, after].map((wf) => Object.values(wf.jobs).filter(only)) : [];
+  if (only && named.every((jobs) => jobs.length > 0)) {
+    const part = (wf: ParsedWorkflow, jobs: WorkflowJob[]) => ({ ...wf, rawText: jobsText(wf, jobs), jobs: Object.fromEntries(jobs.map((j) => [j.id, j])) });
+    return findWeakenedChecks(part(before, named[0]!), part(after, named[1]!));
+  }
   const out = Object.values(before.jobs).filter((j) => !after.jobs[j.id]).map((j) => `job "${j.id}" is gone from the workflow`);
   for (const job of Object.values(after.jobs)) if (before.jobs[job.id]) out.push(...jobWeakened(before.jobs[job.id]!, job));
   if (count(after.rawText, RETRY_RE) > count(before.rawText, RETRY_RE)) out.push('the workflow retries more than before');
@@ -52,10 +67,11 @@ export function findWeakenedTests(compare: unknown): string[] | null {
   for (const f of files as Array<Record<string, unknown>>) {
     const name = String(f.filename ?? '');
     if (typeof f.patch !== 'string') {
-      if (Number(f.changes ?? 0) > 0) complete = false;
+      if (Number(f.changes ?? 0) > 0 && !/\.(?:json|snap|svg|md|lock)$/i.test(name)) complete = false;
       continue;
     }
-    if (/\.(?:md|mdx|txt|lock)$/i.test(name)) continue;
+    // A skip in a new file takes away no test that ran before.
+    if (f.status === 'added' || /\.(?:md|mdx|txt|lock)$/i.test(name)) continue;
     const added = f.patch.split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++'));
     const removed = f.patch.split('\n').filter((l) => l.startsWith('-') && !l.startsWith('---'));
     for (const [re, what] of [[ADDED_SKIP_RE, 'skips more tests'], [ADDED_RETRY_RE, 'retries more tests']] as const) {

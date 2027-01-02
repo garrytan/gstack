@@ -25,7 +25,6 @@ export const DEFAULT_CORE_SKILLS: readonly string[] = [
   "land-and-deploy",
   "captain",
   "benchmark",
-  "ci-audit",
   "careful",
   "freeze",
   "unfreeze",

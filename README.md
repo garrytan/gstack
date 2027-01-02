@@ -50,7 +50,7 @@ Your call
 
 Checked on v1.117.0.0, January 1, 2027:
 
-- **It's small until you use it.** The default install adds thirteen skills and an updater. Together they add about 860 tokens to a new Claude Code session ([every skill's size](docs/context-bill.md)). A skill's full instructions load when it runs.
+- **It's small until you use it.** The default install adds twelve skills and an updater. Together they add 799 tokens to a new Claude Code session ([every skill's size](docs/context-bill.md)). A skill's full instructions load when it runs.
 - **It doesn't stop your agent to ask about commands.** By default the command check only refuses a wipe of a disk, the home folder, or a system or personal folder. `/careful` turns on every check for one session and asks before things like `rm -rf`, a force-push or `DROP TABLE`. On v1.115.0.0, in [a replay of 254,322 agent commands](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-25-geva-990-destructive-guard-v1-115-0-0/README.md) all of those checks together caught 931 of 948 destructive ones and wrongly questioned or blocked 0.39% of the harmless ones. With nobody there to answer (`claude -p`, the Agent SDK), it mostly just warns: it blocked 5 of the 948. The checks were improved on this same set, so that's no forecast for new commands. Since then they ask about more deletes outside your project. We haven't repeated the replay.
 - **The skills did what their instructions say** in all 44 [release checks](https://github.com/garrytan/gstack/actions/runs/53193151091) on Claude Opus 5.6. No check covers `/land-and-deploy`. That doesn't tell you whether they make your agent's work better.
 
@@ -79,7 +79,7 @@ To find out, we compare gstack with the same model working without it, publish t
 
 - **A check on shell commands.** gstack refuses to wipe a disk, your home folder, or a system or personal folder. With `/careful` it also asks before commands such as `rm -rf src` or `DROP TABLE`. It can miss some, so keep your backups. `/freeze` also keeps edits inside one folder.
 - **Planning.** `/autoplan` turns a request into one plan for you to approve. `/plan-ceo-review` questions the product, `/plan-eng-review` finds in the code what the plan forgot.
-- **Speed.** `/benchmark` measures a web page against its last run. `/benchmark --hunt` finds slow code and leaves each proven speedup as a patch. `/ci-audit` finds what makes GitHub Actions slow and compares runs before and after a change.
+- **Speed.** `/benchmark` measures a web page against its last run. `/benchmark --hunt` finds slow code and leaves each proven speedup as a patch.
 - **Optional skills** for design, browsers, iOS, deploys and more. See [all skills](docs/skills.md) and [how to add them](docs/install.md#skill-packs-core-default-and-opt-in-packs).
 - **Several agents at once,** with `/captain`, on [your own machine](docs/captain-without-capy.md) or on [Capy](capy/README.md). Our own numbers, from older versions, are in the [four-week audit](docs/research/2026-12-four-week-factory-audit.md).
 
@@ -104,7 +104,7 @@ git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git /tmp/
 **You need** [Git](https://git-scm.com/) and [Bun](https://bun.sh/) v1.4.2+, plus [Node.js](https://nodejs.org/) on Windows. Setup refuses Bun older than 1.3.3, and `--yes` lets it install Bun for you. macOS and Linux are fully supported, Windows [only the basics](docs/support-tiers.md).
 
 **In Claude Code, setup:**
-- links the thirteen core skills and `/gstack-upgrade` into `~/.claude/skills/`. Updates come from [tested releases](docs/install.md#which-updates-you-get);
+- links the twelve core skills and `/gstack-upgrade` into `~/.claude/skills/`. Updates come from [tested releases](docs/install.md#which-updates-you-get);
 - adds two hooks to `~/.claude/settings.json`: the command check, which only refuses a wipe of a disk, the home folder, or a system or personal folder, and one that closes gstack's session log when you stop. `--no-destructive-guard` and `--no-timeline-stop-hook` turn them off ([all hooks](docs/install.md#hooks-that-setup-registers)).
 
 **If you add the browser skills** (`~/.claude/skills/gstack/setup --add-include browse`), put this in your project's `CLAUDE.md`:

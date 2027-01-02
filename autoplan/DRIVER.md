@@ -126,8 +126,8 @@ RESULT FORMAT (required by gstack-autoplan; the parent binds your file by this c
 
 A reply binds to the `gate_rev` you read (`--gate-rev`). Bare `yes`/`no` is unparsed, never guessed.
 
-- `rec`: every item takes its recommendation, plan changes included (each prints APPLY:); `all` and `do it` are aliases.
-- `as-is`: keep every direction; no plan change.
+- `rec`: every item takes its recommendation, plan changes included (each prints APPLY:); `all` and `do it` are aliases. An item without a recommendation stays open until the owner names its option.
+- `as-is`: keep every direction; no plan change; the same item stays open.
 - `d3b uc1a`: one <id><option> token per item you set; unanswered auto items take their default (a finding item keeps the plan as written; `p1b` applies it).
 - `rec except d3b`: recommendations, with the listed overrides.
 

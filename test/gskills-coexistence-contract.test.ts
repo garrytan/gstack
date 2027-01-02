@@ -58,7 +58,6 @@ const EXPECTED_CORE = [
   'land-and-deploy',
   'captain',
   'benchmark',
-  'ci-audit',
   'careful',
   'freeze',
   'unfreeze',
