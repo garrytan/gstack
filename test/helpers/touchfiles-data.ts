@@ -80,7 +80,7 @@ export const E2E_TOUCHFILES: Record<string, string[]> = {
   'plan-ceo-review-expansion-energy': [ 'plan-ceo-review/**', 'scripts/resolvers/preamble.ts', 'scripts/resolvers/preamble-hoist.ts', 'test/fixtures/mode-posture/**', 'test/helpers/llm-judge.ts', 'test/skill-e2e-plan.test.ts', 'test/helpers/workflow-excerpt.ts',
     'scripts/resolvers/preamble/generate-ask-user-format.ts', 'scripts/resolvers/tasks-section.ts', 'test/helpers/office-hours-attempt.ts', 'test/helpers/workflow-judge-input.ts'],
   'plan-eng-review': ['plan-eng-review/**', 'test/skill-e2e-plan.test.ts', 'test/fixtures/plan-scope-recovery-av.json', 'scripts/gen-skill-docs.ts', 'scripts/resolvers/preamble.ts', 'scripts/resolvers/preamble/generate-preamble-bash.ts', 'scripts/resolvers/preamble/generate-completion-status.ts', 'scripts/resolvers/preamble/generate-ask-user-format.ts', 'test/helpers/workflow-excerpt.ts', 'test/helpers/llm-judge.ts', 'test/helpers/workflow-judge-input.ts'],
-  'plan-eng-review-plan-only': ['plan-eng-review/**', 'test/skill-e2e-plan.test.ts', 'scripts/gen-skill-docs.ts', 'scripts/resolvers/preamble.ts'],
+  'plan-eng-review-plan-only': ['plan-eng-review/**', 'test/skill-e2e-plan.test.ts', 'test/fixtures/plan-scope-recovery-av.json', 'scripts/gen-skill-docs.ts', 'scripts/resolvers/preamble.ts', 'scripts/resolvers/preamble/generate-preamble-bash.ts', 'scripts/resolvers/preamble/generate-completion-status.ts', 'scripts/resolvers/preamble/generate-ask-user-format.ts', 'test/helpers/workflow-excerpt.ts', 'test/helpers/llm-judge.ts', 'test/helpers/workflow-judge-input.ts'],
 
   // Plan-mode smoke tests — gate-tier safety regression tests. Each test file
   // contains TWO test cases as of v1.21: the baseline plan-mode case and the
