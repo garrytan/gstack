@@ -889,7 +889,8 @@ EOI
     for _tk in "${_ROOT_DIR%/*}"/gstack-*/.gstack-owned; do
       [ -f "$_tk" ] || continue
       _tk="${_tk%/*}"; _tk="${_tk##*/}"
-      case "$_tk" in gstack-upgrade|gstack-ship) continue ;; esac
+      # A folder name goes into instructions, so only what a skill name can hold.
+      case "$_tk" in gstack-upgrade|gstack-ship|*[!a-z0-9-]*) continue ;; esac
       _TAKEN="$_TAKEN${_TAKEN:+, }$_tk"
     done
   fi

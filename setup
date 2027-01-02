@@ -2175,9 +2175,10 @@ _gstack_generated_header() {
 }
 _write_owned_marker() {
   # Windows copy installs have no symlink to readlink; the marker proves
-  # provenance. Records the owning payload's real path for forensics.
+  # provenance. Records the owning payload's real path for forensics. $3, the
+  # word taken-name, is for gstack_was_renamed (bin/gstack-skill-name.sh).
   local dir="$1" g="$2"
-  printf '%s\n' "$(cd "$g" 2>/dev/null && pwd -P || printf '%s' "$g")" > "$dir/.gstack-owned" 2>/dev/null || true
+  printf '%s\n' "$(cd "$g" 2>/dev/null && pwd -P || printf '%s' "$g")" ${3:-} > "$dir/.gstack-owned" 2>/dev/null || true
 }
 
 # ─── Ownership gates for the Windows refresh bypass (#2444 → #2142) ─────────
@@ -2647,7 +2648,10 @@ _host_link_is_ours() {
   dest="$(_gstack_link_target_abs "$1")" || return 1
   _gstack_target_is_ours "$dest" "$SOURCE_GSTACK_DIR" && return 0
   if [ ! -e "$1" ]; then
-    case "$dest" in */.*/skills/"${1##*/}") return 0 ;; *) return 1 ;; esac
+    case "$dest" in
+      */.agents/skills/"${1##*/}"|*/.factory/skills/"${1##*/}"|*/.cursor/skills/"${1##*/}"|*/.opencode/skills/"${1##*/}"|*/.copilot/skills/"${1##*/}"|*/.agy/skills/"${1##*/}"|*/.gemini-cli/skills/"${1##*/}"|*/.kiro/skills/"${1##*/}") return 0 ;;
+      *) return 1 ;;
+    esac
   fi
   _gstack_generated_header "$1/SKILL.md"
 }
@@ -4103,7 +4107,8 @@ _link_skill_runtime_assets() {
   # unclaimed, or only weakly proven where gstack never wrote real assets): its
   # real files are the user's, so a same-named real asset is kept and reported
   # instead of replaced (#2119). Symlinks are never content and are always
-  # refreshed. Default 1 = the directory is ours.
+  # refreshed. Default 1 = the directory is ours. "links" = like 0, but a
+  # folder holding nothing but our links (a rendered sections/) is refreshed.
   local replace_real="${3:-1}"
   # $4 = this skill's directory in the gbrain render, or empty (F5, #2706).
   # The rendered SKILL.md is served from there, and its section index names
@@ -4118,7 +4123,8 @@ _link_skill_runtime_assets() {
     case "$asset_name" in
       SKILL.md|node_modules|dist|test|*.tmpl) continue ;;
     esac
-    if [ -e "$dst_dir/$asset_name" ] && [ ! -L "$dst_dir/$asset_name" ] && [ "$replace_real" != "1" ]; then
+    if [ -e "$dst_dir/$asset_name" ] && [ ! -L "$dst_dir/$asset_name" ] && [ "$replace_real" != "1" ] \
+      && ! { [ "$replace_real" = links ] && [ -d "$dst_dir/$asset_name" ] && _gstack_dir_only_links "$dst_dir/$asset_name" "${src_dir%/*}"; }; then
       echo "  kept ${dst_dir##*/}/$asset_name: a file you own already uses that name — left untouched" >&2
       continue
     fi
@@ -4293,19 +4299,25 @@ link_claude_skill_dirs() {
       # all-links dirs are removed by the only-links rule instead.
       # _assets_replace: may _link_skill_runtime_assets replace a REAL file or
       # dir already present under the target? Yes for a directory we create or
-      # strongly own (marker, or SKILL.md symlink into gstack). On Windows also
+      # strongly own (the marker). On Windows also
       # for a weakly-proven real-file copy install (the legacy pre-marker shape,
       # whose asset copies are ours). Otherwise (unclaimed, or a weak copy on a
       # platform where gstack never wrote real assets) real files are the
       # user's and are kept.
+      # Without the marker our SKILL.md link alone proves nothing about what
+      # lies beside it: then only folders holding nothing but our links go.
       _pre_exists=0; _assets_replace=1
       if [ -e "$target" ] || [ -L "$target" ]; then
         _pre_exists=1
-        if _claude_entry_owned_strongly "$target" "$gstack_dir"; then _assets_replace=1
+        if [ -L "$target" ] || [ -f "$target/.gstack-owned" ]; then _assets_replace=1
+        elif [ -L "$target/SKILL.md" ] && [ "$IS_WINDOWS" -ne 1 ]; then _assets_replace=links
         elif [ "$IS_WINDOWS" -eq 1 ] && [ -f "$target/SKILL.md" ] && [ ! -L "$target/SKILL.md" ]; then _assets_replace=1
         else _assets_replace=0
         fi
       fi
+      # Kept once written: what the person put into the folder then is still there.
+      _taken=""
+      if [ "$_skill_md_src" = "${GSTACK_RENAMED_DIR:-}/SKILL.md" ] || { [ "$_pre_exists" -eq 1 ] && gstack_was_renamed "$target"; }; then _taken=taken-name; fi
       # Upgrade old directory symlinks to real directories
       if [ -L "$target" ]; then
         rm -f "$target"
@@ -4331,7 +4343,7 @@ link_claude_skill_dirs() {
       # segment — but only for a directory we created or already owned: a
       # pre-existing unclaimed or weakly-proven directory must not become
       # deletable whole because we linked one file into it.
-      if [ "$_pre_exists" -eq 0 ] || [ -f "$target/.gstack-owned" ]; then _write_owned_marker "$target" "$gstack_dir"; fi
+      if [ "$_pre_exists" -eq 0 ] || [ -f "$target/.gstack-owned" ]; then _write_owned_marker "$target" "$gstack_dir" $_taken; fi
       # Link every runtime asset the skill ships next to its SKILL.md (#2317,
       # #2454): sections/ for carved skills, review's greptile-triage.md +
       # specialists/, gstack-upgrade's migrations/, careful/freeze's bin/, ...
@@ -4517,7 +4529,7 @@ cleanup_prefixed_claude_symlinks() {
       if [ -L "$prefixed_target" ]; then
         link_dest="$(readlink "$prefixed_target" 2>/dev/null || true)"
         case "$link_dest" in
-          gstack/*|*/gstack/*|*/.gstack/render/claude/*)
+          gstack/*|*/gstack/*|*/.gstack/render/claude/*|*/.gstack/renamed/claude/*)
             rm -f "$prefixed_target"
             removed+=("gstack-$skill_name")
             ;;
@@ -4526,7 +4538,7 @@ cleanup_prefixed_claude_symlinks() {
       elif [ -d "$prefixed_target" ] && [ -L "$prefixed_target/SKILL.md" ]; then
         link_dest="$(readlink "$prefixed_target/SKILL.md" 2>/dev/null || true)"
         case "$link_dest" in
-          gstack/*|*/gstack/*|*/.gstack/render/claude/*)
+          gstack/*|*/gstack/*|*/.gstack/render/claude/*|*/.gstack/renamed/claude/*)
             _cleanup_linked_dir "$prefixed_target" "$gstack_dir"
             removed+=("gstack-$skill_name")
             ;;
@@ -4540,7 +4552,7 @@ cleanup_prefixed_claude_symlinks() {
              || cmp -s "$prefixed_target/SKILL.md" "$skill_dir/SKILL.md" \
              || _gstack_generated_header "$prefixed_target/SKILL.md"; }; then
         # A folder setup used for a taken name may hold files the person added.
-        if [ -f "$prefixed_target/.gstack-owned" ] && ! gstack_was_renamed "$prefixed_target" "$(readlink "$prefixed_target/SKILL.md" 2>/dev/null)" "$gstack_dir" "${GSTACK_USER_RENDER_DIR:-$GSTACK_STATE_ROOT/render/claude}"; then rm -rf "$prefixed_target"; else _cleanup_weak_dir "$prefixed_target" "$gstack_dir" "$skill_dir/SKILL.md" "gstack-$skill_name"; fi
+        if [ -f "$prefixed_target/.gstack-owned" ] && ! gstack_was_renamed "$prefixed_target"; then rm -rf "$prefixed_target"; else _cleanup_weak_dir "$prefixed_target" "$gstack_dir" "$skill_dir/SKILL.md" "gstack-$skill_name"; fi
         removed+=("gstack-$skill_name")
       fi
     fi
@@ -4551,17 +4563,17 @@ cleanup_prefixed_claude_symlinks() {
 }
 
 # _codex_own_names SKILLS_DIR — sets _CODEX_OWN_NAMES to the names of the
-# person's own skills in the two folders Codex reads for every project. Codex
-# goes by the name: line, and loads neither of two skills that share one.
+# person's own skills in SKILLS_DIR and the two folders Codex reads for every
+# project. Codex goes by the name: line, and loads neither of two skills that share one.
 _codex_own_names() {
   local md dir
   _CODEX_OWN_NAMES=" "
-  for md in "$1"/*/SKILL.md "$HOME/.agents/skills"/*/SKILL.md; do
+  for md in "$1"/*/SKILL.md "${CODEX_HOME:-$HOME/.codex}/skills"/*/SKILL.md "$HOME/.agents/skills"/*/SKILL.md; do
     [ -f "$md" ] || continue
     dir="${md%/SKILL.md}"; dir="${dir##*/}"
     case "$dir" in gstack|gstack-*) ! _gstack_generated_header "$md" || continue ;; esac
     gstack_skill_md_name "$md"
-    GSTACK_SKILL_NAME="${GSTACK_SKILL_NAME//[\"\']/}"
+    GSTACK_SKILL_NAME="${GSTACK_SKILL_NAME%%#*}"; GSTACK_SKILL_NAME="${GSTACK_SKILL_NAME//[\"\']/}"
     _CODEX_OWN_NAMES="$_CODEX_OWN_NAMES${GSTACK_SKILL_NAME:-$dir} "
   done
 }
@@ -4617,7 +4629,8 @@ link_codex_skill_dirs() {
           skill_dir="$GSTACK_RENAMED_DIR"
           _RENAMED_CODEX+=("$skill_name")
         else
-          [ ! -L "$target" ] || rm -f "$target"
+          if [ -L "$target" ]; then rm -f "$target"
+          elif [ -f "$target/SKILL.md" ]; then _cleanup_weak_dir "$target" "$gstack_dir" "$skill_dir/SKILL.md" "$skill_name"; fi
           _FOREIGN_SKIPPED_CODEX+=("$plain")
           continue
         fi ;;

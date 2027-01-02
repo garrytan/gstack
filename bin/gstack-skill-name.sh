@@ -26,37 +26,47 @@ gstack_skill_md_name() {
 # setup and gstack-relink link it when the person's own skill already has the
 # plain name. ROOT is the gstack tree being served (checkout or render), so the
 # link passes every "is this ours" check; its .gstack/ is never committed. For
-# codex the whole SRC_DIR is copied, because there the entry is one link to the
-# folder. Returns 1, with nothing to link, when it can't be written.
+# codex the entry is one link to this folder, so SRC_DIR's other files are
+# linked in too (copied where links don't work), and the person can reach it:
+# nothing in it is ever deleted or replaced but gstack's own files. Returns 1,
+# with nothing to link, when it can't be written.
 gstack_write_renamed_skill() {
-  local root="$1" host="$2" src="$3" name="$4" md="${5:-$3/SKILL.md}" base dir tmp
+  local root="$1" host="$2" src="$3" name="$4" md="${5:-$3/SKILL.md}" base dir tmp child
   GSTACK_RENAMED_DIR=
-  base="$root/.gstack/renamed/$host"; dir="$base/$name"; tmp="$dir.tmp.$$"
-  # Never write or delete through a link that leads somewhere else.
+  base="$root/.gstack/renamed/$host"
+  # Never write through a link that leads somewhere else.
   for dir in "$root/.gstack" "$root/.gstack/renamed" "$base" "$base/$name"; do [ ! -L "$dir" ] || return 1; done
-  mkdir -p "$base" 2>/dev/null && rm -rf "$tmp" && mkdir -p "$tmp" 2>/dev/null || return 1
-  if { [ "$host" != codex ] || cp -RL "$src/." "$tmp/"; } \
-    && rm -f "$tmp/SKILL.md" \
-    && sed "1,/^---\$/ s/^name:[[:space:]].*/name: $name/" "$md" > "$tmp/SKILL.md" && [ -s "$tmp/SKILL.md" ] \
-    && { [ "$host" != codex ] || printf '%s\n' "$root" > "$tmp/.gstack-owned"; } \
-    && rm -rf "$dir" && mv "$tmp" "$dir"; then
+  tmp="$dir/.SKILL.md.$$"
+  mkdir -p "$dir" 2>/dev/null || return 1
+  if [ "$host" = codex ]; then
+    for child in "$src"/*; do
+      [ -e "$child" ] && [ "${child##*/}" != SKILL.md ] || continue
+      if [ "${IS_WINDOWS:-0}" = 1 ]; then
+        cp -R "$child" "$dir/" || return 1
+      elif [ -L "$dir/${child##*/}" ] || [ ! -e "$dir/${child##*/}" ]; then
+        ln -snf "$child" "$dir/${child##*/}" || return 1
+      fi
+    done
+    printf '%s\n' "$root" > "$dir/.gstack-owned" || return 1
+  fi
+  if sed "1,/^---[[:space:]]*\$/ s/^name:[[:space:]].*/name: $name/" "$md" > "$tmp" && [ -s "$tmp" ] && mv -f "$tmp" "$dir/SKILL.md"; then
     GSTACK_RENAMED_DIR="$dir"
     return 0
   fi
-  rm -rf "$tmp"
+  rm -f "$tmp"
   return 1
 }
 
-# gstack_was_renamed ENTRY PAGE TREE... succeeds when setup or gstack-relink
-# made ENTRY for a taken name: PAGE, what its SKILL.md links to, is in a
-# renamed/ folder, or (Windows copies) one of the gstack TREEs holds the copy.
-# The person may keep files of their own in such a folder, so callers never
-# delete it whole.
+# gstack_was_renamed ENTRY succeeds when setup or gstack-relink made ENTRY for
+# a taken name: its marker has the second line they write then. It holds
+# through a new render, and on Windows, where SKILL.md is a copy. The person may
+# keep files of their own in such a folder, so callers never delete it whole.
 gstack_was_renamed() {
-  local entry="$1" page="$2" tree
-  shift 2
-  case "$page" in */.gstack/renamed/*) return 0 ;; esac
-  for tree in "$@"; do [ ! -d "$tree/.gstack/renamed/claude/${entry##*/}" ] || return 0; done
+  [ -f "$1/.gstack-owned" ] || return 1
+  local _gwr_line
+  while IFS= read -r _gwr_line || [ -n "$_gwr_line" ]; do
+    [ "$_gwr_line" != taken-name ] || return 0
+  done < "$1/.gstack-owned"
   return 1
 }
 

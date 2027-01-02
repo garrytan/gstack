@@ -652,7 +652,7 @@ for skill_dir in "$INSTALL_DIR"/*/; do
           # It was ours there before and the person's own skill is gone: the
           # folder may hold files the person added, so only ours go.
           _whole=whole
-          [ ! -d "$SKILLS_DIR/gstack-$skill" ] || ! gstack_was_renamed "$SKILLS_DIR/gstack-$skill" "$(readlink "$SKILLS_DIR/gstack-$skill/SKILL.md" 2>/dev/null)" "$INSTALL_DIR" "$RENDER_DIR" || _whole=files
+          ! gstack_was_renamed "$SKILLS_DIR/gstack-$skill" || _whole=files
           _cleanup_skill_entry "$SKILLS_DIR/gstack-$skill" "$skill" "$_whole"
         fi ;;
     esac
@@ -684,6 +684,9 @@ for skill_dir in "$INSTALL_DIR"/*/; do
   # the only-links rule instead.
   _pre_exists=0
   if [ -e "$target" ] || [ -L "$target" ]; then _pre_exists=1; fi
+  # Kept once written: what the person put into the folder then is still there.
+  _taken=""
+  if [ "$skill_md_src" = "${GSTACK_RENAMED_DIR:-}/SKILL.md" ] || gstack_was_renamed "$target"; then _taken=taken-name; fi
   # Upgrade old directory symlinks to real directories
   [ -L "$target" ] && rm -f "$target"
   # Create real directory with symlinked SKILL.md (absolute path)
@@ -704,7 +707,7 @@ for skill_dir in "$INSTALL_DIR"/*/; do
   # without Developer Mode `ln -snf` degrades to a copy and this is the only
   # proof), but only for a directory we created or already owned.
   if [ "$_pre_exists" -eq 0 ] || [ -f "$target/.gstack-owned" ]; then
-    printf '%s\n' "$_INSTALL_REAL" > "$target/.gstack-owned" 2>/dev/null || true
+    printf '%s\n' "$_INSTALL_REAL" $_taken > "$target/.gstack-owned" 2>/dev/null || true
   fi
   SKILL_COUNT=$((SKILL_COUNT + 1))
 done
