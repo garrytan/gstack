@@ -1751,7 +1751,7 @@ lists every tracked file. `DOCS_READER_TESTS` in `lib/docs-only.ts` names them (
 and runs the base branch's classifier (`.github/actions/docs-scope`) on `HEAD^1..HEAD`.
 That is the exact tree CI tests, and a branch can't change the classifier that judges it.
 `typecheck` skips only when `docs-scope` succeeded and said docs-only, so a
-crashed classifier runs everything. The shards, `quick-bun-default` and the macOS job don't wait for `docs-scope`,
+crashed classifier runs everything. The shards, `minimum-bun` and the macOS job don't wait for `docs-scope`,
 which would cost every other pull request 20 seconds or more, so they run on a docs-only one too, and its required
 check doesn't wait for them. `windows-smoke` runs in full on every pull request. `docs-lane` runs `scripts/check-doc-links.ts --base HEAD^1` and the docs reader tests. The required
 `free-tests` aggregator always runs. On a docs-only pull request it passes only after `docs-lane` passed, and it

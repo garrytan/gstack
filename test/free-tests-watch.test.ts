@@ -11,7 +11,7 @@ const workflow = Bun.YAML.parse(fs.readFileSync(path.resolve(import.meta.dir, '.
 const lastSteps = (name: string) => LAST_STEPS[name.replace(/^free-suite \(\d+\)$/, 'free-suite') as keyof typeof LAST_STEPS];
 const passed = (name: string, status = 'completed'): WatchJob =>
   ({ name, status, conclusion: status === 'completed' ? 'success' : null, steps: lastSteps(name).map(step => ({ name: step, conclusion: 'success' })) });
-const names = ['free-plan', 'free-suite (1)', 'free-suite (2)', 'typecheck', 'quick-bun-default', 'macos-named-regressions (1)', 'macos-named-regressions (2)'];
+const names = ['free-plan', 'free-suite (1)', 'free-suite (2)', 'typecheck', 'minimum-bun', 'macos-named-regressions (1)', 'macos-named-regressions (2)'];
 const run = (over: Record<string, WatchJob | null> = {}) => [...names.map(name => (name in over ? over[name]! : passed(name))).filter(Boolean), { name: 'free-tests', status: 'in_progress', conclusion: null }];
 const verdict = (jobs: WatchJob[], settled = false, pullRequest = true) => watchVerdict(jobs, { shards: [1, 2], pullRequest, settled });
 

@@ -27,7 +27,7 @@ export const LAST_STEPS = {
   'free-plan': ['Seed growth ratchet (60 s ceiling, shrink-only allowlist)', 'Upload the plan'],
   'free-suite': ['Run free suite', 'Upload strict shard result'],
   typecheck: ['Typecheck product code (zero errors)', 'Test-code type-debt ratchet'],
-  'quick-bun-default': ['Run the quick free tier on the install-default Bun', 'Run the launch and hook tests on the minimum Bun'],
+  'minimum-bun': ['Run the launch and hook tests on the minimum Bun'],
   'macos-named-regressions (1)': ['Run the named macOS regressions, part 1'],
   'macos-named-regressions (2)': ['Run the named macOS regressions, part 2'],
   'docs-lane': ['Links on the lines this pull request added resolve', 'Run the tests that read docs by directory'],
@@ -67,7 +67,7 @@ export function watchVerdict(jobs: WatchJob[], o: { shards: number[]; pullReques
       ['free-plan', LAST_STEPS['free-plan']],
       ...o.shards.map(n => [`free-suite (${n})`, LAST_STEPS['free-suite']] as [string, readonly string[]]),
       ['typecheck', LAST_STEPS.typecheck],
-      ['quick-bun-default', LAST_STEPS['quick-bun-default']],
+      ['minimum-bun', LAST_STEPS['minimum-bun']],
       ...(macos === 'skipped' ? [] : MACOS_JOBS.map(name => [name, LAST_STEPS[name]] as [string, readonly string[]])),
     ];
   const waiting: string[] = [];
