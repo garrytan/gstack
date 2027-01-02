@@ -870,6 +870,14 @@ describe('Manual-only skills on Claude Code and Cursor', () => {
       expect(host.frontmatter.conditionalFields).toEqual([{ if: { manual_only: true }, add: { 'disable-model-invocation': true } }]);
     }
   });
+
+  test('cursor: every skill name equals its directory, as the Agent Skills spec requires', () => {
+    const dir = path.join(OUT, '.cursor', 'skills');
+    const skills = fs.readdirSync(dir).filter(skill => fs.existsSync(path.join(dir, skill, 'SKILL.md')));
+    expect(skills.length).toBeGreaterThan(40);
+    const mismatched = skills.filter(skill => frontmatter(path.join(dir, skill, 'SKILL.md')).match(/^name: (.+)$/m)?.[1] !== skill);
+    expect(mismatched).toEqual([]);
+  });
 });
 
 describe('Antigravity CLI host render', () => {

@@ -8,6 +8,7 @@ const cursor = defineHost({
     mode: 'allowlist',
     keepFields: ['name', 'description'],
     descriptionLimit: null,
+    nameMatchesDirectory: true,
     conditionalFields: [
       { if: { manual_only: true }, add: { 'disable-model-invocation': true } },
     ],
