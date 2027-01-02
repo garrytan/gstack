@@ -84,6 +84,7 @@ async function traceSetup(dir: string, files: FileList): Promise<Record<string, 
 async function trace(part: number, parts: number, out: string): Promise<void> {
   const commit = git(['rev-parse', 'HEAD']).trim();
   const files = checkedOutFiles(ROOT);
+  fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-free-reads-'));
   const record = fetchRecord(new Date());
   const tests = collectFreeTestFiles();

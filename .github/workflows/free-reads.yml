@@ -36,6 +36,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
+      fail-fast: false
       matrix:
         part: [1, 2, 3, 4]
     steps:
@@ -60,9 +61,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Runs no test: its token can push the record.
+  # Runs no test: its token can push the record. A part that failed leaves its
+  # files without a record, so they run everywhere until the next push traces them.
   publish:
     needs: trace
+    if: ${{ !cancelled() && needs.trace.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
