@@ -74,6 +74,7 @@
  *   bun run scripts/test-free-shards.ts --verbose                  # forward the full child stream
  *   bun run scripts/test-free-shards.ts --quick                    # explicit fast subset, not acceptance
  *   bun run scripts/test-free-shards.ts --files-from list.txt      # exactly these planned files (one per line)
+ *   bun run scripts/test-free-shards.ts --record-file test/x.test.ts  # time one new or slower file, so CI can divide it
  *   bun run scripts/test-free-shards.ts --attribute-home           # name real-home writers: each file alone, private HOME
  *   bun run scripts/test-free-shards.ts --ci-plan plan.json --shards 20
  *   bun run scripts/test-free-shards.ts --ci-run plan.json --shard 1 --result result.json
@@ -105,10 +106,10 @@ import { isPaidTestFile } from '../test/helpers/paid-test-set';
 import { resolveStateRoot } from '../lib/state-root';
 import { attributeFreeHomeWriters, guardFreeHome, sharedFreeHome, type FreeHomeGuardFactory } from './lib/free-home-guard';
 import { appendStepSummary, ciHealthSummary, SEED_REFRESH_COMMAND, unseededWarning, windowsCurationLine } from './lib/free-ci-health';
-import { LONG_FILE_MS, partCoverageProblems, partFailureHint, planCoverageProblem, planNames, plannedNamesRunner, readFreeTestTimes, settleEmptiedPart, slowTests, testFileOf, writeFreeTestTimes, type FilePart, type FreeTestTimes } from './lib/free-parts';
+import { FREE_TEST_TIMES_FILE, LONG_FILE_MS, mergeFileTimes, partCoverageProblems, partFailureHint, planCoverageProblem, planNames, plannedNamesRunner, readFreeTestTimes, recordedAt, settleEmptiedPart, slowFileWarnings, slowTests, testFileOf, writeFreeTestTimes, type FilePart, type FreeTestTimes } from './lib/free-parts';
 import { curateWindowsSafe, type CurationResult } from './lib/windows-curation';
 import {
-  assertSoloSeedSample, ciRunContext, junitTestTimes, p99DurationFallback, packShardsByDurationStratified, parseJobsFlag, parseJunitCounts, plannedShardJobs,
+  assertSoloSeedSample, ciRunContext, junitFileTimes, junitTestTimes, p99DurationFallback, packShardsByDurationStratified, parseJobsFlag, parseJunitCounts, plannedShardJobs,
   plannedShardJobsProblem, readJunitReport, rejectJobsWithoutCiRun, rejectShardJobsWithoutCiPlan, runCiShard, SLOW_UNDER_LOAD, subShardRecordProblems,
   validateJobsForShard, type PackedShards, type ShardTestCounts, type SubShardRecord,
 } from './lib/shard-jobs';
@@ -630,7 +631,7 @@ type CliOptions = {
   ciVerify: string | null;
   result: string | null;
   results: string | null;
-  filesFrom: string | null;
+  filesFrom: string | null; recordFile?: string;
   /** Set only by --junit-dir (with --ci-run): where each child's JUnit report is kept. */
   junitDir?: string;
   /** Set only by --jobs (with --ci-run); absent means the plan's per-shard k. */
@@ -659,7 +660,7 @@ export function parseCliOptions(argv: string[]): CliOptions {
   let shardJobs: number | undefined;
   let jobSetupSeconds: number | undefined;
   let shardBudgetSeconds: number | undefined;
-  let junitDir: string | undefined;
+  let junitDir: string | undefined, recordFile: string | undefined;
   const paths: Record<'ciPlan' | 'ciRun' | 'ciVerify' | 'result' | 'results' | 'filesFrom', string | null> = {
     ciPlan: null, ciRun: null, ciVerify: null, result: null, results: null, filesFrom: null,
   };
@@ -682,7 +683,7 @@ export function parseCliOptions(argv: string[]): CliOptions {
     '--ci-verify': pathFlag('--ci-verify', 'ciVerify'),
     '--result': pathFlag('--result', 'result'),
     '--results': pathFlag('--results', 'results'),
-    '--files-from': pathFlag('--files-from', 'filesFrom'),
+    '--files-from': pathFlag('--files-from', 'filesFrom'), '--record-file': (next) => { recordFile = next() || '(none)'; },
     '--junit-dir': (next) => {
       const value = next();
       if (!value || value.startsWith('--')) throw new Error('Missing path for --junit-dir');
@@ -719,7 +720,7 @@ export function parseCliOptions(argv: string[]): CliOptions {
   });
 
   const ciModes = [paths.ciPlan, paths.ciRun, paths.ciVerify].filter(Boolean).length;
-  if (paths.filesFrom && (quick || windowsOnly || listOnly || ciModes || recordDurations || attributeHome)) throw new Error('--files-from cannot be combined with --quick, --windows-only, --list, --record-durations, --attribute-home or the --ci-* modes');
+  if ((paths.filesFrom || recordFile) && (quick || windowsOnly || listOnly || ciModes || recordDurations || attributeHome || (paths.filesFrom && recordFile))) throw new Error(`${paths.filesFrom ? '--files-from' : '--record-file'} cannot be combined with --quick, --windows-only, --list, --record-durations, --attribute-home or the --ci-* modes`);
   if (ciModes > 1 || (ciModes && (quick || listOnly || dryRun || recordDurations || attributeHome))) throw new Error('CI modes cannot be combined with other selection modes');
   if (paths.ciRun && (shardIndex === null || !paths.result)) throw new Error('--ci-run requires --shard and --result');
   if (paths.ciVerify && !paths.results) throw new Error('--ci-verify requires --results');
@@ -729,7 +730,7 @@ export function parseCliOptions(argv: string[]): CliOptions {
   if (jobSetupSeconds !== undefined && !paths.ciPlan) throw new Error('--job-setup-seconds applies only to --ci-plan');
   if (shardBudgetSeconds !== undefined && !(paths.ciPlan && windowsOnly)) throw new Error('--shard-budget-seconds applies only to --windows-only --ci-plan');
   if (quick && (recordDurations || windowsOnly || shardIndex !== null)) throw new Error('--quick cannot change recording, Windows or shard selection');
-  return { dryRun, listOnly, recordDurations, windowsOnly, verbose, shardCount, shardIndex, wallTimeoutMs, wallTimeoutExplicit, quick, attributeHome, ...paths, ...(jobs === undefined ? {} : { jobs }), ...(shardJobs === undefined ? {} : { shardJobs }), ...(jobSetupSeconds === undefined ? {} : { jobSetupSeconds }), ...(shardBudgetSeconds === undefined ? {} : { shardBudgetSeconds }), ...(junitDir === undefined ? {} : { junitDir }) };
+  return { dryRun, listOnly, recordDurations, windowsOnly, verbose, shardCount, shardIndex, wallTimeoutMs, wallTimeoutExplicit, quick, attributeHome, ...paths, ...(jobs === undefined ? {} : { jobs }), ...(shardJobs === undefined ? {} : { shardJobs }), ...(jobSetupSeconds === undefined ? {} : { jobSetupSeconds }), ...(shardBudgetSeconds === undefined ? {} : { shardBudgetSeconds }), ...(junitDir === undefined ? {} : { junitDir }), ...(recordFile === undefined ? {} : { recordFile }) };
 }
 
 const describeLines = (lines: string[]) => `${lines.slice(0, 5).join(', ')}${lines.length > 5 ? ` (+${lines.length - 5} more)` : ''}`;
@@ -1994,11 +1995,10 @@ export function recordingWallTimeoutMs(options: Pick<CliOptions, 'wallTimeoutExp
  * the default deadline is timed in full instead of being killed and recorded
  * at the deadline.
  */
-async function recordFreeTestDurations(files: string[], jobs: number, wallTimeoutMs: number): Promise<number> {
+async function recordFreeTestDurations(files: string[], jobs: number, wallTimeoutMs: number, one = false): Promise<number> {
   const durations: Record<string, number> = {};
   const tests: FreeTestTimes = {};
   const failed: string[] = [];
-  const expectedCount = files.length;
   console.log(`[test:free] recording per-file durations: ${files.length} files across ${jobs} workers`);
   const phaseHome = guardFreeHome(files, process.env, { kind: 'concurrent', shards: jobs });
   // As in full-suite mode, finish parallel work before exclusive host-state fixtures.
@@ -2013,14 +2013,14 @@ async function recordFreeTestDurations(files: string[], jobs: number, wallTimeou
   });
   const homeChange = phaseHome.verify();
   if (homeChange) console.error(`[test:free] ${homeChange}`);
-  if (Object.keys(durations).length !== expectedCount) {
+  if (Object.keys(durations).length !== files.length) {
     throw new Error('Duration recording was interrupted; the seed was not replaced.');
   }
 
   const target = process.env.GSTACK_FREE_TEST_DURATIONS ?? path.join(ROOT, FREE_TEST_DURATIONS_FILE);
   // Atomic: a killed recorder never leaves a truncated seed behind.
-  writeDurationSeed(target, durations);
-  if (!process.env.GSTACK_FREE_TEST_DURATIONS) writeFreeTestTimes(ROOT, tests);
+  writeDurationSeed(target, one ? { ...loadFreeTestDurations(), ...durations } : durations, one ? recordedAt(target) : undefined);
+  if (!process.env.GSTACK_FREE_TEST_DURATIONS) writeFreeTestTimes(ROOT, one ? mergeFileTimes(readFreeTestTimes(ROOT), files, tests) : tests, one ? recordedAt(path.join(ROOT, FREE_TEST_TIMES_FILE)) : undefined);
   console.log(`[test:free] wrote ${Object.keys(durations).length} durations to ${path.relative(ROOT, target)}`);
   if (failed.length > 0 || homeChange) {
     // Failures still recorded (a red file's duration is still a real cost),
@@ -2185,7 +2185,7 @@ async function main(): Promise<number> {
       wallTimeoutMs: options.wallTimeoutExplicit ? options.wallTimeoutMs
         : wallTimeoutForPackedShard(shard.predictedMs, options.wallTimeoutMs, shard.files.length),
     }, {
-      runShard: (files, shardNumber, totalShards, runOptions) => runFreeNames(files, shardNumber, totalShards, { ...runOptions, ...(options.junitDir ? { junitDir: options.junitDir } : {}) }),
+      runShard: (files, shardNumber, totalShards, runOptions) => runFreeNames(files, shardNumber, totalShards, { ...runOptions, ...(options.junitDir ? { junitDir: options.junitDir } : {}), ...(curation ? {} : { onJunit: xml => slowFileWarnings(shard.files, junitFileTimes(xml), durations).forEach(line => console.log(line)) }) }),
       retry: outcomes => retryFailedFreeFiles(outcomes, plan.shards.length, options),
       pack: (files, count) => packShardsByDuration(files, count, durations, globalFallback).shards,
       isSerial: runsSerialUnderJobs,
@@ -2227,9 +2227,9 @@ async function main(): Promise<number> {
     return 0;
   }
 
-  if (options.recordDurations) {
-    return recordFreeTestDurations(files, fullSuiteJobs(), recordingWallTimeoutMs(options));
-  }
+  if (options.recordFile && !allFiles.includes(options.recordFile)) throw new Error(`--record-file ${options.recordFile}: not a free test file (bun run scripts/test-free-shards.ts --list names them)`);
+  if (options.recordFile) return recordFreeTestDurations([options.recordFile], 1, recordingWallTimeoutMs(options), true);
+  if (options.recordDurations) return recordFreeTestDurations(files, fullSuiteJobs(), recordingWallTimeoutMs(options));
   if (options.attributeHome) return attributeFreeHomeWriters(files.filter(file => !(file in TREE_MUTATING)), files.filter(file => file in TREE_MUTATING),
     fullSuiteJobs(), (file, index, homeGuard) => runFreeShard([file], index + 1, files.length, { wallTimeoutMs: wallTimeoutForShard(1), quiet: true, log: () => {}, homeGuard }));
 

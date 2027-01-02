@@ -1769,6 +1769,14 @@ runs, `test:quick` and Windows never divide a file.
   alone, or list its describe block in `BUILDS_ON_EARLIER_TESTS`, which keeps the
   block in one part.
 
+- A new file has no recorded time, and nobody knows yet that it is long. When a
+  whole file takes more than 30 seconds in CI with no recorded time, or more than
+  three times the recorded one, the pull request shows a warning on that file
+  with the command to run once: `bun run scripts/test-free-shards.ts
+  --record-file <file>`. It times that file alone and changes only its entries in
+  the two files. A time from a laptop is good enough to divide a file; the weekly
+  recording replaces it.
+
 ### Sub-shards inside one CI job
 
 `--ci-run <plan> --shard i --result <file> --jobs k` runs one planned CI shard as
@@ -1858,6 +1866,11 @@ PR check is `windows-smoke.yml`: one `windows-latest` job runs `./setup`, starts
 the core skills, drives `/browse` on gstack's own browser, and runs the short
 test list in its last step, where each file's reason sits beside it.
 `test/windows-native-workflows.test.ts` keeps that list Windows-safe and fast.
+
+A Windows job ends a program with `taskkill`, never with bash's own `kill`. Git
+Bash's `kill` also ends every program whose long-gone parent once had the same
+number. Parts of Windows itself (`csrss.exe`, `winlogon.exe`) are such programs,
+so now and then the whole machine stopped and the job hung to its time limit.
 
 Windows checks run by path. `windows-scoped-tests.yml` (Windows Scoped Tests)
 runs on every PR as one `windows-latest` job. When the diff touches path,

@@ -69,6 +69,19 @@ function view(ctx: QueueContext, pr: string): DirectPr | QueueFailure {
   try { return JSON.parse(r.out) as DirectPr; } catch { return { code: 'QUEUE_NOT_READY', message: `gh pr view ${pr} failed: ${(r.err ?? r.out).trim().slice(0, 160)}` }; }
 }
 
+const MERGEABLE_WAITS = 6;
+const MERGEABLE_WAIT_MS = 5000;
+/** GitHub works out afresh whether a pull request can merge each time the base moves and says UNKNOWN until then, usually for some seconds: ask again for half a minute. */
+function settledView(ctx: QueueContext, pr: string, info: DirectPr): DirectPr {
+  for (let n = 0; n < MERGEABLE_WAITS && info.state === 'OPEN' && (info.mergeable === 'UNKNOWN' || info.mergeStateStatus === 'UNKNOWN'); n++) {
+    Bun.sleepSync(MERGEABLE_WAIT_MS); // gh-poll-exempt: at most six calls in one landing, and only while GitHub says UNKNOWN
+    const again = view(ctx, pr);
+    if ('code' in again || again.headRefOid !== info.headRefOid) return info;
+    info = again;
+  }
+  return info;
+}
+
 /**
  * Whether `land --pin --repair` may record #pr@pin as the freeze's one repair (docs/ship-policy.md#direct-freeze): null
  * admits. A repair already recorded at another pin gives way once GitHub reports it did not merge at that pin; one that merged there
@@ -281,7 +294,8 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   const passed = new Set([...ci.checks.filter(c => c.conclusion === 'success').map(c => c.name), ...ci.contexts.filter(c => c.state === 'success').map(c => c.name)]);
   const missing = required.filter(n => !passed.has(n));
   if (missing.length) return fail(lines, { code: 'QUEUE_LAND_CHECKS', message: `required check(s) ${missing.join(', ')} did not pass at the pin ${o.pin.slice(0, 12)}`, fix: `dispatch them on the branch (gh workflow run <workflow> --ref ${info.headRefName}) and rerun land once they pass; a check that runs on pull_request_target (such as Plain title) cannot be dispatched, so edit the PR title to rerun it` });
-  if (info.mergeable !== 'MERGEABLE' || info.mergeStateStatus !== 'CLEAN') return fail(lines, { code: 'QUEUE_LAND_NOT_CLEAN', message: `GitHub reports #${o.pr} mergeable=${info.mergeable ?? 'unknown'} mergeStateStatus=${info.mergeStateStatus ?? 'unknown'}`, fix: info.mergeable === 'CONFLICTING' ? `the lane merges origin/${ctx.base} into the branch, resolves, runs /gstack-ship and ready at the new head` : 'UNKNOWN means GitHub is still computing: rerun land in a minute; BLOCKED or BEHIND names the branch rule to meet first' });
+  const merge = settledView(ctx, o.pr, info);
+  if (merge.mergeable !== 'MERGEABLE' || merge.mergeStateStatus !== 'CLEAN') return fail(lines, { code: 'QUEUE_LAND_NOT_CLEAN', message: `GitHub reports #${o.pr} mergeable=${merge.mergeable ?? 'unknown'} mergeStateStatus=${merge.mergeStateStatus ?? 'unknown'}`, fix: merge.mergeable === 'CONFLICTING' ? `the lane merges origin/${ctx.base} into the branch, resolves, runs /gstack-ship and ready at the new head` : 'UNKNOWN means GitHub is still computing after half a minute: rerun land; BLOCKED or BEHIND names the branch rule to meet first' });
   let held: HeldLandLock | undefined;
   if (!o.dryRun) {
     const got = takeLock();

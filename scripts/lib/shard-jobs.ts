@@ -209,6 +209,20 @@ export function junitTestTimes(xml: string): Record<string, number> {
   return times;
 }
 
+/** Each test file's milliseconds from one child's JUnit report. */
+export function junitFileTimes(xml: string): Record<string, number> {
+  const times: Record<string, number> = {};
+  let depth = 0;
+  for (const [, closing, name, body, selfClosing] of xml.matchAll(TAG)) {
+    if (name !== 'testsuite') continue;
+    if (closing) { depth--; continue; }
+    const attrs = attributes(body);
+    if (depth === 0 && attrs.name) times[attrs.name.replaceAll('\\', '/')] = Math.round(Number(attrs.time ?? 0) * 1000);
+    if (!selfClosing) depth++;
+  }
+  return times;
+}
+
 const JUNIT_MAX_BYTES = 64 * 1024 * 1024;
 
 /** The child-written report, only when it is a regular file of bounded size (never a link, FIFO or device). */

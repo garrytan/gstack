@@ -2567,7 +2567,7 @@ Nothing was merged.
 
 **Fix.** `CONFLICTING`: the lane merges the base into its branch, resolves,
 runs /gstack-ship and `ready` at the new head. `UNKNOWN`: GitHub is still
-computing, so rerun land in a minute. `BLOCKED` or `BEHIND`: meet the branch
+computing after land asked for half a minute, so rerun land. `BLOCKED` or `BEHIND`: meet the branch
 rule it names.
 
 <a id="queue-land-unverified"></a>

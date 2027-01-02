@@ -98,8 +98,11 @@ for (const [file, spec] of Object.entries(FILES)) {
       const watch = steps.findIndex(s => s.id === 'watch');
       expect(watch > 0).toBe(spec.watches);
       const notReused = "steps.route.outputs.reused != 'true'";
+      // The record-only prediction comes last and may fail (test/free-test-shadow.test.ts).
+      const prediction = spec.watches ? steps.splice(-2) : [];
+      expect(prediction.map(s => s['continue-on-error'])).toEqual(spec.watches ? [true, true] : []);
       // The job that watches the run downloads nothing until every required job has passed.
-      for (const [at, step] of steps.entries()) if (at > 0) expect([step.name ?? step.uses, step.if]).toEqual([step.name ?? step.uses, spec.watches && at > watch ? "steps.watch.outputs.route == 'tested'" : notReused]);
+      for (const [at, step] of steps.entries()) if (at > 0 && !step.wait) expect([step.name ?? step.uses, step.if]).toEqual([step.name ?? step.uses, spec.watches && at > watch ? "steps.watch.outputs.route == 'tested'" : notReused]);
       const verify = steps.findIndex(s => s.run?.includes('--ci-verify'));
       const record = steps.findIndex(s => s.run?.includes('scripts/ci-tree-reuse.ts record'));
       const upload = steps.findIndex(s => s.with?.name === 'tested-tree');

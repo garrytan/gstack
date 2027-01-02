@@ -56,13 +56,20 @@ export function readFreeTestTimes(root: string): FreeTestTimes {
   return (JSON.parse(fs.readFileSync(file, 'utf8')) as { tests: FreeTestTimes }).tests;
 }
 
-export function writeFreeTestTimes(root: string, tests: FreeTestTimes): void {
+export function writeFreeTestTimes(root: string, tests: FreeTestTimes, recordedAt = new Date().toISOString()): void {
   const sorted = Object.fromEntries(Object.entries(tests).sort(([a], [b]) => (a < b ? -1 : 1)));
   const target = path.join(root, FREE_TEST_TIMES_FILE);
   const temporary = `${target}.tmp-${process.pid}`;
-  fs.writeFileSync(temporary, `${JSON.stringify({ version: 1, recordedAt: new Date().toISOString(), tests: sorted }, null, 1)}\n`);
+  fs.writeFileSync(temporary, `${JSON.stringify({ version: 1, recordedAt, tests: sorted }, null, 1)}\n`);
   fs.renameSync(temporary, target);
 }
+
+/** When a file's times were recorded as a whole: kept when one test file's entry changes, so two pull requests that each do that don't conflict on the date. */
+export const recordedAt = (file: string): string | undefined => (JSON.parse(fs.readFileSync(file, 'utf8')) as { recordedAt?: string }).recordedAt;
+
+/** The recorded times with these files' entries replaced; a file that is short by now has none. */
+export const mergeFileTimes = (recorded: FreeTestTimes, files: string[], measured: FreeTestTimes): FreeTestTimes =>
+  ({ ...Object.fromEntries(Object.entries(recorded).filter(([file]) => !files.includes(file))), ...measured });
 
 const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&').replace(/\n/g, '\\n').replace(/\r/g, '\\r');
 
@@ -156,6 +163,15 @@ export function settleEmptiedPart(part: FilePart, report: FreeRunReport, log: (l
 
 export const slowTests = (times: Record<string, number>): Record<string, number> =>
   Object.fromEntries(Object.entries(times).filter(([, ms]) => ms >= RECORDED_TEST_MS));
+
+/** A whole file that held its CI machine for long, by far longer than recorded or with no record at all: named on the pull request, never failed for it. */
+export function slowFileWarnings(files: string[], took: Record<string, number>, durations: Record<string, number>, github = process.env.GITHUB_ACTIONS === 'true'): string[] {
+  return Object.entries(took).filter(([file, ms]) => files.includes(file) && ms > LONG_FILE_MS && ms > 3 * (durations[file] ?? 0)).map(([file, ms]) => {
+    const recorded = durations[file] === undefined ? 'no recorded time' : `a recorded time of ${Math.round(durations[file] / 1000)} s`;
+    return `${github ? `::warning file=${file},title=Slow test file::` : '[test:free] WARNING: '}${file} took ${Math.round(ms / 1000)} s and has ${recorded}, so every pull request waits for it. `
+      + `Run this once and commit the two files it changes, and CI divides the file: bun run scripts/test-free-shards.ts --record-file ${file}`;
+  });
+}
 
 export function partFailureHint(part: FilePart, tests: string[]): string[] {
   return [

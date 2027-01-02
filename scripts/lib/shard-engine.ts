@@ -678,10 +678,10 @@ export function readDurationSeed(file: string, accepts: (ms: number) => boolean)
 }
 
 /** Atomic temp+rename: a killed writer never leaves a truncated seed behind. */
-export function writeDurationSeed(file: string, durations: Record<string, number>): void {
+export function writeDurationSeed(file: string, durations: Record<string, number>, recordedAt = new Date().toISOString()): void {
   const payload = {
     version: 1,
-    recordedAt: new Date().toISOString(),
+    recordedAt,
     durations: Object.fromEntries(Object.entries(durations).sort(([a], [b]) => (a < b ? -1 : 1))),
   };
   const temporary = `${file}.tmp-${process.pid}`;

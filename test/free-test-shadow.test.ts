@@ -278,13 +278,31 @@ describe('the recorder never fails the check it records', () => {
     expect(JSON.parse(fs.readFileSync(out, 'utf8')).error).toContain('git rev-parse failed');
   });
 
+  // Value: protects=the required free-tests check and land from the recorder after a green suite; fails_when=a recording step can turn the check red,
+  //   a later step reads what it wrote, or it compares a checkout without the merge commit's parents; seam=free-tests.yml
+  test('after a green suite the free-tests job records it in steps that may fail, after everything the check depends on', () => {
+    const { steps } = (Bun.YAML.parse(fs.readFileSync(WORKFLOW, 'utf8')) as any).jobs['free-tests'];
+    const named = (name: string) => steps.findIndex((step: any) => step.name === name);
+    const record = named('Record which free test files this pull request needed');
+    const keep = named('Keep the prediction');
+    expect(steps[record].run).toContain('scripts/free-test-shadow.ts');
+    expect(steps[record].if).toBe("steps.watch.outputs.route == 'tested' && github.event_name == 'pull_request'");
+    for (const at of [record, keep]) expect([steps[at].name, steps[at]['continue-on-error'], steps[at]['timeout-minutes']]).toEqual([steps[at].name, true, 1]);
+    expect(record).toBeGreaterThan(named('Require exact coverage and complete strict results'));
+    expect(record).toBeGreaterThan(named('Record the tested tree'));
+    const others = steps.filter((_: any, at: number) => at !== record && at !== keep);
+    expect(JSON.stringify(others)).not.toMatch(/free-test-(?:shadow|prediction)|steps\.prediction/);
+    expect(steps.find((step: any) => step.uses?.startsWith('actions/checkout@')).with).toEqual({ 'persist-credentials': false, 'fetch-depth': 2 });
+  });
+
   // Value: protects=the required free-tests check, the plan and land from the recorder; fails_when=a job needs it, its artifact is read, a step can
   //   turn it red, or its steps can outlast the job (a job over its limit is cancelled, and land refuses a cancelled check); seam=free-tests.yml
-  test('the workflow runs it in a job nothing needs, whose steps may all fail or time out within the job\'s own limit', () => {
+  test('after a red suite it runs in a job nothing needs, whose steps may all fail or time out within the job\'s own limit', () => {
     const { jobs } = Bun.YAML.parse(fs.readFileSync(WORKFLOW, 'utf8')) as any;
-    const { 'free-test-shadow': job, ...others } = jobs;
+    const { 'free-test-shadow': job, 'free-tests': _required, ...others } = jobs;
     expect(job.steps.some((step: any) => step.run?.includes('scripts/free-test-shadow.ts'))).toBe(true);
     expect(JSON.stringify(others)).not.toMatch(/free-test-(?:shadow|prediction)/);
+    expect(Object.values(jobs).flatMap((other: any) => other.needs ?? [])).not.toContain('free-test-shadow');
     expect(job['continue-on-error']).toBe(true);
     for (const step of job.steps) expect([step.name ?? step.uses, step['continue-on-error'], step['timeout-minutes'] > 0]).toEqual([step.name ?? step.uses, true, true]);
     expect(job.steps.reduce((sum: number, step: any) => sum + step['timeout-minutes'], 0)).toBeLessThan(job['timeout-minutes']);
@@ -293,11 +311,11 @@ describe('the recorder never fails the check it records', () => {
     expect(job.steps[0].with).toEqual({ 'persist-credentials': false, 'fetch-depth': 2 });
   });
 
-  test('it runs on a pull request whenever the suite ran, red included, and never on a cancelled run, a push, a reuse or a docs-only change', () => {
+  test('that job runs on a pull request only when the suite was red, and never on a cancelled run, a push, a reuse or a docs-only change', () => {
     const condition = (Bun.YAML.parse(fs.readFileSync(WORKFLOW, 'utf8')) as any).jobs['free-test-shadow'].if as string;
     const runs = (cancelled: boolean, event: string, suite: string) => new Function('cancelled', 'github', 'needs',
       `return ${condition.replace(/^\$\{\{|\}\}$/g, '').replaceAll('needs.free-suite', "needs['free-suite']")}`)(() => cancelled, { event_name: event }, { 'free-suite': { result: suite } });
-    expect(['success', 'failure', 'cancelled'].map(suite => runs(false, 'pull_request', suite))).toEqual([true, true, true]);
+    expect(['success', 'failure', 'cancelled'].map(suite => runs(false, 'pull_request', suite))).toEqual([false, true, true]);
     expect([runs(false, 'pull_request', 'skipped'), runs(true, 'pull_request', 'cancelled'), runs(false, 'push', 'success'), runs(false, 'workflow_dispatch', 'success')]).toEqual([false, false, false, false]);
   });
 });

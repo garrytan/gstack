@@ -61,6 +61,7 @@ function setup(policy: Record<string, unknown> = POLICY): Fx {
     "if(a[0]==='api'&&/collaborators\\/[^/]+\\/permission/.test(a[1]||'')){console.log(JSON.stringify({permission:'write'}));process.exit(0)}",
     "if(a[0]==='pr'&&a[1]==='view'){const p=d.prs[a[2]];if(!p){console.error('no pr');process.exit(1)}",
     "  if(d.mainOnView){g('update-ref','refs/heads/main',d.mainOnView);delete d.mainOnView;save()}",
+    "  if(p.unknownViews){p.unknownViews--;save();p.mergeable=p.mergeStateStatus='UNKNOWN'}",
     "  let head='';try{head=g('rev-parse','refs/heads/'+p.headRefName)}catch{};",
     "  console.log(JSON.stringify({mergeable:'MERGEABLE',mergeStateStatus:'CLEAN',...p,headRefOid:p.headRefOid??head,mergeCommit:p.mergeSha?{oid:p.mergeSha}:null}));process.exit(0)}",
     "if(a[0]==='pr'&&a[1]==='list'&&d.listPrs){if(d.offline){console.error('error connecting to api.github.com');process.exit(1)}",
@@ -1031,6 +1032,15 @@ describe('land --pin: refusals (nothing merged)', () => {
     const r = land(fx, '18', pin);
     refused(fx, r, 'QUEUE_LAND_NOT_CLEAN');
     expect(r.err).toContain('DIRTY');
+  }, 90_000);
+
+  test('land asks GitHub again while it still works out whether the pull request can merge, and then merges', () => {
+    const fx = setup();
+    const pin = openPr(fx, '28');
+    fx.write(d => { d.prs['28'].unknownViews = 2; });
+    const r = land(fx, '28', pin);
+    expect(r.err).not.toContain('QUEUE_LAND_NOT_CLEAN');
+    expect(fx.read().prs['28'].state).toBe('MERGED');
   }, 90_000);
 
   test('QUEUE_TRAIN_UNTRUSTED: a fork head', () => {
