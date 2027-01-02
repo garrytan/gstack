@@ -43,22 +43,11 @@ describe('free-tests workflow wiring', () => {
     expect(source).not.toContain('TRUNK_API_TOKEN');
   });
 
-  // Value: protects=quick-bun-default flake tracking stays wired without dead JUnit uploads; fails_when=quick-bun-default stops retrying flakes, stops uploading flake-ledger-quick, or resumes emitting unused JUnit artifacts; seam=.github/workflows/free-tests.yml; no_claim=what test:health reads
-  test('quick-bun-default keeps flake ledger wired without unused JUnit uploads', () => {
-    const jobs = (Bun.YAML.parse(source) as any).jobs;
-    const suite = jobs['free-suite'];
+  // Value: protects=the shards' results aren't copied into artifacts nobody reads; fails_when=free-suite emits JUnit files again; seam=.github/workflows/free-tests.yml; no_claim=what test:health reads
+  test('free-suite uploads no unused JUnit files', () => {
+    const suite = (Bun.YAML.parse(source) as any).jobs['free-suite'];
     expect(suite.steps.find((step: any) => step.name === 'Run free suite').run).not.toContain('--junit-dir');
     expect(suite.steps.find((step: any) => step.with?.name?.startsWith('free-junit'))).toBeUndefined();
-    const quick = jobs['quick-bun-default'].steps as any[];
-    const quickRun = quick.findIndex(step => step.name === 'Run the quick free tier on the install-default Bun');
-    expect(quick[quickRun].env).toEqual({ GSTACK_FREE_RETRY_FLAKY: '1', GSTACK_FLAKE_LEDGER: '${{ runner.temp }}/flake-ledger.jsonl' });
-    expect(quick[quickRun].run).toBe('xvfb-run -a bun run test:quick');
-    const quickLedger = quick.find(step => step.with?.name === 'flake-ledger-quick');
-    expect(quick.indexOf(quickLedger)).toBeGreaterThan(quickRun);
-    expect(quickLedger.if).toBe('always()');
-    expect(quickLedger.uses).toMatch(/^actions\/upload-artifact@[0-9a-f]{40}$/);
-    expect(quickLedger.with).toEqual({ name: 'flake-ledger-quick', path: '${{ runner.temp }}/flake-ledger.jsonl', 'if-no-files-found': 'ignore', 'retention-days': 90 });
-    expect(quick.find(step => step.with?.name === 'quick-junit')).toBeUndefined();
   });
 
   // Value: protects=permanent zero-span-uploader regression guard: prevents reintroducing the Trunk test-span uploader workflow, action, or organization token while leaving trunk-io/dynamic-ci learning-only observers untouched; fails_when=trunk-flaky-tests.yml returns or any workflow under .github/workflows references trunk-io/analytics-uploader or TRUNK_ORG_API_TOKEN; seam=.github/workflows/*.yml; no_claim=Trunk dashboard billing settings
@@ -183,7 +172,7 @@ describe('free-tests workflow wiring', () => {
   test('every Linux Playwright install has a version-keyed browser cache, 5-minute attempts and one retry of the install alone (run 39641712129)', () => {
     const jobs = (Bun.YAML.parse(source) as any).jobs;
     const installing = Object.keys(jobs).filter(name => jobs[name].steps.some((step: any) => step.run?.includes('playwright install --with-deps')));
-    expect(installing.sort()).toEqual(['free-suite', 'quick-bun-default']);
+    expect(installing.sort()).toEqual(['free-suite']);
     for (const name of installing) {
       const steps = jobs[name].steps;
       const version = steps.findIndex((step: any) => step.id === 'playwright');
@@ -221,7 +210,7 @@ describe('free-tests workflow wiring', () => {
 
   test('system packages are cached per runner image and Playwright version, and apt waits for a killed attempt\'s lock (2026-11-19, run 44485949701)', () => {
     const jobs = (Bun.YAML.parse(source) as any).jobs;
-    for (const name of ['free-suite', 'quick-bun-default']) {
+    for (const name of ['free-suite']) {
       const steps = jobs[name].steps;
       const at = (pred: (step: any) => boolean) => steps.findIndex(pred);
       const config = at((step: any) => step.run?.includes('/etc/apt/apt.conf.d/90gstack-ci'));
@@ -265,7 +254,7 @@ describe('free-tests workflow wiring', () => {
   //   that was still being unpacked; why_new=the setup steps ran one after the other before; seam=free-tests.yml's step order
   test('every setup step that runs beside the others is waited for before its result is used', () => {
     const jobs = (Bun.YAML.parse(source) as any).jobs;
-    for (const name of ['free-suite', 'quick-bun-default']) {
+    for (const name of ['free-suite']) {
       const steps = jobs[name].steps as any[];
       const waitFor = (id: string) => steps.findIndex(step => [step.wait].flat().includes(id));
       for (const [at, step] of steps.entries()) {
@@ -279,7 +268,7 @@ describe('free-tests workflow wiring', () => {
       const at = (key: string) => steps.findIndex(step => step.id === key || step.name === key);
       expect(waitFor('browser_cache'), name).toBeLessThan(at('playwright_install'));
       expect(waitFor('apt_offline'), name).toBeLessThan(at('playwright_install'));
-      expect(at('Configure git identity (tests init temp repos)'), name).toBeLessThan(at(name === 'free-suite' ? 'Run free suite' : 'Run the quick free tier on the install-default Bun'));
+      expect(at('Configure git identity (tests init temp repos)'), name).toBeLessThan(at('Run free suite'));
     }
   });
 
@@ -302,8 +291,6 @@ describe('free-tests workflow wiring', () => {
   test.skipIf(process.platform !== 'linux' || !Bun.which('bash'))('cached system packages skip apt-get install only when offline dpkg succeeded and every package and binary is verified', () => {
     const jobs = (Bun.YAML.parse(source) as any).jobs;
     const step = jobs['free-suite'].steps.find((s: any) => s.name === 'Install Xvfb + X11 utilities + gate tools');
-    const quickStep = jobs['quick-bun-default'].steps.find((s: any) => s.name === 'Install Xvfb + X11 utilities + gate tools');
-    expect(step.run).toBe(quickStep.run);
     const bashPath = Bun.which('bash')!;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xvfb-guard-'));
     try {
@@ -375,7 +362,7 @@ describe('free-tests workflow wiring', () => {
 
   test('a failed offline package install is repaired inside each bounded online attempt, so the retry still runs (run 46017056376)', () => {
     const jobs = (Bun.YAML.parse(source) as any).jobs;
-    for (const name of ['free-suite', 'quick-bun-default']) {
+    for (const name of ['free-suite']) {
       const steps = jobs[name].steps;
       const offline = steps.findIndex((step: any) => step.id === 'apt_offline');
       const install = steps.findIndex((step: any) => step.id === 'playwright_install');
@@ -591,7 +578,7 @@ describe('free-tests workflow wiring', () => {
 
   test('test jobs give PR and dispatch runs the local main that push runs get from checkout (#3237)', () => {
     const jobs = (Bun.YAML.parse(source) as any).jobs;
-    for (const name of ['free-suite', 'quick-bun-default']) {
+    for (const name of ['free-suite']) {
       const [, checkout, guard] = jobs[name].steps;
       expect(checkout.uses, name).toStartWith('actions/checkout@');
       expect(guard.if, name).toBe("github.ref != 'refs/heads/main'");
@@ -605,10 +592,9 @@ describe('free-tests workflow wiring', () => {
     expect(env).toMatchObject({ FREE_SUITE_RUNNER: 'ubicloud-standard-4', FREE_SUITE_SHARDS: '32', FREE_SUITE_JOBS: '8', FREE_SUITE_FORK_SHARDS: '20', FREE_SUITE_FORK_JOBS: '4',
       FREE_SUITE_SHARDS_OVERRIDE: '${{ inputs.free_shards }}', FREE_SUITE_JOBS_OVERRIDE: '${{ inputs.free_jobs }}' });
     expect(workflow.on.workflow_dispatch.inputs.free_runner).toMatchObject({ type: 'string', default: '' });
-    const small = ['reuse', 'docs-scope', 'docs-lane', 'sizing', 'free-plan', 'typecheck', 'free-test-shadow', 'free-tests'];
-    expect(Object.keys(jobs).sort()).toEqual([...small, 'quick-bun-default', 'free-suite', 'macos-named-regressions'].sort());
+    const small = ['reuse', 'docs-scope', 'docs-lane', 'sizing', 'free-plan', 'typecheck', 'minimum-bun', 'free-test-shadow', 'free-tests'];
+    expect(Object.keys(jobs).sort()).toEqual([...small, 'free-suite', 'macos-named-regressions'].sort());
     for (const id of small) expect([id, jobs[id]['runs-on']]).toEqual([id, trustedRunner()]);
-    expect(jobs['quick-bun-default']['runs-on']).toBe(trustedRunner('ubicloud-standard-8'));
     expect(jobs['macos-named-regressions']['runs-on']).toBe('macos-latest');
     expect(jobs['free-suite']['runs-on']).toBe(trustedRunner(env.FREE_SUITE_RUNNER).replace(`'${env.FREE_SUITE_RUNNER}'`, `(needs.sizing.outputs.runner || '${env.FREE_SUITE_RUNNER}')`));
     // Only a dispatch, which needs write access, can ask for another size.

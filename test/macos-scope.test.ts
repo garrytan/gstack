@@ -219,7 +219,7 @@ describe('free-tests.yml wiring', () => {
       { name: 'free-plan', status: 'completed', conclusion: 'success', steps: steps(LAST_STEPS['free-plan']) },
       { name: 'free-suite (1)', status: 'completed', conclusion: 'success', steps: steps(LAST_STEPS['free-suite']) },
       { name: 'typecheck', status: 'completed', conclusion: over.typecheck ?? 'success', steps: steps(LAST_STEPS.typecheck) },
-      { name: 'quick-bun-default', status: 'completed', conclusion: 'success', steps: steps(LAST_STEPS['quick-bun-default']) },
+      { name: 'minimum-bun', status: 'completed', conclusion: 'success', steps: steps(LAST_STEPS['minimum-bun']) },
       { name: 'macos-named-regressions (1)', status: 'completed', conclusion: 'success', steps: steps(LAST_STEPS['macos-named-regressions (1)']) },
       { name: 'macos-named-regressions (2)', status: 'completed', conclusion: over.macos ?? 'skipped', steps: over.macos === 'success' ? steps(LAST_STEPS['macos-named-regressions (2)']) : [] },
     ], { shards: [1], pullRequest: (over.event ?? 'pull_request') === 'pull_request' });

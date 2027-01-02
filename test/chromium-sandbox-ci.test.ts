@@ -105,7 +105,7 @@ fs.appendFileSync(process.env.FIXTURE_RECEIPT, JSON.stringify({ args, stdin }) +
   return { result, executable, calls };
 }
 
-for (const [job, suiteStep] of [['free-suite', 'Run free suite'], ['quick-bun-default', 'Run the quick free tier on the install-default Bun']]) {
+for (const [job, suiteStep] of [['free-suite', 'Run free suite']]) {
   const jobSteps = workflow.jobs[job].steps;
   const at = jobSteps.findIndex((step: any) => step.name === NAMESPACE_STEP);
   const grant = jobSteps[at]?.run;

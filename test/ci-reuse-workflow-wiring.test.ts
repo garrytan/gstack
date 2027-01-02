@@ -162,10 +162,10 @@ for (const [file, spec] of Object.entries(FILES)) {
 // Value: protects=a pull request's verdict arrives within two minutes; fails_when=a test job or the required job waits for another
 //   job that runs on a pull request, or a shard starts after a size experiment that refused its settings; why_new=each such wait
 //   cost 15 to 25 s of queue and start; seam=needs and if; no_claim=how long the jobs themselves take
-test('on a pull request the shards, the quick tier and the required job wait for no other job', () => {
+test('on a pull request the shards, the minimum Bun and the required job wait for no other job', () => {
   const jobs = (Bun.YAML.parse(read('.github/workflows/free-tests.yml')) as any).jobs as Record<string, any>;
   const pullRequest = (name: string) => { const cond = jobs[name].if as string | undefined; return !cond || !/^github\.event_name == '(push|workflow_dispatch)' && /.test(cond); };
-  for (const name of ['free-plan', 'free-suite', 'quick-bun-default', 'free-tests']) {
+  for (const name of ['free-plan', 'free-suite', 'minimum-bun', 'free-tests']) {
     expect([name, [jobs[name].needs ?? []].flat().filter(pullRequest)]).toEqual([name, []]);
   }
   expect(runs(jobs['free-suite'].if, { result: 'success', reused: 'true' })).toBe(false);

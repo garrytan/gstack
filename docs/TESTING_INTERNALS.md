@@ -198,22 +198,28 @@ staying inside the 20-job public concurrency cap at zero per-PR runner spend.
 When burst PR concurrency saturated that 20-job GitHub cap, only the heavy Linux
 `free-suite` shards returned to `ubicloud-standard-8` at 10 shards and k = 4
 for trusted same-repository pull requests and `main` pushes. The lightweight jobs
-(`reuse`, `docs-scope`, `docs-lane`, `sizing`, `free-plan`, `typecheck`, `quick-bun-default`,
+(`reuse`, `docs-scope`, `docs-lane`, `sizing`, `free-plan`, `typecheck`, `minimum-bun`,
 `free-test-shadow`, `free-tests`) and the other Ubuntu checks on a pull request followed onto small
 Ubicloud runners under the same condition (`test/pr-check-runners.test.ts`), so
 they no longer wait for GitHub's shared machines. In January 2027 the suite went
-to 32 shards at k = 8 and `quick-bun-default` to 8 vCPUs, because pull requests
+to 32 shards at k = 8, because pull requests
 waited a median of 400 seconds for their required checks and the longest single
 file alone took over two minutes; `ci-caches.yml` keeps the browser and system
 packages in `main`'s cache, where every pull request can read them. The shards
 then moved to `ubicloud-standard-4`: on 8 processors they were about half idle,
 and one push asked for 290 of the processors all our repositories share. On 4
-they are 73 to 98% busy, a push asks for about 165, and the slowest shard's tests
+they are 73 to 98% busy, a push asks for about 160, and the slowest shard's tests
 take about a quarter longer. Every
 `runs-on` expression forces unmodified untrusted or fork pull requests
 (where `head.repo.full_name != github.repository`, empty/deleted fork, or
 unknown event) onto free `ubuntu-24.04` (adversarial workflow edits remain
 gated by repository approval and runner-group ACLs).
+
+The shards run every file once, on the Bun the installer picks. Until January
+2027 a job `quick-bun-default` ran the short files a second time on the same Bun.
+Over two months and 423 red pull request runs it was red in 167, and a shard was
+red with the same test each time, so it found nothing alone. What was its own, the
+launch and hook tests on the oldest Bun we support, is now the job `minimum-bun`.
 
 <a id="no-job-waits-for-another"></a>
 On a pull request no shard waits for another job. A machine asked for only after
@@ -230,7 +236,7 @@ two Macs, each with its files side by side (`scripts/ci-side-by-side.sh`), and a
 pull request that reaches none of its tests doesn't wait for them
 ([macOS scope](pregate.md#macos-scope)).
 
-Inside `free-suite` and `quick-bun-default` the setup steps run side by side
+Inside `free-suite` the setup steps run side by side
 (`background: true`, collected by a `- wait:` step): the cached downloads arrive
 together, and the system packages install while the plan is made and the
 generated files are built. Only what needs a browser comes after the last
@@ -1640,9 +1646,7 @@ from this file-level ledger.
 
 The aggregate job of `free-tests.yml` downloads every `flake-ledger-*` artifact
 of the run and appends `bun run scripts/test-health-report.ts flake-summary <dir>`
-to its job summary. The Windows lane uploads `flake-ledger-windows-<shard>`,
-and the quick tier (`quick-bun-default`) uploads
-`flake-ledger-quick`.
+to its job summary. The Windows lane uploads `flake-ledger-windows-<shard>`.
 
 Free-suite flake rules:
 
