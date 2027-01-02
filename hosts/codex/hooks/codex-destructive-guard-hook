@@ -4,6 +4,9 @@
 # references it through the Codex runtime root (${CODEX_HOME}/skills/gstack,
 # whose hosts/codex/hooks links here), so pwd -P finds the checkout.
 #
+# BEFORE BUN STARTS: with destructive_guard at wipes, bin/gstack-guard-fast.sh
+# answers most commands itself, which is faster.
+#
 # NO BUN ON PATH: bin/gstack-guard-fallback.sh looks for another Bun, then runs
 # check-careful.sh from the shell: always with destructive_guard at wipes, its
 # default, and when nobody is there to answer with destructive_guard on.
@@ -127,6 +130,12 @@ HERE="$HERE_POSIX"
 case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then HERE="$(cygpath -m "$HERE")"; fi ;; esac
 _rc=127
 if command -v bun >/dev/null 2>&1; then
+  _fast="$HERE_POSIX/../../../bin/gstack-guard-fast.sh"
+  # shellcheck source=../../../bin/gstack-guard-fast.sh
+  if _gstack_guard_wipes_only && [ -f "$_fast" ] && . "$_fast" 2>/dev/null && gstack_guard_fast "$HERE_POSIX/../../.." codex; then
+    [ "$_gstack_guard_out" = '{}' ] || printf '%s\n' "$_gstack_guard_out"
+    exit 0
+  fi
   _rc=0
   _out="$(GSTACK_HOOK_HOST=codex GSTACK_GUARD_WRAPPER=1 bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/codex-destructive-guard-hook.ts")" || _rc=$?
 fi
