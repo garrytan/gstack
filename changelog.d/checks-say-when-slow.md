@@ -1,0 +1,1 @@
+A gstack pull request now says when its checks took longer than two minutes from the push, and which jobs ended last. It also names a deleted test file, newly skipped tests or a raised time limit. These are warnings: they fail nothing and need nobody's approval.

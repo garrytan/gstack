@@ -1,0 +1,4 @@
+{
+  "about": "Seconds from a push until every required check of a pull request has passed (docs/TESTING_INTERNALS.md#two-minutes-from-push-to-green). Over it, free-tests says so on the pull request; so it does when a pull request raises the number.",
+  "seconds": 120
+}
