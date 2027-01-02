@@ -3899,11 +3899,11 @@ These codes come from `bin/gstack-ci-audit` (`lib/ci-audit/*`). See [docs/ci-aud
 
 <a id="ci-audit-gh-api-error"></a>
 ### `CI_AUDIT_GH_API_ERROR`
-**Meaning.** The GitHub API returned an error during collection (exit 3). **Fix.** Check the HTTP status and `X-GitHub-Request-Id` printed on stderr, verify scopes, and rerun.
+**Meaning.** GitHub returned an error `/ci-audit` can't go on without: a refused request, or no answer for anything it asked (exit 3). When only some requests keep failing, `run` finishes with the rest and ends as `CI_AUDIT_TRUNCATED`. **Fix.** Check the HTTP status and `X-GitHub-Request-Id` printed on stderr, verify scopes, and rerun.
 
 <a id="ci-audit-truncated"></a>
 ### `CI_AUDIT_TRUNCATED`
-**Meaning.** History collection reached a call limit, deadline, or unsplittable 1-second burst so coverage is incomplete (exit 4). **Fix.** Raise `--max-list-calls`, `--max-job-calls`, or `--deadline-s`, or pass `--allow-partial` to accept a lower-bound report.
+**Meaning.** History collection reached a call limit, deadline, or unsplittable 1-second burst, or GitHub kept failing on some requests (5xx, timeout), so coverage is incomplete (exit 4). The report lists what is missing. **Fix.** After GitHub failures, run it again (finished job pages come from the cache); if the same requests fail again, pass `--allow-partial`. Otherwise raise `--max-list-calls`, `--max-job-calls`, or `--deadline-s`, or pass `--allow-partial` to accept a lower-bound report.
 
 <a id="ci-audit-incomplete"></a>
 ### `CI_AUDIT_INCOMPLETE`

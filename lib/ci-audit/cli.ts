@@ -6,6 +6,7 @@ import type { CiAuditResultCode } from '../result-codes-ci-audit';
 import { pruneHistoryCache } from './cache';
 import type { LiveVmRecord } from './checks/ci09b-live-vms';
 import { runDiffAudit, runStaticAudit } from './checks/registry';
+import { renderCompareReport, runCompare } from './compare';
 import { initConfigFile } from './config';
 import {
   recordRedactedCrash,
@@ -65,6 +66,10 @@ export const ALLOWED_FLAGS_BY_COMMAND: Readonly<Record<string, ReadonlySet<strin
     '--max-list-calls', '--max-job-calls', '--deadline-s',
     '--cache-max-mb', '--no-cache', '--remote',
   ]),
+  compare: new Set([
+    '--root', '--repo', '--before', '--after', '--job', '--no-tests',
+    '--json', '--public-safe', '--out', '--deadline-s',
+  ]),
   'init-config': new Set(['--root', '--force', '--json']),
   cache: new Set(['--root', '--max-age-days', '--cache-max-mb', '--all', '--json']),
   schema: new Set(['--root', '--out', '--json']),
@@ -90,6 +95,10 @@ interface ParsedArgs {
   help: boolean;
   repos: string[];
   workflow?: string;
+  before?: string;
+  after?: string;
+  job?: string;
+  noTests: boolean;
   days?: number;
   runs?: number;
   since?: string;
@@ -114,7 +123,7 @@ interface ParsedArgs {
 
 function usageText(): string {
   return [
-    'Usage: gstack-ci-audit [static|diff|run|speed|init-config|cache prune|schema] [options]',
+    'Usage: gstack-ci-audit [static|diff|run|speed|compare|init-config|cache prune|schema] [options]',
     '',
     'CI & GitHub Actions cost, critical-path speed, billing reconciliation, and workflow hygiene audit.',
     '',
@@ -123,6 +132,7 @@ function usageText(): string {
     '  diff          Compare current tree against --base using base-owned config',
     '  run           Run live GitHub Actions telemetry, CI-00..CI-14, and --billing-csv reconciliation',
     '  speed         Profile PR wall-clock critical path (waiting/setup/running p50/p95, top steps, shard skew)',
+    '  compare       Say whether a change made CI faster: --before <run ids> --after <run ids>',
     '  init-config   Create a starter .gstack/ci-audit.json config file',
     '  cache prune   Prune cached GitHub Actions job pages under $GSTACK_STATE_ROOT',
     '  schema        Print the schema_version 1 JSON Schema for config and report',
@@ -165,6 +175,12 @@ function usageText(): string {
     '  --remote                 Always read workflows from GitHub Contents API',
     '  -h, --help               Show this help',
     '',
+    'Compare options (compare):',
+    '  --before <ids>           Run ids before the change: 123,456:2,789:1-5 (:N is an attempt; the first when left out)',
+    '  --after <ids>            Run ids after the change, in the same form (at least 5 green runs on each side)',
+    '  --job <name>             Compare one job instead of the whole workflow',
+    '  --no-tests               These runs run no tests, so do not ask the logs for test counts',
+    '',
     'Exit codes: 0 pass | 1 findings | 2 input error | 3 dep/API | 4 incomplete | 70 internal',
     '',
   ].join('\n');
@@ -201,6 +217,7 @@ function parseArgs(argv: string[], defaultRoot: string): ParsedArgs {
     help: false,
     repos: [],
     billingCsvPaths: [],
+    noTests: false,
     offline: false,
     checkUbicloudVms: false,
     noCache: false,
@@ -262,6 +279,10 @@ function parseArgs(argv: string[], defaultRoot: string): ParsedArgs {
     else if (arg === '--since') out.since = nextVal('--since');
     else if (arg === '--until') out.until = nextVal('--until');
     else if (arg === '--billing-csv') out.billingCsvPaths.push(nextVal('--billing-csv'));
+    else if (arg === '--before') out.before = nextVal('--before');
+    else if (arg === '--after') out.after = nextVal('--after');
+    else if (arg === '--job') out.job = nextVal('--job');
+    else if (arg === '--no-tests') out.noTests = true;
     else if (arg === '--offline') out.offline = true;
     else if (arg === '--vms-json') out.vmsJson = nextVal('--vms-json');
     else if (arg === '--check-ubicloud-vms') out.checkUbicloudVms = true;
@@ -301,7 +322,7 @@ function validateParsedCommand(args: ParsedArgs): void {
     throw new CiAuditError(
       'CI_AUDIT_USAGE',
       2,
-      'Unknown subcommand. Expected static, diff, run, speed, init-config, cache prune, or schema.',
+      'Unknown subcommand. Expected static, diff, run, speed, compare, init-config, cache prune, or schema.',
       'subcommand',
       { side_effect: 'none' },
     );
@@ -341,6 +362,10 @@ function validateParsedCommand(args: ParsedArgs): void {
       '--repo',
       { side_effect: 'none' },
     );
+  }
+  if (args.command === 'compare') {
+    if (!args.before || !args.after) throw new CiAuditError('CI_AUDIT_USAGE', 2, 'compare needs --before <run ids> and --after <run ids>.', args.before ? '--after' : '--before', { side_effect: 'none' });
+    if (args.repos.length > 1) throw new CiAuditError('CI_AUDIT_USAGE', 2, 'compare reads one repository at a time.', '--repo', { side_effect: 'none' });
   }
   const outTargets: Array<{ flag: string; canonical: string }> = [];
   if (args.out) outTargets.push({ flag: '--out', canonical: canonicalTargetPath(args.out) });
@@ -477,6 +502,20 @@ async function executeSubcommand(args: ParsedArgs, io: CliIo): Promise<number> {
         ? JSON.stringify({ schema_version: CI_AUDIT_SCHEMA_VERSION, status: 'created', path: dest }, null, 2) + '\n'
         : `Created ${dest}\n`,
     );
+    return 0;
+  }
+
+  if (args.command === 'compare') {
+    const report = await runCompare({
+      repoRoot: args.root, repo: args.repos[0], before: args.before!, after: args.after!, job: args.job, noTests: args.noTests,
+      deadlineSeconds: args.deadlineSeconds, transport: io.transport, nowMs: io.nowMs,
+    });
+    const scrub = { publicSafe: args.publicSafe, repoRoot: args.root };
+    const body = args.json
+      ? JSON.stringify(report, (_key, value) => (typeof value === 'string' ? redactStderrText(value, scrub) : value), 2) + '\n'
+      : renderCompareReport(report, scrub);
+    if (args.out) writeReportOutput(args.out, body, { publicSafe: args.publicSafe });
+    io.stdout(body);
     return 0;
   }
 

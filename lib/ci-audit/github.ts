@@ -12,6 +12,7 @@ import {
   type HistoryRun,
   type HistoryWorkflow,
 } from '../github-actions-history';
+import { CollectionGaps, jobStop, type UnreadList } from './gaps';
 import { spawnSync } from '../spawn-sync';
 import { OFFLINE_GIT_FLAGS, offlineGitEnv } from './config';
 import { classifyRunnerLabel } from './pricing';
@@ -93,6 +94,8 @@ export interface CollectedRepoRuntime {
   coverage: 'exact' | 'lower_bound';
   truncated: boolean;
   uncoveredRanges: UncoveredRangeSummary[];
+  /** Lists GitHub failed to return: checks that read them can't be judged. */
+  unreadLists?: UnreadList[];
   truncationFlags: string[];
   listCallsUsed: number;
   jobCallsUsed: number;
@@ -264,6 +267,7 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
   });
   if (nowMs() >= opts.deadlineMs) return deadlineEmpty();
 
+  const gaps = new CollectionGaps(opts.repo, opts.startIso, opts.endIso);
   let meta: { visibility: RepoVisibility; defaultBranch: string };
   let sources: DiscoveredSources;
   let workflows: HistoryWorkflow[] & { truncated?: boolean };
@@ -274,8 +278,8 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
     [sources, workflows, prRes, cacheRes] = await Promise.all([
       discoverRepoSources(opts.client, opts.repo, opts.repoRoot, meta.defaultBranch, localCheckout),
       opts.client.listWorkflows(opts.repo),
-      opts.client.listMergedPullRequests(opts.repo, opts.startIso, opts.endIso),
-      opts.client.listActionsCaches(opts.repo),
+      gaps.listOr('merged pull requests', opts.client.listMergedPullRequests(opts.repo, opts.startIso, opts.endIso), { prs: [], truncated: true }),
+      gaps.listOr('Actions caches', opts.client.listActionsCaches(opts.repo), { caches: [], truncated: true }),
     ]);
   } catch (err) {
     if (isDeadlineTruncated(err)) return deadlineEmpty();
@@ -284,8 +288,6 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
 
   const activeWorkflows = workflows.filter((w) => w.state !== 'deleted');
   const allRuns: HistoryRun[] = [];
-  const uncoveredRanges: UncoveredRangeSummary[] = [];
-  const truncationFlags = new Set<string>();
   const preflight = await opts.client.preflightWorkflowCounts(
     opts.repo,
     activeWorkflows,
@@ -296,8 +298,7 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
   );
   let totalListCallsUsed = preflight.listCallsUsed;
   let remainingListCalls = Math.max(0, opts.maxListCalls - preflight.listCallsUsed);
-  uncoveredRanges.push(...preflight.uncoveredRanges);
-  for (const f of preflight.truncationFlags) truncationFlags.add(f);
+  gaps.add(preflight);
 
   for (const wf of activeWorkflows) {
     if ((preflight.countsByWorkflowId.get(wf.id) ?? 0) === 0) continue;
@@ -314,8 +315,7 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
     totalListCallsUsed += r.listCallsUsed;
     remainingListCalls = Math.max(0, remainingListCalls - r.listCallsUsed);
     allRuns.push(...r.runs);
-    uncoveredRanges.push(...r.uncoveredRanges);
-    for (const f of r.truncationFlags) truncationFlags.add(f);
+    gaps.add(r);
   }
 
   const uncachedAttemptCalls = (run: HistoryRun): number => {
@@ -338,15 +338,12 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
     cache: opts.cache,
     nowMs,
   });
-  uncoveredRanges.push(...jobRes.uncoveredRanges);
-  for (const f of jobRes.truncationFlags) truncationFlags.add(f);
+  gaps.add(jobRes);
 
-  const stopFlag = jobRes.truncationFlags.includes('--deadline-s') ? '--deadline-s' : '--max-job-calls';
-  const stopReason: 'deadline' | 'job_call_cap' = stopFlag === '--deadline-s' ? 'deadline' : 'job_call_cap';
-  const reconciled = reconcileFetchedRunWeights(allRuns, strata, jobRes.fetchedRunIds, opts.repo, opts.startIso, opts.endIso, stopReason);
+  const stop = jobStop(jobRes.truncationFlags);
+  const reconciled = reconcileFetchedRunWeights(allRuns, strata, jobRes.fetchedRunIds, opts.repo, opts.startIso, opts.endIso, stop.reason);
   if (reconciled.uncoveredStrata.length > 0) {
-    uncoveredRanges.push(...reconciled.uncoveredStrata);
-    truncationFlags.add(stopFlag);
+    gaps.add({ uncoveredRanges: reconciled.uncoveredStrata, truncationFlags: [stop.flag] });
   }
 
   const { allRunsFetched, effectiveWeights, effectiveStrata } = reconciled;
@@ -361,7 +358,7 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
     opts.customRates,
   );
 
-  const truncated = uncoveredRanges.length > 0 || Boolean(workflows.truncated) || prRes.truncated || cacheRes.truncated;
+  const truncated = gaps.uncoveredRanges.length > 0 || Boolean(workflows.truncated) || prRes.truncated || cacheRes.truncated;
   return {
     repo: opts.repo,
     visibility: meta.visibility,
@@ -390,8 +387,9 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
     // only actual truncation (call caps, deadlines, list/cache/PR caps) degrades coverage to 'lower_bound'.
     coverage: truncated ? 'lower_bound' : 'exact',
     truncated,
-    uncoveredRanges,
-    truncationFlags: [...truncationFlags].sort(),
+    uncoveredRanges: gaps.uncoveredRanges,
+    unreadLists: gaps.unreadLists,
+    truncationFlags: [...gaps.truncationFlags].sort(),
     listCallsUsed: totalListCallsUsed,
     jobCallsUsed: jobRes.jobCallsUsed,
   };

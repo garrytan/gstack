@@ -446,6 +446,10 @@ export const KNOWN_WINDOWS_SAFE: Array<{ file: string; reason: string }> = [
     reason: 'exercises deterministic CI-10..CI-14 static/runtime speed checks, measured critical-path ranking, and git shallow-fetch controls in-process with os.tmpdir fixtures only',
   },
   {
+    file: 'test/ci-audit-compare.test.ts',
+    reason: 'exercises the before/after comparison in-process with a fake GitHub transport, plus bin/gstack-ci-audit through Bun argv',
+  },
+  {
     file: 'test/qa-deadline.test.ts',
     reason: 'launches the guard through Bun argv; mode assertions and POSIX signal cases are platform-gated, while Windows job cleanup must execute natively',
   },

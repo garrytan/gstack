@@ -11,7 +11,7 @@ export const CI_AUDIT_RESULT_CODES = {
   CI_AUDIT_USAGE: {
     anchor: 'ci-audit-usage',
     summary: 'invalid CLI arguments or unknown flag for gstack-ci-audit',
-    fix: 'run gstack-ci-audit --help to see supported subcommands (static, diff, run, speed, init-config, cache, schema) and options',
+    fix: 'run gstack-ci-audit --help to see supported subcommands (static, diff, run, speed, compare, init-config, cache, schema) and options',
   },
   CI_AUDIT_CONFIG_INVALID: {
     anchor: 'ci-audit-config-invalid',
@@ -65,13 +65,13 @@ export const CI_AUDIT_RESULT_CODES = {
   },
   CI_AUDIT_GH_API_ERROR: {
     anchor: 'ci-audit-gh-api-error',
-    summary: 'the GitHub API returned a non-retryable error during history collection',
+    summary: 'the GitHub API returned an error that history collection cannot go on without',
     fix: 'inspect the HTTP status and X-GitHub-Request-Id in stderr, verify token scopes, and rerun (cached pages are reused)',
   },
   CI_AUDIT_TRUNCATED: {
     anchor: 'ci-audit-truncated',
-    summary: 'history collection hit a call cap, deadline, or unsplittable 1-second burst and could not prove complete coverage',
-    fix: 'raise `--max-list-calls`, `--max-job-calls`, or `--deadline-s`, or pass `--allow-partial` if a lower-bound report is acceptable',
+    summary: 'history collection hit a call cap, deadline, unsplittable 1-second burst, or repeated GitHub failures and could not prove complete coverage',
+    fix: 'after GitHub failures rerun (finished job pages are cached); otherwise raise `--max-list-calls`, `--max-job-calls`, or `--deadline-s`, or pass `--allow-partial` if a lower-bound report is acceptable',
   },
   CI_AUDIT_INCOMPLETE: {
     anchor: 'ci-audit-incomplete',

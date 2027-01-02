@@ -16,6 +16,7 @@ triggers:
   - why is ci slow
   - ci cost audit
   - audit github actions
+  - did ci get faster
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
@@ -62,7 +63,7 @@ DONE/DONE_WITH_CONCERNS/BLOCKED/NEEDS_CONTEXT;last,PLAN MODE EXCEPTION;--outcome
 
 # /ci-audit — CI Speed, Critical Path, and Cost Audit
 
-Audit GitHub Actions workflows, PR wall-clock critical paths, runner-minute trends, billing CSVs, CI scripts, and ephemeral VM defaults deterministically using `bin/gstack-ci-audit` (zero LLM cost).
+Audit GitHub Actions workflows, PR critical paths, runner-minute trends, billing CSVs, CI scripts, and VM defaults using `bin/gstack-ci-audit` (zero LLM cost).
 
 **HARD GATE:** Report-only by default. Do NOT edit workflows, scripts, or provider configs unless the user explicitly asks you to apply fixes.
 
@@ -76,11 +77,15 @@ Audit GitHub Actions workflows, PR wall-clock critical paths, runner-minute tren
   ```
   ~/.claude/skills/gstack/bin/gstack-ci-audit diff --base origin/main
   ```
-- **PR speed & critical-path profile** (requires `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth login`; 2-phase `head_sha` collector, rolling 14d window ending now):
+- **PR speed & critical-path profile** (requires `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth login`; last 14 days):
   ```
   ~/.claude/skills/gstack/bin/gstack-ci-audit speed --days 14 --runs 100
   ```
-  Pass `--workflow <name|path>` (with `--runs 50` on 1,000/hr CI tokens) to profile one workflow directly (~53 calls cold, 0 job calls warm via compressed v2 disk cache).
+  Pass `--workflow <name|path>` (with `--runs 50` on 1,000/hr CI tokens) to profile one workflow directly.
+- **Did a CI change help?** 5+ runs per side, same runner type, started alternately. Answers `faster`, `no benefit` or `can't tell`; `--job <name>` compares one job:
+  ```
+  ~/.claude/skills/gstack/bin/gstack-ci-audit compare --before <run ids> --after <run ids>
+  ```
 - **Live runtime, weekly alarm & billing CSV reconciliation** (add `--offline` with CSV for 0 API calls; `--no-speed` skips opportunistic speed stats):
   ```
   ~/.claude/skills/gstack/bin/gstack-ci-audit run --days 7 --public-safe
@@ -93,19 +98,19 @@ Audit GitHub Actions workflows, PR wall-clock critical paths, runner-minute tren
   ~/.claude/skills/gstack/bin/gstack-ci-audit cache prune
   ```
 
-Add `--json` for pure JSON on stdout (structured JSON errors on stderr), `--public-safe` before posting publicly, or `--no-waivers` to inspect all open findings.
+Add `--json` for pure JSON on stdout (JSON errors on stderr), `--public-safe` before posting publicly, or `--no-waivers` to inspect all open findings.
 
 ## 2. Checks (`CI-00`..`CI-14`)
 
 - **Cost & reliability (`CI-00`..`CI-09`):** `CI-00` weekly minute/spend jump (`>=+25%` vs 4-wk median); `CI-01` premium/`>=32 vCPU` & CSV rate divergence (`>=1.15x`); `CI-02` redundant PR dispatches (`>1.5x`); `CI-03a/b/c` reuse hit rate (`<70%`), 10 GB cache churn, volatile keys; `CI-04` sleeps/polls on paid `>=8 vCPU` runners (`high`) & standard PR runners (`medium`); `CI-05` free standard runner eligibility (public repos only); `CI-06` missing/broken PR `concurrency`; `CI-07` `>15%` fail/cancel waste; `CI-08` script pagination/silent-zero bugs; `CI-09a/b/c` VM defaults/GC/TTL, live aged VMs, 90d billing-alert attestation.
 - **Speed & critical path (`CI-10`..`CI-14`):**
-  - **CI-10** — Full `fetch-depth: 0` checkout on PR jobs (recommends shallow single-ref fetch instead of `blob:none` for offline blob readers).
+  - **CI-10** — Full `fetch-depth: 0` checkout on PR jobs.
   - **CI-11** — Missing/invalid `timeout-minutes` (`high` on paid/non-standard runners, `medium` on free runners).
-  - **CI-12** — Pure lint/format/typecheck job serialized behind heavy build/test without outputs/result/artifacts (inspection lead noting implicit skip/failure gating).
+  - **CI-12** — Pure lint/format/typecheck job serialized behind heavy build/test without outputs/result/artifacts.
   - **CI-13** — Runtime unsharded long-pole job (`p50 > 90s`) or explicit-axis shard skew (`>1.5x` and `>=15s` tail, same OS; abstains on version matrices).
-  - **CI-14** — Static uncached non-fast installs (exempts `bun`/`uv`/`RUNNER_TEMP`) + runtime PR cache-save tax (`>=15s`); a slow cache restore stays a non-blocking lead (no hit rate or pays-for-itself verdict is inferred).
+  - **CI-14** — Static uncached non-fast installs (exempts `bun`/`uv`/`RUNNER_TEMP`) + runtime PR cache-save tax (`>=15s`); a slow cache restore stays a non-blocking lead.
 
-Full YAML recipes, API budgets, and templates (`ci-audit/templates/`) live in `docs/ci-audit.md`.
+`compare`'s rule, YAML recipes, API budgets, and templates (`ci-audit/templates/`) live in `docs/ci-audit.md`.
 
 ## 3. Exit Codes & Reporting
 

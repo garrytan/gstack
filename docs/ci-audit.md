@@ -34,6 +34,9 @@ bin/gstack-ci-audit speed --workflow .github/workflows/free-tests.yml --runs 50
 # 5. Live runtime cost & weekly alarm + optional billing CSV
 bin/gstack-ci-audit run --days 7 --public-safe
 bin/gstack-ci-audit run --billing-csv invoice.csv --offline
+
+# 6. Did a change make CI faster? (5 or more runs on each side)
+bin/gstack-ci-audit compare --before 101,102,103,104,105 --after 201,202,203,204,205
 ```
 
 ## Commands
@@ -111,6 +114,8 @@ CI_AUDIT: status=findings critical=0 high=0 medium=1 unverified=0 coverage=exact
 
 Collects unbiased GitHub Actions history with adaptive UTC bisection down to 1 second (never silently stopping at GitHub's 1,000-result query cap or 2,500 `total_count` clamp). Also computes opportunistic PR speed stats at 0 extra API calls (pass `--no-speed` to disable) and writes optional additive PR latency fields (`pr_wall_p50_s`, `pr_wall_p95_s`, `pr_long_pole_job`, `pr_long_pole_p50_s`, `pr_rerun_rate_pct`) into `CiAuditWeeklySnapshot`.
 
+When GitHub keeps failing on single requests (5xx, timeout, network error), `run` goes on with the rest, lists the gaps under "Truncated / Uncovered Ranges" and exits `4` (`--allow-partial` accepts it). Run it again to try those once more: finished job pages come from the cache. Some fail every time; then `--allow-partial` is the way. When GitHub returns no run counts at all, it stops with exit `3`.
+
 Key options:
 - `--repo <owner/name>` — Target GitHub repository (repeatable for multi-repo fleet rollups; fleet rollups keep per-repo speed sections isolated under `speed.per_repo`).
 - `--days <N>` / `--since <YYYY-MM-DD>` / `--until <YYYY-MM-DD>` — Audit date window (default: 7 completed UTC days; auto-aligns to CSV dates when `--billing-csv` is passed without explicit bounds).
@@ -118,6 +123,31 @@ Key options:
 - `--prior-snapshots <path>` / `--snapshot-out <path>` — Read prior rolling weekly snapshots for `CI-00` and persist updated history.
 - `--vms-json <path>` / `--check-ubicloud-vms` / `--keep-file <path>` — Opt-in live ephemeral VM inspection (`CI-09b`).
 - `--max-list-calls <N>` / `--max-job-calls <N>` / `--deadline-s <N>` / `--cache-max-mb <N>` / `--no-cache` / `--remote`.
+
+### `compare`: did it get faster?
+
+`compare` reads two lists of runs of one workflow and answers **faster**, **no benefit** or **can't tell**.
+
+```bash
+bin/gstack-ci-audit compare --before 101,102,103,104,105 --after 201:1-5 --job e2e
+```
+
+A run is a run id; `201:2` is its second attempt and `201:1-5` its first five. `--job` compares one job instead of the whole workflow: with `--job e2e`, the jobs `e2e (1/3)` and `e2e 2` count as its parts, the slowest one is its time and their tests add up. Only that job's part of the workflow file is checked then. Use it for a job split into shards, where the same test can land in another shard on the next run. `--no-tests` is for workflows that run no tests. Every answer exits `0`; `--json`, `--out` and `--public-safe` work as elsewhere.
+
+**How to get fair runs.** Start at least 5 runs on each side, on the same runner type. Best is the same commit with the old and the new setting; second best is two commits that differ only in the change. Start them alternately (before, after, before, after), so a slow hour hits both sides. Re-running a finished run is fine when all its jobs run again; attempts that re-ran only the failed jobs are left out.
+
+**What it reports:** median and slowest time, wait for a runner, runner minutes, failed runs, tests run and skipped (from the job logs), runner labels, and the jobs that changed most. What the logs or the API don't say reads "not measured". Time is how long at least one job was working, so a wait for a free runner never counts as a change. Only green runs are timed.
+
+**The rule:**
+
+1. Each side needs 5 green runs. With fewer, the answer is "can't tell".
+2. A gain counts from 5 seconds or 5% of the old median, whichever is more. Less isn't worth a change that somebody has to maintain.
+3. From all before/after pairs it works out the range the real gain lies in, 95% of the time, whatever the shape of the run times (the Mann-Whitney method). **Faster:** the whole range is above zero and the median gain counts. **No benefit:** the range rules out a gain that counts, or the change made it slower. Anything else is "can't tell", with the number of runs that would probably settle it.
+4. "Faster" turns into "can't tell" when the after-runs did less or ran elsewhere: fewer tests, more skipped tests, a missing job, a new `continue-on-error`, `|| true`, retry or skip, a longer timeout, more failed runs, a job on other runners, or test counts that can't be read. The report names the reason.
+
+In made-up runs without any real change, this calls about 1 in 40 comparisons "faster" by chance. With 5 runs on each side it finds a real 20% gain nine times in ten when runs differ by about 8%, but only four times in ten when they differ by 15%: there, take 10 or more.
+
+**After the answer:** keep what is faster. For "no benefit", take the change back out. For "can't tell", add the runs it asks for, or find out why the runs differ so much.
 
 ### `cache prune`, `init-config`, and `schema`
 
@@ -154,6 +184,8 @@ CI_AUDIT: status=<pass|findings|incomplete> critical=<N> high=<N> medium=<N> unv
 - **Fast-install suppression counts runs, not commits (`CI-14`).** Suppressing a static `CI-14` finding for fast (<15s) observed installs checks the number of green runs rather than distinct commits, so repeated fast runs of the same commit can satisfy the sample floor.
 - **Expired waivers on advisory `CI-14` leads.** Advisory `CI-14` restore leads (`status: "candidate"`) never trigger `--fail-on` and do not need waivers; adding a time-limited waiver that later expires changes the finding's status to `expired_waiver`, which does count toward `--fail-on`.
 - **Unscoped waivers in multi-repo runs.** In a multi-repo `run`, legacy unscoped waivers from the local checkout's `.gstack/ci-audit.json` apply only to that checkout's own GitHub repository (inferred from a GitHub `origin` URL, and disabled under `--remote`). Explicit `--config` files in multi-repo runs require repo-scoped fingerprints (`CI-10:owner/repo:...`) to waive repo-scoped findings.
+- **`compare` counts tests from logs.** It knows the summaries of bun, Jest, Vitest, Pytest, unittest, Cargo, nextest, RSpec, Minitest, Maven, .NET, PHPUnit, Playwright, Mocha, Node and Go. With another runner, "faster" becomes "can't tell" unless you pass `--no-tests` and check the tests yourself. Without `go test -v`, Go counts packages, not tests. When a wrapper leaves only bun's "Ran N tests" line, the total counts, and new skips are looked for in the change itself.
+- **`compare` sees skips and retries only in the change between two commits.** When each side mixes several commits, it compares the newest of each. Pull request runs use the workflow of the merged result, but it is read at the branch's own commit, so update the branches first.
 
 ## All 15 Checks (`CI-00`..`CI-14`)
 

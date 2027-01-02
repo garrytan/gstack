@@ -5,6 +5,7 @@ import {
   HistoryDiskCache,
   type HistoryTransport,
 } from '../github-actions-history';
+import { formatTruncationMessage, GITHUB_ERRORS_FLAG, markUnreadLists, skippablePage } from './gaps';
 import { assertCsvPeriodOverlap, loadBillingCsvFiles, type ParsedBillingCsv } from './billing-csv';
 import { summarizeChecks } from './check-summary';
 import { applyWaivers, loadWorktreeConfig, resolveThresholds } from './config';
@@ -124,17 +125,6 @@ function resolveAuditWindow(
   return { startIso, endIso, windowDays };
 }
 
-function formatTruncationMessage(flags: string[], ranges: UncoveredRangeSummary[]): string {
-  const parts: string[] = [];
-  const raiseFlags = flags.filter((f) => f.startsWith('--'));
-  if (raiseFlags.length > 0) parts.push(`raise ${raiseFlags.join(' / ')}`);
-  if (flags.includes('unsplittable-1s-burst')) {
-    parts.push('unsplittable 1-second burst (>1,000 runs in 1s cannot be bisected further)');
-  }
-  const detail = parts.length > 0 ? parts.join('; ') : 'history coverage incomplete';
-  return `History collection truncated (${ranges.length} uncovered range(s)): ${detail}. Pass --allow-partial to accept a lower-bound report.`;
-}
-
 function evaluateCollectedRepo(
   collected: CollectedRepoRuntime,
   config: CiAuditConfig | null,
@@ -167,6 +157,7 @@ function evaluateCollectedRepo(
   const c2 = runCi02RedundantPrRuns(collected.repo, collected.runs, collected.mergedPrs, collected.jobMetrics, thresholds, reuseJobs, attributor, collected.sources.workflows);
   const c3a = runCi03aReuseHitRate(collected.repo, collected.jobMetrics, reuseJobs, thresholds, collected.sources.workflows);
   const c3b = runCi03bCacheChurn(collected.repo, collected.caches, thresholds, endIso);
+  markUnreadLists(collected.unreadLists, { 'merged pull requests': c2, 'Actions caches': c3b });
   const c4Runtime = runCi04Runtime(collected, thresholds, config?.rates, attributor);
   const c5Runtime = runCi05Runtime(collected, thresholds, attributor, opts.ownerHeadroom);
   const c6Runtime = runCi06Runtime(collected, attributor);
@@ -310,6 +301,7 @@ async function collectAuditTargets(
     let remListCalls = opts.maxListCalls ?? 200;
     let remJobCalls = opts.maxJobCalls ?? 200;
 
+    let unreadRepoError: unknown = null;
     for (const repo of targetRepos) {
       if (nowMsFn() >= deadlineMs) {
         truncationFlags.add('--deadline-s');
@@ -329,7 +321,14 @@ async function collectAuditTargets(
         deadlineMs,
         forceRemote: opts.forceRemote,
         nowMs: nowMsFn,
+      }).catch((err) => {
+        if (skippablePage(err)?.reason !== 'api_error') throw err;
+        unreadRepoError = err;
+        truncationFlags.add(GITHUB_ERRORS_FLAG);
+        uncoveredRanges.push({ repo, workflow: '*', start_iso: startIso, end_iso: endIso, reason: 'api_error' });
+        return null;
       });
+      if (!col) continue;
       collectedRepos.push(col);
       workflowsDiscovered += col.sources.workflowsDiscovered;
       workflowsParsed += col.sources.workflows.length;
@@ -341,6 +340,7 @@ async function collectAuditTargets(
       remJobCalls = Math.max(0, remJobCalls - col.jobCallsUsed);
     }
     cache?.prune({ maxMb: opts.cacheMaxMb ?? 100, nowMs: nowMsFn() });
+    if (unreadRepoError && collectedRepos.length === 0) throw unreadRepoError;
   }
 
   return {
