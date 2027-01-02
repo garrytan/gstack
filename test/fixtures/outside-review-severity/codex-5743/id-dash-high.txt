@@ -1,0 +1,14 @@
+# Design review
+
+### F1 — High · The two specs describe one list row in two orders
+
+Impact: readers re-find the subject on every row.
+
+Fix: one shared row.
+
+### F2 — Medium · The empty state has no title
+
+Fix: name it.
+
+Recommendation: revise the spec because the row order is unsettled.
+VERDICT: FINDINGS
