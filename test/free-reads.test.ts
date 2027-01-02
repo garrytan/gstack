@@ -80,7 +80,7 @@ describe('a test file is left out only when nothing it read is different', () =>
     const after = { ...before, 'skill/SKILL.md.tmpl': blob(2), 'docs/page.md': blob(2) };
     const moved = carryForward(record(), 'b'.repeat(40), after, [A, B]);
     expect([moved.commit, Object.keys(moved.tests), Object.keys(moved.steps)]).toEqual(['b'.repeat(40), [A], []]);
-    expect(Object.keys(carryForward(record(), COMMIT, { ...before, 'bun.lock': blob(1) }, [A, B]).tests)).toEqual([]);
+    for (const file of ['bun.lock', 'scripts/lib/strace-reads.ts']) expect([file, Object.keys(carryForward(record(), COMMIT, { ...before, [file]: blob(1) }, [A, B]).tests)]).toEqual([file, []]);
     expect(Object.keys(carryForward(record(), COMMIT, before, [B]).tests)).toEqual([B]);
   });
 
