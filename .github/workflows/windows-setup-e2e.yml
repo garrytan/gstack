@@ -30,14 +30,11 @@ name: Windows Setup E2E
 # Separate from windows-free-tests.yml because that one runs a curated
 # unit-test subset; this one exercises the install path itself.
 #
-# Runs by path (ship-90-90 plan D): the paths below are the install files
-# this workflow runs or ./setup sources or runs. The windows-scope job then
-# drops a pull request whose only install change is package.json's version
-# line, which is what the merge-train stamp commit puts on every PR head.
-# windows-scope's list must match the paths list (pinned by
-# test/windows-path-scope-workflow.test.ts).
+# Runs by path: the paths below are the install files this workflow runs or
+# ./setup sources or runs. No job waits for another, so the last one ends
+# about two minutes after the push.
 #
-# Runner: GitHub-hosted free windows-latest, two parallel jobs. ~10-25 min.
+# Runner: GitHub-hosted free windows-latest, six parallel jobs, 1 to 2.5 min.
 
 on:
   pull_request:
@@ -88,6 +85,7 @@ on:
       - 'hosts/claude/hooks/**'
       - 'gstack-upgrade/**'
       - '.github/workflows/windows-setup-e2e.yml'
+      - '.github/actions/windows-one-drive/**'
   workflow_dispatch:
 
 concurrency:
@@ -106,97 +104,7 @@ env:
   BUN_CONFIG_HTTP_IDLE_TIMEOUT: '30'
 
 jobs:
-  windows-scope:
-    name: windows-setup-scope
-    # The paths filter above starts this workflow; this job decides whether
-    # the Windows jobs run. A workflow_dispatch run always runs them.
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
-    timeout-minutes: 5
-    outputs:
-      install: ${{ steps.scope.outputs.install }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: github.event_name == 'pull_request'
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-      - id: scope
-        name: Run unless the only install change is package.json's version line
-        run: |
-          set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-            echo 'install=true' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          pkg_version_only=true
-          if git diff -U0 --no-renames HEAD^1 HEAD -- package.json | grep -E '^[+-]' | grep -vE '^(\+\+\+|---) ' \
-            | grep -vE '^[+-]  "version": "[^"]*",?$' > /dev/null; then
-            pkg_version_only=false
-          fi
-          git diff --name-only --no-renames HEAD^1 HEAD | while IFS= read -r file; do
-            if [ "$file" = package.json ] && [ "$pkg_version_only" = true ]; then continue; fi
-            while IFS= read -r glob; do
-              # shellcheck disable=SC2254
-              case "$file" in ${glob//\*\*/*}) echo "$file"; break ;; esac
-            done <<'PATHS'
-          package.json
-          bun.lock
-          scripts/build.sh
-          scripts/write-version-files.sh
-          scripts/windows-held-install-fixture.sh
-          setup
-          setup.ps1
-          test/setup-ps1.test.ts
-          docs/troubleshooting.md
-          browse/src/cli.ts
-          browse/src/find-browse.ts
-          browse/src/server.ts
-          browse/src/meta-commands.ts
-          browse/scripts/build-node-server.sh
-          design/src/cli.ts
-          make-pdf/src/cli.ts
-          bin/gstack-global-discover.ts
-          bin/gstack-paths
-          bin/gstack-doctor
-          bin/gstack-launch-probe.sh
-          bin/gstack-hook-check
-          bin/gstack-session-update
-          bin/gstack-ff-update
-          bin/gstack-claude-root.sh
-          bin/gstack-browser-ensure
-          bin/gstack-path-spelling.sh
-          bin/gstack-config
-          bin/gstack-patch-names
-          bin/gstack-state-root.sh
-          bin/gstack-lock.sh
-          bin/gstack-skill-name.sh
-          bin/gstack-install-registry.sh
-          bin/gstack-render-claude.sh
-          bin/gstack-host-renders.sh
-          bin/gstack-migrate-claude-code
-          bin/gstack-settings-hook
-          bin/gstack-settings-hook-runner.ts
-          bin/gstack-settings-hook-core.ts
-          bin/gstack-relink
-          bin/gstack-harness
-          scripts/preflight-codex-overlap.ts
-          lib/path-spelling.ts
-          hosts/claude/hooks/**
-          gstack-upgrade/**
-          .github/workflows/windows-setup-e2e.yml
-          PATHS
-          done > "$RUNNER_TEMP/install-files"
-          if [ -s "$RUNNER_TEMP/install-files" ]; then
-            echo 'install=true' >> "$GITHUB_OUTPUT"
-            { echo 'Install files changed, so the Windows jobs run:'; sed 's/^/- /' "$RUNNER_TEMP/install-files"; } >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo 'install=false' >> "$GITHUB_OUTPUT"
-            echo "The only install change is package.json's version line (the merge-train stamp), so the Windows jobs do not run." >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-  windows-setup:
-    needs: windows-scope
-    if: needs.windows-scope.outputs.install == 'true'
+  windows-setup-browse:
     runs-on: windows-latest
     timeout-minutes: 35
 
@@ -207,6 +115,8 @@ jobs:
         with:
           bun-version: 1.4.4
 
+      - uses: ./.github/actions/windows-one-drive
+
       - name: Configure git identity
         run: |
           git config --global user.email "windows-setup-e2e@gstack.test"
@@ -216,34 +126,6 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
-        shell: bash
-
-      - name: setup.ps1 cases under Windows PowerShell 5.1 with a space in the temp path (#3130)
-        # test/setup-ps1.test.ts runs powershell.exe on Windows: argv forwarding
-        # with adversarial arguments, the empty-argument refusal, and pwsh. The
-        # skips are its Linux-only cases: a missing prerequisite, and the Git
-        # Bash resolution table, whose locations are injected into pwsh.
-        run: |
-          set -euo pipefail
-          : > "$RUNNER_TEMP/setup-cases"
-          # shellcheck disable=SC2016
-          MAJOR=$(powershell.exe -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.Major' | tr -d '\r')
-          test "$MAJOR" = 5 || (echo "powershell.exe is PowerShell '$MAJOR', not Windows PowerShell 5.1" && exit 1)
-          echo ps51 >> "$RUNNER_TEMP/setup-cases"
-          SPACED="$RUNNER_TEMP/tmp with space"
-          mkdir -p "$SPACED"
-          TEMP="$(cygpath -w "$SPACED")"
-          export TEMP TMP="$TEMP"
-          set +e
-          OUT=$(bun test test/setup-ps1.test.ts 2>&1)
-          CODE=$?
-          set -e
-          echo "$OUT"
-          test "$CODE" -eq 0 || (echo "test/setup-ps1.test.ts exited $CODE" && exit 1)
-          grep -qE '^ *4 pass$' <<< "$OUT" || (echo "expected exactly 4 executed setup.ps1 cases" && exit 1)
-          grep -qE '^ *0 fail$' <<< "$OUT" || (echo "a setup.ps1 case failed" && exit 1)
-          grep -qE '^ *31 skip$' <<< "$OUT" || (echo "expected exactly 31 skipped setup.ps1 cases (the Linux-only prerequisite case, the 14 pwsh-on-Linux Git Bash resolution rows and the 16 shared-table rows from test/fixtures/windows-bash-resolution.json)" && exit 1)
-          echo setup-ps1-cases >> "$RUNNER_TEMP/setup-cases"
         shell: bash
 
       - name: Run bun run build (the previously-broken path)
@@ -315,33 +197,6 @@ jobs:
           echo "runtime root: $ROOT -> source $(cat "$ROOT/.source-path")"
         shell: bash
 
-      - name: .\setup.ps1 installs from a checkout path with a space under Windows PowerShell 5.1 (#3130)
-        # A copy of this built checkout (build outputs keep their mtimes, so
-        # setup does not rebuild; node_modules is reinstalled) under a path
-        # with a space, installed through powershell.exe into an isolated HOME.
-        # -h stores symlinks as their targets: MSYS tar cannot extract a
-        # symlink that precedes its target (connect-chrome, #3184).
-        run: |
-          set -euo pipefail
-          SPACED="$(cygpath -u "$RUNNER_TEMP")/gstack checkout"
-          mkdir -p "$SPACED"
-          tar --exclude=./node_modules -chf - . | tar -xpf - -C "$SPACED"
-          E2E_HOME="$RUNNER_TEMP/gstack-ps1-home"
-          mkdir -p "$E2E_HOME"
-          set +e
-          OUT=$(HOME="$E2E_HOME" USERPROFILE="$(cygpath -w "$E2E_HOME")" GSTACK_SKIP_PLAYWRIGHT=1 \
-            powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath -w "$SPACED/setup.ps1")" --host codex 2>&1)
-          CODE=$?
-          set -e
-          echo "$OUT" | tail -n 40
-          test "$CODE" -eq 0 || (echo ".\\setup.ps1 exited $CODE" && exit 1)
-          ! grep -q 'unexpected EOF' <<< "$OUT" || (echo "bash read a broken -c script (#3130)" && exit 1)
-          ROOT="$E2E_HOME/.codex/skills/gstack"
-          test -f "$ROOT/.source-path" || (echo "MISSING: $ROOT/.source-path" && exit 1)
-          grep -q 'gstack checkout' "$ROOT/.source-path" || (echo "the runtime root does not come from the spaced checkout: $(cat "$ROOT/.source-path")" && exit 1)
-          echo setup-ps1-install >> "$RUNNER_TEMP/setup-cases"
-        shell: bash
-
       - name: Installed browse runs a piped chain flow from an unrelated directory
         run: |
           set -euo pipefail
@@ -378,6 +233,92 @@ jobs:
           echo "$EMPTY_OUT" | grep -q 'no flow to run' || (echo "empty chain lacks the usage error" && exit 1)
         shell: bash
 
+  windows-setup:
+    # setup.ps1, and the checks of this checkout that need no installed gstack.
+    runs-on: windows-latest
+    timeout-minutes: 35
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+
+      - uses: ./.github/actions/windows-one-drive
+
+      - name: Configure git identity
+        run: |
+          git config --global user.email "windows-setup-e2e@gstack.test"
+          git config --global user.name "Windows Setup E2E"
+          git config --global init.defaultBranch main
+        shell: bash
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+        shell: bash
+
+      - name: setup.ps1 cases under Windows PowerShell 5.1 with a space in the temp path (#3130)
+        # test/setup-ps1.test.ts runs powershell.exe on Windows: argv forwarding
+        # with adversarial arguments, the empty-argument refusal, and pwsh. The
+        # skips are its Linux-only cases: a missing prerequisite, and the Git
+        # Bash resolution table, whose locations are injected into pwsh.
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/setup-cases"
+          # shellcheck disable=SC2016
+          MAJOR=$(powershell.exe -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.Major' | tr -d '\r')
+          test "$MAJOR" = 5 || (echo "powershell.exe is PowerShell '$MAJOR', not Windows PowerShell 5.1" && exit 1)
+          echo ps51 >> "$RUNNER_TEMP/setup-cases"
+          SPACED="$RUNNER_TEMP/tmp with space"
+          mkdir -p "$SPACED"
+          TEMP="$(cygpath -w "$SPACED")"
+          export TEMP TMP="$TEMP"
+          set +e
+          OUT=$(bun test test/setup-ps1.test.ts 2>&1)
+          CODE=$?
+          set -e
+          echo "$OUT"
+          test "$CODE" -eq 0 || (echo "test/setup-ps1.test.ts exited $CODE" && exit 1)
+          grep -qE '^ *4 pass$' <<< "$OUT" || (echo "expected exactly 4 executed setup.ps1 cases" && exit 1)
+          grep -qE '^ *0 fail$' <<< "$OUT" || (echo "a setup.ps1 case failed" && exit 1)
+          grep -qE '^ *31 skip$' <<< "$OUT" || (echo "expected exactly 31 skipped setup.ps1 cases (the Linux-only prerequisite case, the 14 pwsh-on-Linux Git Bash resolution rows and the 16 shared-table rows from test/fixtures/windows-bash-resolution.json)" && exit 1)
+          echo setup-ps1-cases >> "$RUNNER_TEMP/setup-cases"
+        shell: bash
+
+      - name: Build (setup.ps1 installs this build)
+        run: bun run build
+        shell: bash
+        env:
+          GSTACK_SKIP_PLAYWRIGHT: '1'
+
+      - name: .\setup.ps1 installs from a checkout path with a space under Windows PowerShell 5.1 (#3130)
+        # A copy of this built checkout (build outputs keep their mtimes, so
+        # setup does not rebuild; node_modules is reinstalled) under a path
+        # with a space, installed through powershell.exe into an isolated HOME.
+        # -h stores symlinks as their targets: MSYS tar cannot extract a
+        # symlink that precedes its target (connect-chrome, #3184).
+        run: |
+          set -euo pipefail
+          SPACED="$(cygpath -u "$RUNNER_TEMP")/gstack checkout"
+          mkdir -p "$SPACED"
+          tar --exclude=./node_modules -chf - . | tar -xpf - -C "$SPACED"
+          E2E_HOME="$RUNNER_TEMP/gstack-ps1-home"
+          mkdir -p "$E2E_HOME"
+          set +e
+          OUT=$(HOME="$E2E_HOME" USERPROFILE="$(cygpath -w "$E2E_HOME")" GSTACK_SKIP_PLAYWRIGHT=1 \
+            powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath -w "$SPACED/setup.ps1")" --host codex 2>&1)
+          CODE=$?
+          set -e
+          echo "$OUT" | tail -n 40
+          test "$CODE" -eq 0 || (echo ".\\setup.ps1 exited $CODE" && exit 1)
+          ! grep -q 'unexpected EOF' <<< "$OUT" || (echo "bash read a broken -c script (#3130)" && exit 1)
+          ROOT="$E2E_HOME/.codex/skills/gstack"
+          test -f "$ROOT/.source-path" || (echo "MISSING: $ROOT/.source-path" && exit 1)
+          grep -q 'gstack checkout' "$ROOT/.source-path" || (echo "the runtime root does not come from the spaced checkout: $(cat "$ROOT/.source-path")" && exit 1)
+          echo setup-ps1-install >> "$RUNNER_TEMP/setup-cases"
+        shell: bash
+
       - name: The hook check passes on this checkout under Git Bash (#3088, #3100)
         run: |
           set -uo pipefail
@@ -411,8 +352,6 @@ jobs:
     # The false-positive recovery runs on its own runner beside windows-setup
     # (GST-3303): it clones this checkout and runs ./setup there, so it needs
     # nothing windows-setup builds.
-    needs: windows-scope
-    if: needs.windows-scope.outputs.install == 'true'
     runs-on: windows-latest
     timeout-minutes: 35
 
@@ -422,6 +361,8 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
+
+      - uses: ./.github/actions/windows-one-drive
 
       - name: Configure git identity
         run: |
@@ -475,11 +416,9 @@ jobs:
     # every v1.91.101.0 install on Windows holds every release. The Git Bash
     # forms of the recovery run in test/held-install-recovery.test.ts; this
     # job runs the PowerShell forms under powershell.exe, verbatim from
-    # docs/troubleshooting.md, against the runner's real ~/.claude install
-    # path ($HOME in PowerShell). GSTACK_E2E_POWERSHELL and
+    # docs/troubleshooting.md, against the real ~/.claude install path ($HOME
+    # in PowerShell), in a home folder on the checkout's drive. GSTACK_E2E_POWERSHELL and
     # GSTACK_E2E_UPDATER_PATH_PREFIX exist only to run these steps off Windows.
-    needs: windows-scope
-    if: needs.windows-scope.outputs.install == 'true'
     runs-on: windows-latest
     timeout-minutes: 50
     env:
@@ -492,6 +431,10 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
+
+      - uses: ./.github/actions/windows-one-drive
+        with:
+          home: 'true'
 
       - name: Configure git identity
         run: |
@@ -542,8 +485,6 @@ jobs:
   held-install-trial:
     # held-install-journey's dirty-conflicting recovery, then the trial and
     # go-back forms on the install it leaves, on their own runner (GST-3303).
-    needs: windows-scope
-    if: needs.windows-scope.outputs.install == 'true'
     runs-on: windows-latest
     timeout-minutes: 50
     env:
@@ -556,6 +497,10 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
+
+      - uses: ./.github/actions/windows-one-drive
+        with:
+          home: 'true'
 
       - name: Configure git identity
         run: |
@@ -627,8 +572,6 @@ jobs:
   held-install-later-release:
     # held-install-journey's dirty-conflicting recovery, then the later release
     # the new updater must take, on their own runner (GST-3303).
-    needs: windows-scope
-    if: needs.windows-scope.outputs.install == 'true'
     runs-on: windows-latest
     timeout-minutes: 50
     env:
@@ -641,6 +584,10 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
+
+      - uses: ./.github/actions/windows-one-drive
+        with:
+          home: 'true'
 
       - name: Configure git identity
         run: |

@@ -50,18 +50,7 @@ jobs:
         with:
           bun-version: 1.4.4
 
-      # The runner's home is on the slow system drive, where unpacking the
-      # dependencies and the browser took 10 to 20 seconds longer.
-      - name: Keep caches, temporary files and the browser on the checkout's drive
-        run: |
-          mkdir -p "$RUNNER_TEMP/tmp" "$RUNNER_TEMP/smoke-home/AppData/Local"
-          {
-            echo "TEMP=$(cygpath -w "$RUNNER_TEMP/tmp")"
-            echo "TMP=$(cygpath -w "$RUNNER_TEMP/tmp")"
-            echo "BUN_INSTALL_CACHE_DIR=$(cygpath -w "$RUNNER_TEMP/bun-cache")"
-            echo "LOCALAPPDATA=$(cygpath -w "$RUNNER_TEMP/smoke-home/AppData/Local")"
-          } >> "$GITHUB_ENV"
-        shell: bash
+      - uses: ./.github/actions/windows-one-drive
 
       - name: Configure git identity (required by tests that init temp repos)
         run: |
