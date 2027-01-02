@@ -70,7 +70,7 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
       { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
     ]) {
       expect(text, label).toContain('open with 3 to 5 plain sentences: the problem, the one idea, the parts added, what can be deleted.');
-      expect(text, label).toContain('Subtract before you add; cut moving parts and speculative hardening, never a requirement, a safety check or a test.');
+      expect(text, label).toContain('Subtract before you add; cut moving parts and speculative hardening, never a safety check or a test.');
       expect(text, label).toContain('For every new moving part, what simpler thing did you reject, and why?');
     }
   });

@@ -31,6 +31,8 @@ export interface GateItem {
   phase?: string; cost?: string; why?: string;
   /** false: an agent decision; no option reopens a phase. */
   reopens?: boolean;
+  /** Only the owner's own pick settles it: `rec`, "do it" and `as-is` leave it open, and the renders show no recommendation. */
+  owner_picks?: boolean;
   /** Why `recommended` (e.g. `both voices; shared proposal`, `plan direction; voices disagree`). */
   recommended_basis?: string; changes?: string;
   /** Set when the relaying parent chose this recommendation (`gstack-autoplan recommend`); shown in the render. */
@@ -156,7 +158,7 @@ export function legacyRecHash(list: GateList): string {
 export function pendingHint(list: GateList, pending: string[]): string {
   const items = pending.map(id => list.items.find(i => i.id === id)).filter((i): i is GateItem => !!i);
   const tokens = items.map(i => i.options.map(o => `${i.id}${o.key}`).join('|')).join(' ');
-  return `reply with ${tokens || 'p1a..p1e'} or rec`;
+  return `reply with ${tokens || 'p1a..p1e'}${items.some(i => i.owner_picks) ? '; `rec` does not answer a choice without a recommendation' : ' or rec'}`;
 }
 
 export function renderGate(list: GateList, page = 1, pageSize = PAGE_SIZE): string {
@@ -173,10 +175,10 @@ export function renderGate(list: GateList, page = 1, pageSize = PAGE_SIZE): stri
   if (list.carry_check) lines.push(`Carry check ${list.carry_check.attempt}: ${list.carry_check.verdict} (${list.carry_check.model}; ${list.carry_check.findings} finding(s), highest ${list.carry_check.max_severity}).`, '');
   list.items.slice(start, start + pageSize).forEach((item, i) => {
     const n = start + i + 1;
-    lines.push(`${n}. [${item.id}] ${item.title} (${item.kind}; recommended: ${item.recommended}${item.recommended_basis ? ` (${item.recommended_basis}${item.recommended_by ? `; set by ${item.recommended_by}` : ''})` : ''}${item.phase ? `; from ${item.phase}` : ''})`);
+    lines.push(`${n}. [${item.id}] ${item.title} (${item.kind}; ${item.owner_picks ? 'no recommendation: name your pick' : `recommended: ${item.recommended}`}${item.recommended_basis ? ` (${item.recommended_basis}${item.recommended_by ? `; set by ${item.recommended_by}` : ''})` : ''}${item.phase ? `; from ${item.phase}` : ''})`);
     if (item.why) lines.push(`   ${item.why}`);
     if (item.carried) lines.push(`   decided at gate_rev ${item.carried.gate_rev}: ${item.id}${item.carried.chosen} (carried forward; name it again to change it)`);
-    for (const o of item.options) lines.push(`   ${item.id}${o.key}) ${o.text}${o.key === item.recommended ? ' (recommended)' : ''}`);
+    for (const o of item.options) lines.push(`   ${item.id}${o.key}) ${o.text}${o.key === item.recommended && !item.owner_picks ? ' (recommended)' : ''}`);
     if (item.cost) lines.push(`   cost: ${item.cost}`);
     for (const flag of item.flags ?? []) lines.push(`   flagged: ${flag}`);
   });
@@ -269,6 +271,7 @@ export function parseReply(reply: string, list: GateList, gateRev?: number, prio
     const earlier = prior[item.id] ?? item.carried?.chosen;
     if (chosen !== undefined) choices.push({ id: item.id, chosen, kind: item.kind, how: how(item, chosen) });
     else if (earlier !== undefined && item.options.some(o => o.key === earlier)) choices.push({ id: item.id, chosen: earlier, kind: item.kind, how: how(item, earlier), prior: true });
+    else if ((asIs || rec) && item.owner_picks) pending.push(item.id);
     else if (asIs) { const keep = keepDirection(item); choices.push({ id: item.id, chosen: keep, kind: item.kind, how: how(item, keep) }); }
     else if (rec) choices.push({ id: item.id, chosen: item.recommended, kind: item.kind, how: 'recommended' });
     else if (item.kind === 'auto') choices.push({ id: item.id, chosen: withChanges ? item.recommended : autoDefault(item), kind: item.kind, how: 'auto_default' });

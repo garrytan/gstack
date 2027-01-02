@@ -73,10 +73,10 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
       'autoplan/SKILL.md',
       '.agents/skills/gstack-autoplan/SKILL.md',
     )) {
-      expect(text, label).toContain('Do everything the request asks for, tests included. Subtract before you add; cut moving parts and speculative hardening, never a requirement, a safety check or a test.');
+      expect(text, label).toContain('Subtract before you add; cut moving parts and speculative hardening, never a safety check or a test.');
       expect(text, label).toContain('Optional extras and TODOS.md additions go in the plan as choices, recommended off.');
       expect(text, label).toContain(BIGGER_OUTCOME);
-      expect(text, label).toContain('a change of direction is their choice: ask it, never take it.');
+      expect(text, label).toContain('Any other change of direction is their choice: ask it, never take it.');
     }
 
   });
@@ -87,13 +87,13 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
       const text = flat(read(label));
       const run = text.slice(text.indexOf('## The default run'), text.indexOf('## When a person asks for reviewers'));
       expect(run, label).toContain(BIGGER_OUTCOME);
-      expect(run, label).toContain('Then plan the smallest version that does everything they asked for.');
+      expect(run, label).toContain('Then plan the smallest version that does it.');
     }
   });
 
   test('all three pages carry the same questions about the right thing to build', () => {
-    for (const rel of ['plan-ceo-review/SKILL.md', 'autoplan/SKILL.md', 'autoplan/DRIVER.md']) {
-      expect(flat(read(rel)), rel).toContain(flat(generateRightThing()));
+    for (const [rel, args] of [['plan-ceo-review/SKILL.md', []], ['autoplan/SKILL.md', ['harm-wins']], ['autoplan/DRIVER.md', ['harm-wins']]] as const) {
+      expect(flat(read(rel)), rel).toContain(flat(generateRightThing([...args])));
     }
   });
 

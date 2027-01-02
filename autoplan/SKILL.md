@@ -65,7 +65,7 @@ Turn a request, design doc or draft plan into one plan the owner can approve. No
 - **A bug fix:** run `~/.claude/skills/gstack/bin/gstack-autoplan next --kind fix`, then fix it, starting with a failing test.
 - **A person asked for more reviewers** (`--full`, `--ceo-only`, `--crossfire 1|2|3`): follow "When a person asks for more reviewers" in `~/.claude/skills/gstack/autoplan/DRIVER.md`. For one kind, use its skill, like `/plan-eng-review`.
 - **`SESSION_KIND: unattended`:** follow "The default run" in that file.
-- **Anything else:** the steps below. Ask nothing on the way; put each choice in the plan with your pick. Stop early only for a fact the owner alone has.
+- **Anything else:** the steps below. Ask nothing on the way; choices go in the plan. Stop early only for a fact the owner alone has.
 
 ## 1. Read
 
@@ -86,13 +86,14 @@ One pass, by you, no subagent. **First find out whether this is the right thing 
 - **Who loses something that works today?** List what the code you change accepts and does now: every form of input, setting, file and command, who else uses it, and what people were promised. What happens to each?
 - **What do your own steps do once they run?** Follow each to the end: real amounts of data, odd values, two at once, stopped halfway, run again, on every system and on what is already stored there. Read what the code or service it relies on really does.
 
-**Every serious harm you find changes the plan.** Serious means you can say who is hurt and by which step, not a vague worry. People often answer "do it", so your pick has to be right when they do: plan the version that gets them the result without the harm or a second copy, and offer the word-for-word request as the other choice, with its cost. If no version avoids it, leave that part out.
+**No serious harm stays in your pick. This beats every other sentence here, the request's own words and how it works today.** Serious means you can say who loses what through which step: something that works today, data, privacy or money.
+- **Keep what they want and change how.** Replace the step, or ship it when it's safe: release and order are part of your pick. Name the test that proves no path leads to the harm. If nothing prevents it, leave it out and list it under `### What it won't do yet`: `- Asked for: <what>; leave out: <who loses what>`.
+- **If it rests on a guess,** check it now, or make that check step 1 and let the rest wait.
+- **Everything else stays as they asked,** tests included, for everyone and from the moment they named. What simply comes with getting it (more editors, more mistakes) is no harm.
 
-**When the plan is written, go through all you recommend once more:** which step prevents each harm? A risk section, a warning, an error where something used to work, a later check or an off switch doesn't. That they asked for it, it's rare, or the code you build on already does it is no excuse. If no step does, change the plan, and check what you added the same way. A harm may stay only if their own words show they know and want it, or if nothing breaks or gets lost and avoiding it costs more than the harm. Then tell them who it hits and why it stays.
+Any other change of direction is their choice: ask it, never take it. Recommend a restriction, or doing less than was asked, only with the concrete harm beside it (data loss, exposed secrets or private data, wider access, spend, an outside effect). Vague caution is not a harm.
 
-Put any difference from the request first under `## Big decisions`: a change of direction is their choice: ask it, never take it. Recommend a restriction, or doing less than was asked, only with the concrete harm beside it (data loss, exposed secrets or private data, wider access, spend, an outside effect). Vague caution is not a harm.
-
-**Then plan the smallest version.** Do everything the request asks for, tests included. Subtract before you add; cut moving parts and speculative hardening, never a requirement, a safety check or a test. For every new moving part, what simpler thing did you reject, and why? For any LLM step, what would plain code get? Say what people see first, empty or loading; does each error say what broke and how to fix it? If the code already does what was asked and its tests pass, "change nothing" is a complete plan. If a check shows a real bug, plan the root fix and its test.
+**Then plan the smallest version.** Subtract before you add; cut moving parts and speculative hardening, never a safety check or a test. For every new moving part, what simpler thing did you reject, and why? For any LLM step, what would plain code get? Say what people see first, empty or loading; does each error say what broke and how to fix it? If the code already does what was asked and its tests pass, "change nothing" is a complete plan. If a check shows a real bug, plan the root fix and its test.
 
 Think years ahead: what outcome would matter 10x more to this person, and what would it take? Put the best one under `## Big decisions` as `Bigger outcome (recommended off): <what, what it takes>`, or say none is worth it. Optional extras and TODOS.md additions go in the plan as choices, recommended off.
 
@@ -109,7 +110,7 @@ Write it to `<ACTIVE_PLAN>`: the file plan mode gave you, else `docs/designs/<na
 ## Why it matters
 ## What caused this work
 ## Big decisions
-<numbered: each choice, your pick, why, and who it hits>
+<numbered: what a harm made you change, then each choice, your pick and why>
 
 ## Implementation plan
 <open with 3 to 5 plain sentences: the problem, the one idea, the parts added, what can be deleted. then files, steps, failures, tests>
@@ -127,6 +128,8 @@ Write it to `<ACTIVE_PLAN>`: the file plan mode gave you, else `docs/designs/<na
 ```
 
 Under "What can't be undone", judge what happens if the plan is wrong, not whether the code can be reverted.
+
+**Then read the file back as someone who only answers "do it".** Where a line admits such a harm, also in code you leave alone, change the pick, however rare, old, asked for or easy to repair it is. A choice, a warning or a later fix prevents nothing.
 
 ## 4. One read by another model
 
