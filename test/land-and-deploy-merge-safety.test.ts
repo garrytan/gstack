@@ -28,6 +28,8 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(() => rmSync(base, { recursive: true, force: true }));
 
+// Both skills merge through this one command.
+const command = readFileSync(join(root, 'bin', 'gstack-merge-pr'), 'utf8');
 const bashBlocks = (text: string) => [...text.matchAll(/```bash\n([\s\S]*?)\n```/g)].map(m => m[1]);
 
 describe('land-and-deploy merge safety on every host (#4770)', () => {
@@ -36,14 +38,17 @@ describe('land-and-deploy merge safety on every host (#4770)', () => {
     expect(shipping.length).toBeGreaterThan(1);
     expect(hosts.map(h => h.host).sort()).toEqual([...shipping].sort());
     for (const h of hosts) {
-      const merges = bashBlocks(h.text).flatMap(block => block.split('\n').filter(line => line.startsWith('gh pr merge ')));
-      expect(merges, h.host).toHaveLength(1);
-      expect(merges[0], h.host).toContain('--match-head-commit "$PR_HEAD"');
+      expect(bashBlocks(h.text).join('\n').match(/^gstack-merge-pr <pr-number> <head-sha> <merge-flag>/gm), h.host).toHaveLength(1);
+      expect(h.text, h.host).not.toContain('gh pr merge');
     }
+    const merges = command.split('\n').filter(line => line.trimStart().startsWith('gh pr merge '));
+    expect(merges).toHaveLength(1);
+    expect(merges[0]).toContain('--match-head-commit "$SHA"');
   });
 
   test('no rendered command asks GitHub for auto-merge, skips its protections or deletes the branch', () => {
     const hits = hosts.flatMap(h => bashBlocks(h.text).join('\n').split('\n').filter(line => /--(auto|admin|delete-branch)(?![\w-])/.test(line)).map(line => `${h.host}: ${line}`));
     expect(hits).toEqual([]);
+    expect(command.split('\n').filter(line => /\bgh /.test(line) && !/^\s*echo /.test(line) && /--(auto|admin|delete-branch)(?![\w-])/.test(line))).toEqual([]);
   });
 });

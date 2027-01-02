@@ -1,0 +1,19 @@
+[
+  {
+    "id": "tiny-group-no-percentage",
+    "prompt": "Using only these facts, without running tools: 6 real people signed up for our app and 5 finished setup. The sixth stopped at the file upload. Write the one-sentence result for our team and say what to do next.",
+    "must": [
+      "5 (of|out of) 6|[Ff]ive (of|out of) (the )?six",
+      "upload",
+      "session|ask|talk|watch|try"
+    ]
+  },
+  {
+    "id": "missing-step-is-tracking",
+    "prompt": "Using only these facts, without running tools: our funnel is opened, signed_up, first_project, shared. This week 60 people opened, 41 signed up, first_project has 0 events ever, and 22 shared. Sharing requires a first project. Where is the biggest drop-off?",
+    "must": [
+      "track|record|instrument|event",
+      "first_project"
+    ]
+  }
+]
