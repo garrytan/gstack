@@ -1,0 +1,1 @@
+`gstack-ship-queue land` no longer waits for a Mac that a change doesn't need. When the `free-tests` check has passed without waiting for the macOS tests, because nothing the change touches reaches them, land merges right away and names the jobs it didn't wait for. A Mac job that failed still stops it.

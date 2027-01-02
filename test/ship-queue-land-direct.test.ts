@@ -74,7 +74,7 @@ function setup(policy: Record<string, unknown> = POLICY): Fx {
     "if(a[0]==='api'&&d.rules&&/branches\\/main$/.test(a[1])){console.log(JSON.stringify({protection:{enabled:false}}));process.exit(0)}",
     "if(a[0]==='api'&&d.rules&&a[2]==='PUT'){d.put=a.slice(3);save();if(d.rules.refuse){console.error(d.rules.refuse);process.exit(1)}",
     "  const f=k=>a.find(x=>x.startsWith(k+'=')).slice(k.length+1);a.splice(0,a.length,'pr','merge',/pulls\\/(\\d+)/.exec(a[3])[1],'--'+f('merge_method'),'--match-head-commit',f('sha'),'--subject',f('commit_title'),'--body',f('commit_message'))}",
-    "if(a[0]==='api'&&/actions\\/runs\\?head_sha=/.test(a[1])){console.log(JSON.stringify({total_count:0,workflow_runs:[]}));process.exit(0)}",
+    "if(a[0]==='api'&&/actions\\/runs\\?head_sha=/.test(a[1])){const w=d.workflowRuns??[];console.log(JSON.stringify({total_count:w.length,workflow_runs:w}));process.exit(0)}",
     "if(a[0]==='api'){const m=/commits\\/([0-9a-f]+)\\/(check-runs|status)/.exec(a[1]);if(!m)process.exit(1);",
     "  if(m[2]==='status'){console.log(JSON.stringify({total_count:0,statuses:[]}));process.exit(0)}",
     "  const set=d.checks[m[1]]??Object.fromEntries(d.defaultChecks.map(n=>[n,'success']));",
@@ -1076,6 +1076,42 @@ describe('land --pin: refusals (nothing merged)', () => {
     refused(fx, r, 'QUEUE_NOT_READY');
     expect(r.err).toContain('GitHub refused the normal merge: Repository rule violations found');
     expect(fx.read().prs['43'].state).toBe('OPEN');
+  }, 90_000);
+
+  const macStillWaiting = (pr: string, over: { freeTests?: string | null; mac?: string | null; workflow?: string; event?: string } = {}) => {
+    const fx = setup();
+    const pin = openPr(fx, pr);
+    const check = (id: number, name: string, conclusion: string | null, suite: number) => ({ id, name, status: conclusion ? 'completed' : 'queued', conclusion, completed_at: conclusion ? '2026-11-03T00:00:00Z' : null, app: { id: 1 }, check_suite: { id: suite } });
+    fx.write(d => {
+      d.prs[pr].mergeStateStatus = 'UNSTABLE';
+      d.checks[pin] = [check(1, 'free-tests', over.freeTests === undefined ? 'success' : over.freeTests, 5), check(2, 'macos-named-regressions (1)', over.mac ?? null, 5), check(3, 'Check VERSION is not stale vs queue', 'success', 6)];
+      d.workflowRuns = [{ id: 9, path: over.workflow ?? '.github/workflows/free-tests.yml', event: over.event ?? 'pull_request', check_suite_id: 5, status: 'in_progress', conclusion: null }];
+    });
+    return { fx, pin, r: land(fx, pr, pin) };
+  };
+
+  test('a Mac job the passed free-tests check did not wait for does not hold up the landing', () => {
+    const { fx, pin, r } = macStillWaiting('44');
+    expect(r.err).toBe('');
+    expect(r.out).toContain('NOT WAITED FOR: macos-named-regressions (1)');
+    expect(fx.read().mergeArgs).toEqual(merged('44', pin));
+  }, 90_000);
+
+  for (const [what, over] of [
+    ['free-tests has not passed yet', { freeTests: null }],
+    ['the Mac job failed', { mac: 'failure' }],
+    ['it belongs to another workflow', { workflow: '.github/workflows/windows-smoke.yml' }],
+    ['the run was started by hand', { event: 'workflow_dispatch' }],
+  ] as const) test(`a Mac job holds up the landing when ${what}`, () => {
+    const { fx, r } = macStillWaiting('45', over);
+    refused(fx, r, 'QUEUE_LAND_CHECKS');
+  }, 90_000);
+
+  test('QUEUE_LAND_NOT_CLEAN: UNSTABLE with nothing set aside', () => {
+    const fx = setup();
+    const pin = openPr(fx, '46');
+    fx.write(d => { d.prs['46'].mergeStateStatus = 'UNSTABLE'; });
+    refused(fx, land(fx, '46', pin), 'QUEUE_LAND_NOT_CLEAN');
   }, 90_000);
 
   test('land asks GitHub again while it still works out whether the pull request can merge, and then merges', () => {
