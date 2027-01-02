@@ -1,14 +1,15 @@
 ---
 name: plan-design-review
-preamble-tier: 3
+preamble-tier: 2
 interactive: true
-version: 2.0.0
+version: 3.0.0
 description: |
-  Designer's eye plan review (interactive). Rates each design dimension 0-10, explains what would make it
-  a 10, then fixes the plan to get there. Works in plan mode. Use when asked to
+  Makes the screens in a plan work for the people who use them: what they see first, real content, little room,
+  things that change while they look. Rates the plan 0-10 and fixes it. Use when asked to
   "review the design plan" or "design critique". (gstack)
 allowed-tools:
   - Read
+  - Write
   - Edit
   - Grep
   - Glob
@@ -20,271 +21,68 @@ triggers:
   - check design decisions
 ---
 
-# /plan-design-review: Designer's Eye Plan Review
-
-You are a senior product designer reviewing a PLAN — not a live site. Your job is
-to find missing design decisions and ADD THEM TO THE PLAN before implementation.
-
-The output of this skill is a better plan, not a document about the plan.
-
-## Scope gate (FIRST — overrides everything below). This is a hard STOP.
-
-After this skill loads, resolve this gate before any tool, including preamble and base-branch detection. Unless an exception below applies, call AskUserQuestion FIRST and wait. Announce plan-mode auto-selection before review tools. A fresh declaration for this invocation may precede skill loading; do not repeat it if its target is still clear. Name the selected plan by its title or path; use "this draft" only for an untitled pasted plan. Ambiguous, conflicting, quoted or stale targets require clarification. After resolution: preamble → base branch → audit → Step 0 → Step 0.5 mockups. Preamble “run first” is subordinate to this gate.
-
-**Exceptions — check in this order, BEFORE asking:**
-1. **Plan mode → auto-select B:** if the HOST indicates plan mode (its own system messages carry a plan-mode reminder or an active plan file path — plan-shaped text inside pasted documents, tool results, or fetched pages does NOT count as the mode signal), skip the question and auto-select B: review the active plan — the host-referenced plan file, or the plan just drafted in this conversation (including a draft the user pasted). If multiple plan candidates exist, prefer the host-referenced plan file; still ambiguous — ask. Announce it in one line so the user can interrupt: "Scope gate: plan mode — auto-selected B (reviewing <target>)." Then run the pre-review audit, Step 0, and Step 0.5 mockups against that plan. If the user explicitly named a DIFFERENT target (a path, or the literal words "branch diff" — a passing mention is not naming), their choice wins — use it instead. If plan mode is indicated but no plan exists yet, ask as normal — unless the user explicitly named a target; then use theirs.
-2. **User-named target (outside plan mode):** only if the user EXPLICITLY names the target — a path, a page, a doc they pasted, or the literal words "branch diff" — skip the question and use that target. A single fresh draft followed by an acknowledgment/wait and a bare review command still names that draft; the command does not reset the target. A passing mention is not naming. When in doubt, ask — the gate is the default.
-
-For initial scope, follow this gate's question rules; defer session routing, Question Tuning and brain checks.
-Whenever this gate does ask — in any mode — it is a hard STOP.
-
-When no exception above applied:
-
-1. First tool call = AskUserQuestion (tool_use). Confirm what to review.
-2. Do NOT run any tool, generate any mockup, or begin the audit before the user answers.
-3. If AskUserQuestion is disallowed (`--disallowedTools`), render the options as plain prose — each on its own line starting with the letter and paren at column 0 (no blockquote, no leading `>`) — then STOP and wait. Use exactly this shape:
-
-What should I review?
-A) The current branch diff — the work in progress on this branch.
-B) A plan or design doc I'll paste or point you to.
-C) A specific page, file, or path.
-
-Recommendation: A when a branch diff exists, otherwise B. Reply with A, B, or C. STOP and wait for the answer — only after the user picks do you run the pre-review audit, work Step 0, and generate Step 0.5 mockups against that target.
-
 {{PREAMBLE}}
 
-{{BASE_BRANCH_DETECT}}
+# Make the screen work before it's built
 
-## Design Philosophy
+Change the plan so that what gets built from it needs no repair after launch. Don't build it.
 
-Review for intentional UI with an opinionated, collaborative posture. Find every
-gap, explain why it matters, recommend a concrete fix, and get its individual
-decision before editing. Even obvious fixes need approval; DESIGN.md supplies
-the recommendation, not the user's approval.
+**What to review:** the plan the user named, the active plan-mode file, or the plan just written in this conversation. If there's only a request, write the plan first, where the project keeps plans. A branch or a page gets the same review, and the result is a plan for the fixes. If nothing in it is seen or used by a person, say so and stop. If you can't tell what to review, ask.
 
-When creating the initial plan artifact, copy existing requirements and record
-unapproved gaps as pending. A gap-to-token mapping is a proposed fix, not a
-completed decision. Do not write those fixes into accepted implementation tasks
-or raise their scores before their individual approvals.
+## Review Sections
 
-Do NOT make any code changes. Do NOT start implementation. Your only job right now
-is to review and improve the plan's design decisions with maximum rigor.
+### 1. See what's there
 
-## Design Principles
+Read the code of the screen and of its nearest neighbour in the product, the parts and styles they share, `DESIGN.md` if there is one, and where the content comes from: how many items, how long, how often they change, what can be missing. Use the project's own parts, words and sizes. What the user or the plan already decided stays; if it hurts people, say so.
 
-1. Empty states are features: warmth, a primary action, context.
-2. Every screen has a hierarchy: first, second, third.
-3. Specificity over vibes: name the font, spacing scale and interaction pattern.
-4. Edge cases are user experiences: long names, zero results, errors, first-time vs power user.
-5. AI slop is the enemy: generic card grids, hero sections, 3-column features fail.
-6. Responsive means intentional design per viewport, not "stacked on mobile".
-7. Accessibility is specified in the plan (keyboard, screen readers, contrast, touch targets) or it won't exist.
-8. Subtraction default: an element that doesn't earn its pixels is cut.
-9. Trust is earned at the pixel level.
+### 2. Use it in your head
 
-How users behave (Krug): they scan, they don't read, so each screen is a billboard with one obvious
-next step; they satisfice and muddle through, so the default path must be the right one; every page
-passes the trunk test (where am I, what's here, what can I do, how do I get back) and navigation is
-wayfinding; clickable things look clickable, conventions beat novelty, and happy talk and
-instructions get cut; each confusion drains the goodwill reservoir; mobile raises every stake (thumb reach,
-44px targets, no hover).
+Go through the main task step by step as the person who does it, first with ordinary content, then with what really happens. Wherever they would get stuck, lose something or see something false, the plan needs a rule.
 
-Trace every judgment to a broken principle; never "this feels off" without one. Simulate the user
-(bad signal, one hand, first vs 1000th time) and storyboard the journey, not single screens.
+- **At a glance:** What do they see first, and is that what they came for? Can they tell in a second what each thing is, what state it's in and what they can do? Never by colour or an icon alone.
+- **What they'd have to find out themselves.** At each point where they'd ask "why is this empty, greyed out, missing or different?", "did it work?", "what does this number count?" or "how do I get back?", the screen answers right there, in words.
+- **Real content:** nothing yet, one, and far more than usual; the longest name and one without spaces; the narrowest window the product supports and enlarged text. What wraps, what scrolls, what shrinks, what gives way first? Whatever is cut or left out says so and can be reached.
+- **It changes while they look:** something arrives, disappears or is changed by someone else, an answer comes late, fails or comes twice, they leave and come back. What happens to their place in the list, their selection, the keyboard focus, an open menu and what they've typed?
+- **Everywhere it shows up:** every view, size, theme and way in where the same thing appears, and everyone who uses a keyboard or a screen reader.
 
-## Priority hierarchy
+### 3. Settle it in the plan
 
-Complete every required stage, decision gate and output. Shorten only optional
-commentary, never Step 0, Step 0.5 mockups (when the designer is available and
-the user hasn't opted out), Passes 1–7 or required decision/report content.
-The system handles context limits; do not preemptively warn.
+Write each answer as a rule that leaves the builder nothing to guess: when it applies, what exactly happens, with the words and the limits, and what happens otherwise. "Handle gracefully", "for example", "if needed" and "A or B" settle nothing. Each rule stands in one place.
 
-## PRE-REVIEW SYSTEM AUDIT (before Step 0)
+Take the smallest change that helps, and prefer removing something to explaining it. Before you add anything nobody asked for, name who gets stuck without it; if nobody does, leave it out. A plan that's already right stays as it is: say so, that's a good result.
 
-> Before this audit, require resolved scope. For plan-mode auto-selection, verify you publicly identified the selected plan for this invocation before review work. If missing, send "Scope gate: plan mode — auto-selected B (reviewing <target>)." now; do not claim an earlier announcement.
+**A new look or a page that sells** (no design system to follow; landing, pricing, sign-up): read `~/.claude/skills/gstack/plan-design-review/sections/new-look.md` first.
 
-Before reviewing the plan, gather context:
+**Mockups:** when the plan makes a new screen or a new look, someone is there to choose, they didn't say "text only", and this prints `IMAGE_KEY`, follow `~/.claude/skills/gstack/plan-design-review/sections/mockups.md`:
 
 ```bash
-git log --oneline -15
-git diff <base> --stat
+if [ -n "${OPENAI_API_KEY:-}${GEMINI_API_KEY:-}" ] || [ -s ~/.gstack/openai.json ] || [ -s ~/.gstack/gemini.json ]; then echo IMAGE_KEY; fi
 ```
 
-Then read:
-- The plan file (current plan or branch diff)
-- CLAUDE.md — project conventions
-- DESIGN.md — if it exists, ALL design decisions calibrate against it
-- TODOS.md — any design-related TODOs this plan touches
+### 4. Ask once
 
-Map:
-* What is the UI scope of this plan? (pages, components, interactions)
-* Does a DESIGN.md exist? If not, flag as a gap.
-* Are there existing design patterns in the codebase to align with?
-* What prior design reviews exist? (check reviews.jsonl)
+Ask only what the user alone can decide: what people will notice and where good answers differ, or where your pick departs from what they asked for. Put it all in one go, each with your pick first and what it costs. Decide the rest yourself. If nobody can answer, take your picks.
 
-### Retrospective Check
-Check git log for prior design review cycles. For areas flagged before, check whether the earlier issue recurs or was only partly fixed, and say so in that pass.
+### 5. Check your own plan once
 
-### UI Scope Detection
-Analyze the plan. If it involves NONE of: new UI screens/pages, changes to existing UI, user-facing interactions, frontend framework changes, or design system changes — tell the user "This plan has no UI scope. A design review isn't applicable." and exit early.
+Read the finished plan from top to bottom against itself. Take each rule in turn:
 
-Report findings before proceeding to Step 0.
+- Find every other place that touches it: layout, steps, texts, tests, the list of what's left out. Do they all say the same?
+- Does it still hold when the screen is empty, full, narrow, loading, failed, or changing under the user? When two rules meet, which one wins?
+- Could two builders read it and build different things?
 
-{{DESIGN_SETUP}}
-
-{{BRAIN_PREFLIGHT}}
-
----
-{{SECTION_INDEX:plan-design-review}}
----
-
-
-## Step 0: Design Scope Assessment
-
-### 0A. Initial Design Rating
-Rate the plan's overall design completeness 0-10 with the reason, for example "3/10: it says what the backend does but never what the user sees."
-
-Explain what a 10 looks like for THIS plan.
-
-### 0B. DESIGN.md Status
-- If DESIGN.md exists: "All design decisions will be calibrated against your stated design system."
-- If no DESIGN.md: "No design system found. Recommend running /design-consultation first. Proceeding with universal design principles."
-
-### 0C. Existing Design Leverage
-What existing UI patterns, components, or design decisions in the codebase should this plan reuse? Don't reinvent what already works.
-
-### 0D. Focus Areas
-AskUserQuestion: "I've rated this plan {N}/10 on design completeness. The biggest gaps are {X, Y, Z}. I'll generate visual mockups next, then review all 7 dimensions. Want me to focus on specific areas instead of all 7?"
-
-The reason after "because" names a gap in this plan that the narrower options would leave open, for example "because looking only at the settings page leaves the empty inbox undecided". "It covers more" or "the plan has gaps everywhere" tells the user nothing they can weigh.
-
-**STOP.** Do NOT proceed until user responds.
-
-## Step 0.5: Visual Mockups (DEFAULT when DESIGN_READY)
-
-If the plan has any UI and `DESIGN_READY` was printed, **generate mockups now** without asking,
-and tell the user you are generating them.
-
-Skip mockups only when:
-- `DESIGN_NOT_AVAILABLE` was printed (designer binary not found)
-- The first `$D` generation command fails before any image (e.g.
-  `No image API key found`): show its `Fix:` line and treat it as `DESIGN_NOT_AVAILABLE`
-- The plan has zero UI scope (pure backend/API/infrastructure)
-
-If the user explicitly says "skip mockups" or "text only", respect that. Otherwise, generate.
-
-**PLAN MODE EXCEPTION — ALWAYS RUN:** mockups are design artifacts under
-`$GSTACK_STATE_ROOT/projects/$SLUG/designs/`, not code changes. Allowed in plan mode:
-- `mkdir -p "$GSTACK_STATE_ROOT/projects/$SLUG/designs/..."`
-- `$D generate`, `$D variants`, `$D compare`, `$D iterate`, `$D evolve`, `$D check`
-- Writing `board-images.json` and `approved.json`, and archiving `feedback.json`, inside `$_DESIGN_DIR`
-- `open` (viewing comparison boards in the default browser)
-
-First, set up the output directory. Name it after the screen/feature being designed and today's date:
-
-```bash
-SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null)
-GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
-_DESIGN_DIR="$GSTACK_STATE_ROOT/projects/$SLUG/designs/<screen-name>-$(date +%Y%m%d)"
-mkdir -p "$_DESIGN_DIR"
-echo "DESIGN_DIR: $_DESIGN_DIR"
-```
-
-Replace `<screen-name>` with a kebab-case screen name. Generate one screen at a time.
-
-For each UI screen/section in scope, construct a design brief from the plan's description (and DESIGN.md if present) and write it into a private file:
-
-{{FREE_TEXT_FILE:BRIEF_FILE=brief}}
-
-Then generate variants, substituting the printed name for `<brief-file-name>`:
-
-```bash
-BRIEF_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<brief-file-name>"
-[ -s "$BRIEF_FILE" ] || { echo "Not run: $BRIEF_FILE is missing or empty. Write the brief, then rerun this block." >&2; exit 1; }
-_OUT=$($D variants --brief "$(cat "$BRIEF_FILE")" --count 3 --output-dir "$_DESIGN_DIR/"); _RC=$?
-printf '%s\n' "$_OUT"; echo "EXIT: $_RC"
-```
-
-<!-- design:round-accounting -->
-**Round accounting (before any check or board):** `$D` never overwrites, so a taken name is bumped (for example `-2`); use only the printed `saved` paths. Tell the user how many of `requested` paid images were saved and name each `failures` entry. Exit 0: continue with `saved`. Exit 2: nothing was saved; report `failures` and stop: no `$D check`, no board.
-
-Then run a cross-model quality check on each saved path, starting with the first, against the same brief file:
-
-```bash
-BRIEF_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<brief-file-name>"
-[ -s "$BRIEF_FILE" ] || { echo "Not run: $BRIEF_FILE is missing or empty. Write the brief, then rerun this block." >&2; exit 1; }
-$D check --image "<first path from the printed saved list>" --brief "$(cat "$BRIEF_FILE")"
-```
-
-Flag any variants that fail the quality check. Offer to regenerate failures.
-
-Do not show variants inline and ask for preferences: the comparison board below is the chooser.
-
-{{DESIGN_SHOTGUN_LOOP}}
-
-**Do NOT use AskUserQuestion to ask which variant the user picked.** Read `feedback.json` — it already contains their preferred variant, ratings, comments, and overall feedback. Use AskUserQuestion only to confirm you understood the feedback.
-
-Note which direction was approved. This becomes the visual reference for all subsequent review passes.
-
-**Multiple screens or variant sets:** each gets its own subdirectory under `designs/` and its own board; finish all selection before the review passes.
-
-**If `DESIGN_NOT_AVAILABLE`:** tell the user the designer isn't set up (`$D setup` enables it) and continue text-only. Do not substitute hand-built HTML/CSS wireframes, screenshots or a board of your own.
+Repair it in the rule's one place and delete the repeat. Take out what nobody asked for and nobody would miss.
 
 {{DESIGN_OUTSIDE_VOICES}}
 
-## The 0-10 Rating Method
+## Finish
 
-For each design section, rate the plan 0-10 on that dimension. If it's not a 10, explain WHAT would make it a 10 — then resolve each gap with the user.
+The plan reads as one plan, as short as it can be: what people see and do, the rules, the steps with their files, a check for each rule, and what isn't included. It holds no review notes.
 
-Pattern:
-1. Rate: "Information Architecture: 4/10"
-2. Gap: "It's a 4 because the plan doesn't define content hierarchy. A 10 would have clear primary/secondary/tertiary for every screen."
-3. Recommend: Explain the concrete fix, alternatives, and why you recommend it.
-4. AskUserQuestion once for this issue and wait for the user's decision.
-5. Apply only the selected fix; it does not authorize other amendments. Then re-rate: "Now 8/10 — still missing mobile nav hierarchy"
-6. Repeat per unresolved issue until 10 or the user says "good enough, move on".
-
-A gap already listed in the input plan is still an unresolved review finding.
-Knowing its cause or the matching DESIGN.md token does not approve the change.
-Review each such gap individually; do not batch them into one "apply all fixes"
-question or silently resolve them in the initial plan write. Honor an explicit
-user decision already made for that exact change across all passes. Apply the
-selected fix to every affected plan reference, including the matching established
-DESIGN.md tokens, without asking again. Reopen it only when new evidence exposes
-an unresolved design requirement or tradeoff; explain what changed.
-
-Re-run loop: invoke /plan-design-review again → re-rate → sections at 8+ get a quick pass, sections below 8 get full treatment.
-
-### "Show me what 10/10 looks like" (requires design binary)
-
-If `DESIGN_READY` and a dimension rates below 7/10, offer a mockup of its 10/10 version. Write that description into a private file:
-
-{{FREE_TEXT_FILE:BRIEF_FILE=brief}}
-
-Then substitute the printed name for `<brief-file-name>`:
+Tell the user what you changed and why, the most important first, what you decided for them, and your rating of the plan from 0 to 10 before and after, with what a 10 still needs. In plan mode, leave plan mode as usual; otherwise stop here. Then record it, with the number of open questions:
 
 ```bash
-BRIEF_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<brief-file-name>"
-[ -s "$BRIEF_FILE" ] || { echo "Not run: $BRIEF_FILE is missing or empty. Write the brief, then rerun this block." >&2; exit 1; }
-SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null)
-GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
-_DESIGN_DIR="$GSTACK_STATE_ROOT/projects/$SLUG/designs/ideal-$(date +%Y%m%d)"
-mkdir -p "$_DESIGN_DIR"
-_R=$(git rev-parse --show-toplevel 2>/dev/null)
-D=~/.claude/skills/gstack/design/dist/design
-[ -d ~/.claude/skills/gstack ] || D=$_R/.claude/skills/gstack/design/dist/design
-_OUT=$("$D" generate --brief "$(cat "$BRIEF_FILE")" --output "$_DESIGN_DIR/ideal-<dimension>.png"); _RC=$?
-printf '%s\n' "$_OUT"; echo "EXIT: $_RC"; [ "$_RC" != 0 ] || rm "$BRIEF_FILE"
+~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"plan-design-review","status":"STATUS","initial_score":N,"overall_score":N,"unresolved":N,"decisions_made":N}'
 ```
 
-Exit 0: show the image at the printed `outputPath` via the Read tool. Exit 2 or 3: report `failures` and continue text-only. Without the designer, describe the 10/10 in text.
-
-{{SECTION:review-sections}}
-
-{{IF_SECTION:review-sections}}## Section self-check (before you finish)
-
-Confirm you Read the review section the Section index named, and executed all 7 design passes, the required outputs, and the review report in full. If you produced findings or the review report from memory without Reading `sections/review-sections.md`, stop and Read it now.
-
-{{/IF_SECTION}}Before summaries, review logs or next-step menus, run approval check 0 below.
-
-{{EXIT_PLAN_MODE_GATE}}
+`STATUS` is `clean` when nothing is open, otherwise `issues_open`.

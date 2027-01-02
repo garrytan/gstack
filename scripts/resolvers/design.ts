@@ -1,4 +1,4 @@
-import { outsideVoiceFailurePolicy, outsideVoiceFor, outsideVoiceInvocation, outsideVoicePreflight, outsideVoiceProvenance } from './outside-voice';
+import { outsideVoiceFailurePolicy, outsideVoiceFor, outsideVoiceInvocation, outsideVoicePreflight } from './outside-voice';
 import { type TemplateContext, quoteSafePath, toShellPath } from './types';
 import { FREE_TEXT_WRITE_RULE, freeTextFileBash } from './free-text-file';
 import { binaryAssignment } from './runtime-root';
@@ -7,47 +7,28 @@ import { CODEX_SUBAGENT_CALL } from '../../hosts/codex';
 import { OVERUSED_FONTS_DISPLAY, BANNED_FONTS, FONTS_BODY_UI_OK, FONTS_MONO_OK, FONTS_VERIFIED_FREE, catalogEntries, renderCatalog, detectorSlopEntries, judgmentTellEntries } from '../../lib/design-catalog';
 import { SENTINEL } from '../../lib/design-md-contract';
 
+/**
+ * /plan-design-review: another company's model reads the finished plan once. The runner checks codex_reviews and GSTACK_NO_VOICE
+ * itself, and a run without an answer never fails the review.
+ */
+function planDesignSecondReader(ctx: TemplateContext): string {
+  const bin = ctx.host === 'claude' ? ctx.paths.binDir : '~/.claude/skills/gstack/bin';
+  const codex = ctx.host === 'codex';
+  const run = codex
+    ? `cat <file> | ${bin}/gstack-claude-code --cwd . --access read-only --timeout-ms 300000`
+    : `${bin}/gstack-outside-voice run --runner codex-cli --effort medium --no-project-docs --timeout-ms 300000 --show --prompt <file>`;
+  return `**Then a second reader,** if \`command -v ${codex ? 'claude' : 'codex'}\` finds one: another company's model reads the finished plan once. Put this text, the user's request and the plan into a private file:
+
+> This plan for a screen is about to be built. Report only: two places that say different things; a rule that leaves the builder to guess, or that fails when the screen is empty, full, narrow, loading or changing; something users would have to find out for themselves; something added that nobody asked for and nobody needs. For each: the place, what goes wrong, the smallest fix. Nothing that would only be nice to have.
+
+Run \`${run}\` with a 6-minute timeout. Check each point yourself, repair the true ones and drop the rest. No answer: go on, and say so in half a sentence.`;
+}
+
 export function generateDesignOutsideVoices(ctx: TemplateContext): string {
-  const rejectionList = OPENAI_HARD_REJECTIONS.map((item, i) => `${i + 1}. ${item}`).join('\n');
-  const litmusList = OPENAI_LITMUS_CHECKS.map((item, i) => `${i + 1}. ${item}`).join('\n');
+  if (ctx.skillName === 'plan-design-review') return planDesignSecondReader(ctx);
+  if (ctx.skillName !== 'design-consultation') return '';
 
-  // Skill-specific configuration
-  const isPlanDesignReview = ctx.skillName === 'plan-design-review';
-  const isDesignConsultation = ctx.skillName === 'design-consultation';
-
-  const reasoningEffort = isDesignConsultation ? 'medium' : 'high'; // creative vs analytical
-
-  // Build the skill-specific outside-review prompt.
-  let codexPrompt: string;
-  let subagentPrompt: string;
-
-  if (isPlanDesignReview) {
-    codexPrompt = `Read the plan file at [plan-file-path]. Evaluate this plan's UI/UX design against these criteria.
-
-HARD REJECTION — flag if ANY apply:
-${rejectionList}
-
-LITMUS CHECKS — answer YES or NO for each:
-${litmusList}
-
-HARD RULES — first classify as MARKETING/LANDING PAGE vs APP UI vs HYBRID, then flag violations of the matching rule set:
-- MARKETING: First viewport as one composition, brand-first hierarchy, full-bleed hero, one authored motion moment on the first viewport, composition-first layout
-- APP UI: Calm surface hierarchy, dense but readable, utility language, minimal chrome
-- UNIVERSAL: CSS variables for colors, no default font stacks, one job per section, cards earn existence
-
-For each finding: what's wrong, what will happen if it ships unresolved, and the specific fix.`;
-
-    subagentPrompt = `Read the plan file at [plan-file-path]. You are an independent senior product designer reviewing this plan. You have NOT seen any prior review. Evaluate:
-
-1. Information hierarchy: what does the user see first, second, third? Is it right?
-2. Missing states: loading, empty, error, success, partial — which are unspecified?
-3. User journey: what's the emotional arc? Where does it break?
-4. Specificity: does the plan describe SPECIFIC UI ("48px Söhne Bold header, #1a1a1a on white") or generic patterns ("clean modern card-based layout")?
-5. What design decisions will haunt the implementer if left ambiguous?
-
-For each finding: what's wrong, severity (critical/high/medium), and the fix.`;
-  } else if (isDesignConsultation) {
-    codexPrompt = `Given this product context, propose a complete design direction:
+  const codexPrompt = `Given this product context, propose a complete design direction:
 - Visual thesis: one sentence describing mood, material, and energy
 - Typography: specific font names with display/body/UI roles (no Inter/Roboto/Arial/system defaults); the parent verifies font availability before adoption
 - Color system: hex values and CSS variables for background, surface, primary text, muted text, accent
@@ -59,7 +40,7 @@ Be opinionated. Be specific. Do not hedge. This is YOUR design direction — own
 
 End with Recommendation: <direction> because <product-specific reason>.`;
 
-    subagentPrompt = `Read the complete product brief at [the absolute DESIGN_BRIEF path printed above].
+  const subagentPrompt = `Read the complete product brief at [the absolute DESIGN_BRIEF path printed above].
 
 Propose a surprising indie-studio direction beyond conventional enterprise UI.
 - Propose an aesthetic direction, typography stack (specific font names), color palette (hex values)
@@ -69,67 +50,36 @@ Propose a surprising indie-studio direction beyond conventional enterprise UI.
 Do not fall back on these defaults: a cream ground with a high-contrast serif and terracotta accent; near-black with one neon accent and glowing edges; broadsheet hairlines with an italic display serif and tiny tracked mono labels; italic accent words inside headlines; numbered 01 / 02 / 03 section labels; pill-shaped buttons; ${catalogEntries(['ai-color-palette', 'feature-grid-3col', 'centered-everything', 'decorative-blobs', 'nested-cards', 'kicker-above-heading', 'icon-tile-stack', 'dark-glow']).map(e => e.name.toLowerCase()).join(', ')}. If your first idea is one of these, name it and choose again.
 
 Be bold and specific.`;
-  } else {
-    // Unknown skill — return empty
-    return '';
-  }
 
   // Build the opt-in section
   const optInSection = `
 Use AskUserQuestion:
-> "Want outside design voices${isPlanDesignReview ? ' before the detailed review' : ''}? ${outsideVoiceFor(ctx).label} ${isDesignConsultation ? 'proposes an independent design direction' : "evaluates against OpenAI's design hard rules + litmus checks"}; ${outsideVoiceFor(ctx).nativeLabel} subagent does an independent ${isDesignConsultation ? 'design direction proposal' : 'completeness review'}."
+> "Want outside design voices? ${outsideVoiceFor(ctx).label} proposes an independent design direction; ${outsideVoiceFor(ctx).nativeLabel} subagent does an independent design direction proposal."
 >
 > A) Yes — run outside design voices
 > B) No — proceed without
 
-If user chooses B, ${isDesignConsultation ? 'record one declined result as described below, skip both voices, and continue to Q2 with your draft.' : 'skip this step and continue.'}`;
+If user chooses B, record one declined result as described below, skip both voices, and continue to Q2 with your draft.`;
 
   // Build the synthesis section
-  const synthesisSection = isPlanDesignReview ? `
-**Synthesis — Litmus scorecard:**
-
-\`\`\`
-DESIGN OUTSIDE VOICES — LITMUS SCORECARD:
-═══════════════════════════════════════════════════════════════
-  Check                                    ${outsideVoiceFor(ctx).nativeLabel}  ${outsideVoiceFor(ctx).label}  Consensus
-  ─────────────────────────────────────── ─────── ─────── ─────────
-  1. Brand unmistakable in first screen?   —       —      —
-  2. One strong visual anchor?             —       —      —
-  3. Scannable by headlines only?          —       —      —
-  4. Each section has one job?             —       —      —
-  5. Cards actually necessary?             —       —      —
-  6. Motion improves hierarchy?            —       —      —
-  7. Premium without decorative shadows?   —       —      —
-  ─────────────────────────────────────── ─────── ─────── ─────────
-  Hard rejections triggered:               —       —      —
-═══════════════════════════════════════════════════════════════
-\`\`\`
-
-Fill in each cell from the ${outsideVoiceFor(ctx).label} and subagent outputs. CONFIRMED = both agree. DISAGREE = models differ. NOT SPEC'D = not enough info to evaluate.
-
-**Pass integration (respects existing 7-pass contract):**
-- Hard rejections → raised as the FIRST items in Pass 1, tagged \`[HARD REJECTION]\`
-- Litmus DISAGREE items → raised in the relevant pass with both perspectives
-- Litmus CONFIRMED failures → pre-loaded as known issues in the relevant pass
-- Passes can skip discovery and go straight to fixing for pre-identified issues` :
-    `
+  const synthesisSection = `
 **Handoff:** Retain every completed proposal (two, one, or none) with its source/status. Do not choose a direction here. Q2 compares these proposals with your earlier draft.`;
 
 
   return `## Design Outside Voices (independent)
-${optInSection}${isDesignConsultation ? `
+${optInSection}
 
 **If accepted:** Create a private file for the Phase 1 product brief, including Phase 2 research status:
 \`\`\`bash
 _DESIGN_BRIEF=$(mktemp "\${TMPDIR:-/tmp}/gstack-design-brief-XXXXXXXX") || exit 1
 printf 'DESIGN_BRIEF=%s\\n' "$_DESIGN_BRIEF"
 \`\`\`
-Write the product brief to that path; remember its absolute path across fresh Bash calls. Neither voice inherits context: give both the same brief. Include its complete contents in the outside prompt file for Codex, along with the design-direction request below; substitute its shell-quoted absolute path for the literal <prepared-prompt-file> in the invocation. Keep your draft direction out of both prompts; give the native Agent its absolute path (the product brief's path, not the Codex prompt file). Never paste brief text into shell source.` : ''}
+Write the product brief to that path; remember its absolute path across fresh Bash calls. Neither voice inherits context: give both the same brief. Include its complete contents in the outside prompt file for Codex, along with the design-direction request below; substitute its shell-quoted absolute path for the literal <prepared-prompt-file> in the invocation. Keep your draft direction out of both prompts; give the native Agent its absolute path (the product brief's path, not the Codex prompt file). Never paste brief text into shell source.
 
 **Check ${outsideVoiceFor(ctx).label} availability:**
-${outsideVoicePreflight(ctx, { disabledBehavior: 'opt-in', ...(isPlanDesignReview ? { role: 'plan-review' as const } : {}) })}
+${outsideVoicePreflight(ctx, { disabledBehavior: 'opt-in' })}
 
-${isDesignConsultation ? '`CODEX_MODE: disabled` or a non-ready CLI: retain any repair notice and use only the native voice. The invocation deliberately rechecks the harness before spawning; native success never replaces external coverage.' : 'Declined: skip both voices. `CODEX_MODE: disabled`: run only the native voice and record `outside_status: disabled`. Non-ready: retain the repair notice, use only the native voice, and record `outside_status: unavailable` even if it succeeds. The invocation rechecks the harness before spawning.'}
+\`CODEX_MODE: disabled\` or a non-ready CLI: retain any repair notice and use only the native voice. The invocation deliberately rechecks the harness before spawning; native success never replaces external coverage.
 
 **When ready**, run both voices and await both before synthesis. Overlap calls
 if supported; keep the native call blocking.
@@ -139,24 +89,26 @@ Prompt (include the actual plan/product/frontend source context, not only file p
 
 "${codexPrompt}"
 
-${outsideVoiceInvocation(ctx, { timeoutMs: 300000, reasoningEffort, ...(isDesignConsultation ? { purpose: 'design-direction' as const } : {}), ...(isPlanDesignReview ? { role: 'plan-review' as const } : {}) })}
+${outsideVoiceInvocation(ctx, { timeoutMs: 300000, reasoningEffort: 'medium', purpose: 'design-direction' })}
 
 2. **${outsideVoiceFor(ctx).nativeLabel} design subagent** (${ctx.host === 'codex' ? `via ${CODEX_SUBAGENT_CALL}` : `Agent tool, ${FOREGROUND_IF_AVAILABLE}; await its result. ${BACKGROUND_RECOVERY}`}):
 "${subagentPrompt}"
 
 **Error handling (all non-blocking):**
 ${outsideVoiceFailurePolicy(ctx, { timeoutMinutes: 5, onTimeout: 'fallback', stderrOnEmpty: false, fallback: 'none', escape: 0 })}
-- On any ${outsideVoiceFor(ctx).label} error: proceed with ${outsideVoiceFor(ctx).nativeLabel} subagent output only${isDesignConsultation ? '; identify it as the only completed independent proposal' : ', tagged \`[single-model]\`'}.
-- If ${outsideVoiceFor(ctx).nativeLabel} subagent also fails: "Outside voices unavailable — ${isDesignConsultation ? 'continuing to Q2 with my draft direction' : 'continuing with primary review'}."
+- On any ${outsideVoiceFor(ctx).label} error: proceed with ${outsideVoiceFor(ctx).nativeLabel} subagent output only; identify it as the only completed independent proposal.
+- If ${outsideVoiceFor(ctx).nativeLabel} subagent also fails: "Outside voices unavailable — continuing to Q2 with my draft direction."
 
-${isDesignConsultation ? 'Present only completed, available voice outputs with their actual source and status.\n' : ''}Output headers: \`${outsideVoiceFor(ctx).label.toUpperCase()} SAYS (design ${isPlanDesignReview ? 'critique' : 'direction'}):\` and \`${outsideVoiceFor(ctx).nativeLabel.toUpperCase()} SUBAGENT (design ${isPlanDesignReview ? 'completeness' : 'direction'}):\`.
-${synthesisSection}${isDesignConsultation ? '\nAfter both voices finish (including failure), delete only the private brief you created, using its remembered absolute path.' : ''}
+Present only completed, available voice outputs with their actual source and status.
+Output headers: \`${outsideVoiceFor(ctx).label.toUpperCase()} SAYS (design direction):\` and \`${outsideVoiceFor(ctx).nativeLabel.toUpperCase()} SUBAGENT (design direction):\`.
+${synthesisSection}
+After both voices finish (including failure), delete only the private brief you created, using its remembered absolute path.
 
-**Log the result:**${isDesignConsultation ? ' If the user accepted, run the command twice: one record for each voice, including any unavailable voice. If the user declined, run it once with STATUS=skipped, SOURCE=none, OUTSIDE_STATUS=skipped.' : ''}
+**Log the result:** If the user accepted, run the command twice: one record for each voice, including any unavailable voice. If the user declined, run it once with STATUS=skipped, SOURCE=none, OUTSIDE_STATUS=skipped.
 \`\`\`bash
 ${ctx.paths.binDir}/gstack-review-log '{"skill":"design-outside-voices","timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"STATUS","source":"SOURCE","host":"${ctx.host}","outside_provider":"${outsideVoiceFor(ctx).id}","outside_status":"OUTSIDE_STATUS","phase":"design","commit":"'"$(git rev-parse --short HEAD)"'"}'
 \`\`\`
-${isDesignConsultation ? `Fill the log fields from actual completed proposals. Taste differences are alternatives, not issues; STATUS=issues_found only for a usable proposal with unresolved product constraints.
+Fill the log fields from actual completed proposals. Taste differences are alternatives, not issues; STATUS=issues_found only for a usable proposal with unresolved product constraints.
 
 | Result | STATUS | SOURCE | OUTSIDE_STATUS |
 |---|---|---|---|
@@ -168,9 +120,9 @@ ${isDesignConsultation ? `Fill the log fields from actual completed proposals. T
 
 SOURCE is the completed provider or in-host, otherwise "none". Both accepted-run records are retained even if one voice fails.
 
-Both records carry the actual CLI outcome: OUTSIDE_STATUS=completed only for successful execution with valid markers, otherwise unavailable. \`outside_provider\`/\`outside_status\` describe external coverage, not each record's source. A native-only success has STATUS=clean, SOURCE=in-host, outside_status="unavailable".` : 'STATUS="clean" requires a completed review with no findings; use "issues_found" for findings, "unavailable" if neither completed. SOURCE is the completed provider or in-host.'}
+Both records carry the actual CLI outcome: OUTSIDE_STATUS=completed only for successful execution with valid markers, otherwise unavailable. \`outside_provider\`/\`outside_status\` describe external coverage, not each record's source. A native-only success has STATUS=clean, SOURCE=in-host, outside_status="unavailable".
 
-${isDesignConsultation ? 'Keep the historical skill identifier. Historical source:"claude" still means a native Claude subagent. Preserve reported modelUsage, including multiple models; unknown model identity stays unknown.' : outsideVoiceProvenance(ctx, 'design')}`;
+Keep the historical skill identifier. Historical source:"claude" still means a native Claude subagent. Preserve reported modelUsage, including multiple models; unknown model identity stays unknown.`;
 }
 
 // ─── DESIGN.md format check (open DESIGN.md spec; bin/gstack-design-md.ts) ───
@@ -253,7 +205,7 @@ ${isPlanReview ? 'Review these as UI requirements in the plan, approved mockups 
 **Hard rejection criteria** (instant-fail patterns — flag if ANY apply):
 ${rejectionItems}
 
-**Litmus checks** (${isPlanReview ? 'answer YES/NO for each with evidence; compare with the outside-voice litmus scorecard when available. These support findings, not an additional numeric score' : 'answer YES/NO for each — used for cross-model consensus scoring'}):
+**Litmus checks** (${isPlanReview ? 'answer YES/NO for each with evidence; these support findings, they are not a score' : 'answer YES/NO for each — used for cross-model consensus scoring'}):
 ${litmusItems}
 
 **Landing page rules** (apply when classifier = PERSUADE / MARKETING/LANDING):

@@ -57,7 +57,7 @@ Conventions:
 - [/open-gstack-browser](open-gstack-browser/SKILL.md): Launch GStack Browser: AI-controlled Chromium with the sidebar extension baked in.
 - [/pair-agent](pair-agent/SKILL.md): Pair a remote AI agent with your browser.
 - [/plan-ceo-review](plan-ceo-review/SKILL.md): Asks whether a plan is the right thing to build, and changes it if it isn't.
-- [/plan-design-review](plan-design-review/SKILL.md): Designer's eye plan review (interactive).
+- [/plan-design-review](plan-design-review/SKILL.md): Makes the screens in a plan work for the people who use them: what they see first, real content, little room, things that change while they look.
 - [/plan-devex-review](plan-devex-review/SKILL.md): Fixes a plan so that developers can use the result: API, CLI, SDK, docs.
 - [/plan-eng-review](plan-eng-review/SKILL.md): Makes a plan ready to build: checks it against the code, finds what it forgot (existing data, parallel runs, half-failed steps) and fixes the plan.
 - [/plan-tune](plan-tune/SKILL.md): Self-tuning question sensitivity + developer psychographic for gstack (v1: observational).

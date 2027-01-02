@@ -433,7 +433,7 @@
       "name": "plan-design-review",
       "dir": "plan-design-review",
       "pack": "design",
-      "description": "Designer's eye plan review (interactive). Use for: design plan review, review ux plan. (gstack)",
+      "description": "Makes the screens in a plan work for the people who use them: what they see first, real content, little room, things that change while they look. (gstack)",
       "path": "plan-design-review/SKILL.md",
       "template_path": "plan-design-review/SKILL.md.tmpl"
     },

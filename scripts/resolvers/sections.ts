@@ -27,9 +27,10 @@ export const QA_ASSET_BLOCKER = 'If missing or unreadable, report a QA setup blo
 
 /** Skills carved on every host: QA (portable assets), those whose external
  * render would exceed SKILL_BYTE_CEILING inlined (C4, #2777), learn, whose
- * on-demand taste section stays out of external skeletons, and benchmark, whose
- * hunt an ordinary page benchmark never needs. */
-const CARVED_ON_EVERY_HOST = ['ship', 'office-hours', 'review', 'learn', 'benchmark'];
+ * on-demand taste section stays out of external skeletons, benchmark, whose
+ * hunt an ordinary page benchmark never needs, and plan-design-review, whose
+ * sections are for a new look and for mockups only. */
+const CARVED_ON_EVERY_HOST = ['ship', 'office-hours', 'review', 'learn', 'benchmark', 'plan-design-review'];
 
 /** Hosts read at most this many UTF-8 bytes of one SKILL.md (~40K tokens). */
 export const SKILL_BYTE_CEILING = 160_000;
