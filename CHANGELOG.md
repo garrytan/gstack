@@ -1,5 +1,96 @@
 # Changelog
 
+## [1.117.0.0] - 2027-01-01
+
+`/benchmark --hunt [path]` finds slow code in your project and proves each speedup: it times the original and the change in turns, checks that both give the same results, and ranks what holds up by time saved. Ideas that fail a check or can't be told apart from noise are listed separately, not as wins.
+
+`/benchmark` now comes with every install, so `/benchmark --hunt` works right away: type it in your project and gstack finds slow code and leaves each proven speedup as a patch. You no longer need `--add-include benchmark`. In Codex it's `$benchmark --hunt`.
+
+An upgrade adds `/benchmark` and changes nothing else you chose. If you turned it off, it stays off, and a `benchmark` skill of your own stays yours. To turn it off: `~/.claude/skills/gstack/bin/gstack-config set disabled_skills benchmark`, then run setup again.
+
+`$B snapshot -i` is faster on pages with thousands of elements: a page with 3,000 clickable items takes 0.1 seconds instead of 1.2, and a table with 1,000 clickable rows 0.3 instead of 0.9. What it prints is the same.
+
+`$B text <selector>` and `$B text @ref` return only that element's text. Until now they ignored the selector and returned the whole page, even when nothing matched. A selector that matches nothing now stops with an error at once, and one that matches several elements is an error too, as with `$B html <selector>`. A paired agent still gets no hidden text this way, and its `$B text` now also leaves out text hidden inside a frame it has switched to. Reported by @thejesh23. Also, `$B snapshot -i` no longer fails on a clickable form with an input named `children`.
+
+When something needs your decision, `/captain` now asks in its message and lands everything your answer doesn't touch. Before, it could open a question box while its workers were still busy, and their finished work then lay there until you came back and answered.
+
+On your own machine, `/captain` now keeps to the money you allow for a day, its own last answers included. It counted too little, because Claude Code leaves its guesses at your next message out of the session file; those now count, and so do the Captain's first answer and the one still being written. It also stops earlier, while there is still money to land what is done, tell you, and say no to one more job. So on a small limit it starts less than before.
+
+A second Captain in the same project now recommends taking over only when the first one has gone quiet. While the first is still at work, it recommends leaving the job to it. You still decide.
+
+On your own machine, `/captain` no longer spends money planning work the day can't pay for. When you ask for more, it first looks at what new workers can still have today, and `gstack-crew status` now names that amount. Before, it planned the new job, tried to start it and only then said no; late in the day that could take it slightly over your limit.
+
+Turning usage counts off now deletes the counts that weren't sent yet, so nothing old goes out if you turn them on again later.
+
+On your own machine, `/captain` can run two workers in the same folder at once when their files can't collide. Two file patterns such as `add*.py` and `list*.py` used to count as overlapping just because both had a `*` in the same folder, so the second worker had to wait for the first. Now they overlap only if some file name could fit both, including files that don't exist yet. Several files given as one list are now compared one by one too; before, a file shared by two such lists went unnoticed. When a pattern can't be read with certainty, the second worker still waits.
+
+`/design-html` no longer leaves boxes like `[price]` or `[quote]` on a page that is meant to go live: it leaves the missing thing out or says "price coming soon", and tells you at the end what is missing. It also tries every control by mouse and by keyboard instead of only looking at screenshots, checks the phone for squeezed tables and broken names, makes what opens look like it opens, and only reports a fault it finds elsewhere in your project. On seven small jobs we compared it with plain Claude Opus 5.6, and two other models judged the screenshots blind. Counting only where both agreed, the old page won four of ten comparisons and lost three; a trial version with these fixes won four of seven and lost none. That is models' taste on one or two tries a job, not people's. Asking gstack for its state folder no longer leaves an empty `.gstack/tmp` folder in your project.
+
+`/ios-design-guidelines` puts delete buttons where Apple asks. In a system action sheet they go at the top with Cancel at the bottom, and in a menu they come last.
+
+**`/ios-design-guidelines` designs or builds iPhone and iPad screens by Apple's own guidelines.** It settles what the screen is for, picks standard iOS components, covers loading, empty, error, offline and permission-denied states, and checks text size, Dark Mode, VoiceOver and the open and folded iPhone Duo. Its two references come along: Apple's guidance with a link to each source page, and patterns seen in shipping apps. For each choice that matters it says whether Apple, an app or its own judgment is behind it. To score a finished app on a real iPhone, keep using `/ios-design-review`.
+
+It's opt-in, in the `ios` pack, so a default install doesn't change. Add it alone with `~/.claude/skills/gstack/setup --add-include ios-design-guidelines`, or the whole pack with `--pack ios`, which replaces the packs you chose before. We haven't tested it against the same model without the skill.
+
+Searching a long list of learnings is faster: with 20,000 entries it takes about a quarter of the time. A blank line at the end of a project's `learnings.jsonl` no longer hides other projects' learnings from `--cross-project`.
+
+`/office-hours` now finds the one thing your idea stands or falls on and tells you plainly: go, not like this, or find out first. It asks whether the same person will want it again, does the sum with your numbers, looks at who else has to go along, and only then at whether it can be built. A sound idea gets a clear go, not another test. `/spec` now writes an issue that's right to build word for word. It checks whether what you saw really shows what you conclude, whether the code is like that on purpose, whether it's the same where people use it, and who would lose something. What it finds changes what the issue tells people to build, instead of sitting in a list of risks. Your own words stay the other choice.
+
+Both are one page plus one for the end. `/office-hours` still saves its design doc in the same place, and its closing stays, with one phrase in Garry's note changed to match the new page. `/spec` still looks for duplicates, scans for keys before it files, and gives `/gstack-ship` what it needs to close the issue.
+
+Gone from `/office-hours`: the six fixed questions, the choice of mode at the start, the list of premises to agree to, the round of two or three alternatives, sketches and mockups, the second model's opinion, the offer to do steps for you in the browser, and what gstack learned in earlier sessions. For sketches use `/design-shotgun`, for a second model `/codex`.
+
+Gone from `/spec`: the second model's score, so `--no-gate` is still accepted but has nothing left to skip; the offer to stash your changes before an agent starts; and starting the agent in your current folder. If its own folder can't be made, nothing starts. `--sync-archive` now really syncs the saved copy; before, the sync left it out.
+
+`/plan-ceo-review` now has one job: finding out whether your plan is the right thing to build, and changing the plan if it isn't. It looks for the cause behind the request, for something that already does it, for people who would lose something that works today, and for rare cases that slip past. Where the plan ends up different from what you asked for, it says so first and offers your version as the other choice. `/autoplan` now asks the same questions before it plans.
+
+`/plan-ceo-review` no longer has four modes, eleven review sections, a separate report, a scoreboard or a saved CEO plan: the plan itself is the result. Say "think bigger" for more ambitious versions. It also no longer offers `/office-hours` first, asks a second model, or reads what gstack learned in earlier sessions. For a second model's view, use `/autoplan`.
+
+`/plan-design-review` gives you a real reason when it asks which areas to look at: it names something in your plan that the smaller choice would leave open. Before, it only said that a wider look covers more. In `/plan-design-review` and `/codex`, the example of the review report is a proper table in a code block now, so the agent copies it as it's meant. Before, stray backslashes stood in front of every backtick.
+
+When `/plan-ceo-review` or `/autoplan` finds that a plan would hurt someone, its instructions now are to change the plan, or to tell you who it hits and why that stays. Before you get the plan, it looks for the step that prevents each harm it found; a risk section, a warning or "it's rare" doesn't count. It also follows how the thing gets built (with real amounts of data, twice at once, stopped halfway, and on what people already have), and no longer asks whether a much smaller change would be enough.
+
+**In Python projects with a `src/` folder, `gstack-pregate` now finds the tests for a changed file.** Until now a change to `src/mypkg/calc.py` stopped with "has no test lane", although a test imported `mypkg.calc` or named it in `patch("mypkg.calc.add")`. Packages in a subfolder such as `backend/src/` work too, and two services with a package of the same name each keep their own tests. Reported by @yuxino in #6034, with a fix proposed by @mbogdanov in #6036.
+
+**The test check before a push works in Rails apps and gems that use Minitest.** `gstack-pregate` said a changed `app/models/user.rb` "has no test lane" although `test/models/user_test.rb` was there; now it runs that test, also in engines in subfolders. In gems, `test/parser_test.rb` and `spec/parser_spec.rb` now count as the tests of `lib/parser.rb`. Reported by @Willardgmoore (#6002).
+
+The README gives our first clear result for a skill on Claude Opus 5.6: `/land-and-deploy` beat plain Opus on releases that go wrong, but we can't tell it from two plain sentences. It also has the newest results for `/review`, `/plan-ceo-review` and `/office-hours`, and says when a result belongs to an older version. And it says correctly when the command check stops an agent: by default only for a wipe of a disk, your home folder, or a system or personal folder. Questions about commands such as `rm -rf src` come only with `/careful`.
+
+Two corrections to older entries below. The 1.116.2.0 entry said that `/gstack-ship` asks fewer questions. It is shorter, with the same steps, but our test doesn't show that it asks less. And in Codex you type `$captain` and `$review`; the 1.116.2.0 and 1.116.1.0 entries wrote `$gstack-captain` and `$gstack-review`, which don't load the skill.
+
+`/review` now has four readers go through your change without seeing each other's findings (two for a small change), then fixes the serious bugs in one pass, each with a test that failed first. Once, at the end, Codex reads the change and the repair; without Codex a fresh reader does, and the report says so. A repair that broke something is taken back. Every serious bug that's left is named as open, and a bug that's repaired in only some places counts as open too.
+
+It's faster, because it repairs once instead of going around again, and it loads much less text before it starts. In our last test it had "a small lead over plain Opus 5.6, not a proven one" ([result](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-29-capy-review-new-pull-requests-results/README.md)). The text has changed slightly since.
+
+- In Codex, `$review` on its own now repairs what it finds. Say "change nothing" if you only want a review.
+- Weak password hashing and guessable tokens or secrets now count as serious. Thanks to @HazemKhaled for the proposal.
+- When Codex declines the security question, `/review` no longer counts it as answered. Another reader takes just that question, and a pull request that can't be undone stays blocked until someone has answered it.
+- A complete Codex reading is no longer reported as "unavailable".
+
+**`/plan-devex-review`, `/devex-review`, `/test-audit` and `/modernize` are one page each and do their job directly**, without scorecards or fixed interviews. In our trials on small projects each did as well as the long page before it.
+
+- **`/plan-devex-review`** walks through a plan as its first user would, lets each step go wrong, and changes the plan itself. It no longer asks for a persona or gives scores. 5 KB instead of 167.
+- **`/devex-review`** follows the docs from an empty folder with the version people can install, makes every promise in them happen, and reports only what it saw. 4 KB instead of 67.
+- **`/test-audit`** breaks the code before it judges a test, and lists code that only tests still use. 4 KB instead of 26.
+- **`/modernize`** takes an old pull request apart, checks for each part whether today's code still needs it, and brings it up to date, does it another way or says why to close it. 5 KB instead of 23.
+
+The error capture behind the old developer-experience reviews (`gstack-error-capture`) is gone with them; nothing else used it.
+
+`/health` looks at what your checks leave out: excluded folders, switched-off rules, skipped tests and ignored failures count in the score, and each area shows what its check says next to what is really there. Its score table is the old one, so a score can still be compared with earlier ones. `/deslop-shared-libs` names at most three pieces worth sharing, compares the copies line by line, and says which copies have to stay apart. It now reads your git history on every version of git; before, git older than 2.44 (Debian 12, Ubuntu 24.04) refused its command and it worked without the history. Both skills are one short page. `/health` no longer offers to write a Health Stack section into your instructions file, and its GBrain area is now what `gbrain doctor` says, without the sync queue.
+
+`/retro` and `/landing-report` are one page each and look at what is really there.
+
+- **`/retro`** no longer trusts titles. For each feature it checks that the code still has it, that it is switched on and that a release brought it to users; a feature taken out again under "Tidy up" isn't praised. It looks at whether what you decided in the last retro happened, and saves each retro as a Markdown file, which memory sync picks up. The page is 5 KB instead of 61. Gone are the coding-session, streak and focus-score tables, the review-bot and shortcut counts and the JSON snapshot. Snapshots you already have stay where they are, and `/retro` still reads them.
+- **`/landing-report`** reads the version file of every open pull request, forks and drafts included, and of your other checkouts, even when the new number isn't committed. It names the free number first, then what collides and who should change what.
+- In our tests with Claude Opus 5.6 both found as much as the old pages, for a little less money.
+
+**iOS developers keep readable crash logs when they let gstack thin out Spotlight.** `gstack-spotlight-privacy` offered to exclude all of `~/Library/Developer`, including the archives where tools look up the symbols of builds you shipped. It now offers only `Xcode/DerivedData` and `CoreSimulator`, which hold most of the files. If you already excluded the whole folder, it doesn't ask for more and tells you how to take it out in System Settings; gstack never removes an exclusion itself. Reported by @nathanshox (#6003).
+
+**`/gstack-upgrade` now gets you the newest version even after you chose "Never ask again".** That choice turned off the whole update check, so a typed `/gstack-upgrade` said you had the latest version when you didn't. Now it stops only the reminders, and your choice stays as you made it. When you run `/gstack-upgrade` with the reminders off, it asks only GitHub for the newest version and sends nothing to gstack's Supabase. And when the check doesn't work, for example without a network, it says so instead of calling you up to date. Reported by @alexanderhaire in #6026, with a proposed fix.
+
+### For contributors
+- **Every Free Tests run on a pull request now records which test files the change probably needed.** It only records: every test still runs and stays required. The run summary names any failed file the prediction left out, so we can see on new pull requests whether skipping tests would be safe.
+
 ## [1.116.2.0] - 2026-12-29
 
 Includes a security fix. Please update.

@@ -1,5 +1,0 @@
-`/retro` and `/landing-report` are one page each and look at what is really there.
-
-- **`/retro`** no longer trusts titles. For each feature it checks that the code still has it, that it is switched on and that a release brought it to users; a feature taken out again under "Tidy up" isn't praised. It looks at whether what you decided in the last retro happened, and saves each retro as a Markdown file, which memory sync picks up. The page is 5 KB instead of 61. Gone are the coding-session, streak and focus-score tables, the review-bot and shortcut counts and the JSON snapshot. Snapshots you already have stay where they are, and `/retro` still reads them.
-- **`/landing-report`** reads the version file of every open pull request, forks and drafts included, and of your other checkouts, even when the new number isn't committed. It names the free number first, then what collides and who should change what.
-- In our tests with Claude Opus 5.6 both found as much as the old pages, for a little less money.
