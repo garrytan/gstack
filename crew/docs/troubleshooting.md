@@ -2567,8 +2567,13 @@ Nothing was merged.
 
 **Fix.** `CONFLICTING`: the lane merges the base into its branch, resolves,
 runs /gstack-ship and `ready` at the new head. `UNKNOWN`: GitHub is still
-computing after land asked for half a minute, so rerun land. `BLOCKED` or `BEHIND`: meet the branch
-rule it names.
+computing after land asked for half a minute, so rerun land. `BEHIND`: merge the
+base into the branch. `BLOCKED`: GitHub sometimes says this to one sign-in only,
+though every rule is met. Land then asks GitHub for the normal merge, which
+GitHub refuses itself while a rule is unmet. It does so only when every required
+check passed at the pin, no review is missing and this sign-in can't bypass the
+branch rules; otherwise the message says which of these stopped it. An owner's
+sign-in usually can bypass them, so there a person merges.
 
 <a id="queue-land-unverified"></a>
 ### `QUEUE_LAND_UNVERIFIED`

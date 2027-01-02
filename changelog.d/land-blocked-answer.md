@@ -1,0 +1,1 @@
+`gstack-ship-queue land` no longer stops when GitHub calls a green pull request blocked for your sign-in although every branch rule is met. It asks GitHub for the normal merge, which GitHub still refuses while a rule is unmet. Land doesn't try this when a required check or a review is missing, when your sign-in could go past the rules, or when it can't read one of these.
