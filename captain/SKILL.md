@@ -31,7 +31,7 @@ One agent, the Captain, takes a goal to the live, tried result and answers to th
 ~/.claude/skills/gstack/crew/bin/gstack-crew captain
 ```
 
-More than three tickets, or several machines: run it with `backlog` too, also on Capy.
+Over three tickets, or several machines: run `gstack-crew backlog` too, also on Capy.
 
 **Before the first worker,** write what the owner allows in `CREW.md`, dated, in their words. Ask only for what they haven't said:
 
