@@ -202,6 +202,8 @@ describe.skipIf(process.platform === 'win32')('what goes on to the Bun hook', ()
       expect(answer(hook(rel, payload('git reset --hard'), { ...env, GSTACK_DESTRUCTIVE_GUARD: 'on\u00a0' }))).toBe(blocked);
       fs.writeFileSync(path.join(state, 'config.yaml'), 'destructive_guard: \u00a0on\n');
       expect(answer(hook(rel, payload('git reset --hard'), env))).toBe(blocked);
+      fs.writeFileSync(path.join(state, 'config.yaml'), 'destructive_guard: on\n\0destructive_guard: wipes\n');
+      expect(answer(hook(rel, payload('git reset --hard'), env))).toBe(blocked);
       fs.rmSync(path.join(state, 'config.yaml'));
       const other = path.join(path.dirname(state), 'other');
       mark(other);
@@ -210,8 +212,10 @@ describe.skipIf(process.platform === 'win32')('what goes on to the Bun hook', ()
       expect(answer(hook(rel, payload('git reset --hard'), { ...env, GSTACK_STATE_ROOT: 'here' }))).toBe(blocked);
       const tools = path.join(path.dirname(state), 'tools');
       fs.mkdirSync(tools);
-      fs.writeFileSync(path.join(tools, 'tr'), '#!/bin/sh\nexit 127\n', { mode: 0o755 });
-      expect(answer(hook(rel, payload('rm -rf ~'), { ...env, PATH: `${tools}${path.delimiter}${COUNTED}` }))).toBe('deny');
+      for (const body of ['exit 127', 'echo broken; exit 1']) {
+        fs.writeFileSync(path.join(tools, 'tr'), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+        expect([body, answer(hook(rel, payload('rm -rf ~'), { ...env, PATH: `${tools}${path.delimiter}${COUNTED}` }))]).toEqual([body, 'deny']);
+      }
     });
 
     test(`${host}: a step that is missing or broken, as in a half-finished upgrade`, () => {

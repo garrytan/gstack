@@ -24,6 +24,8 @@ gstack_guard_fast() {
   # Any other value is Bun's to read: it trims more kinds of space than Bash.
   gstack_config_select destructive_guard 2>/dev/null
   case "${GSTACK_DESTRUCTIVE_GUARD:-$_gstack_cfg_value}" in ""|wipes) ;; *) return 1 ;; esac
+  # So is a file with a NUL in it, which Bash leaves out of the line it is in.
+  if [ -f "$_gstack_sr_root/config.yaml" ] && IFS= read -r -d '' _gq_in < "$_gstack_sr_root/config.yaml"; then return 1; fi 2>/dev/null
   # Bun works out a/../b from the text, the shell from the folders.
   case "$_gstack_sr_root" in */..|*/../*) return 1 ;; /*) ;; *) return 1 ;; esac
   for _gq_id in "${CLAUDE_CODE_SESSION_ID:-}" "${CODEX_SESSION_ID:-}"; do
@@ -31,9 +33,8 @@ gstack_guard_fast() {
   done
   # Bash would leave a NUL out, so tr turns it into another byte JSON doesn't
   # allow. Not read -t: in Bash 3.2 it loses what it has read so far.
-  _gq_in="$(LC_ALL=C tr '\000' '\001' 2>/dev/null)"
-  # Nothing read, by a tr that isn't there for one: stdin is as it was.
-  [ -n "$_gq_in" ] || return 1
+  # When tr isn't there or doesn't start, stdin is as it was.
+  _gq_in="$(LC_ALL=C tr '\000' '\001' 2>/dev/null)" && [ -n "$_gq_in" ] || return 1
   if _gstack_guard_fast_check "$2"; then return 0; fi
   _gstack_guard_out=""
   exec 0< <(printf '%s' "$_gq_in" 2>/dev/null)
@@ -42,7 +43,7 @@ gstack_guard_fast() {
 
 # /careful or /guard was started in session $1 (careful/bin/careful-session.sh).
 _gstack_guard_every_check() {
-  case "$1" in ""|*[!A-Za-z0-9_-]*) return 1 ;; esac
+  case "$1" in ""|*/*) return 1 ;; esac
   [ -e "$_gstack_sr_root/careful-sessions/$1" ]
 }
 
